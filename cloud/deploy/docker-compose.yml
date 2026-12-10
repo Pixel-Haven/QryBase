@@ -1,0 +1,91 @@
+name: qrybase-cloud
+
+services:
+  postgres:
+    image: postgres:18-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-qrybase}
+      POSTGRES_USER: ${POSTGRES_USER:-qrybase}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-qrybase_local_dev_password}
+    volumes:
+      - qrybase_pg18_data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-qrybase} -d ${POSTGRES_DB:-qrybase}"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+
+  migrate:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    command: ["migrate", "up"]
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-qrybase}:${POSTGRES_PASSWORD:-qrybase_local_dev_password}@postgres:5432/${POSTGRES_DB:-qrybase}?sslmode=disable
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  qrybase-cloud:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment:
+      PROFILE: ${PROFILE:-selfhosted}
+      LISTEN_ADDR: ${LISTEN_ADDR:-:8080}
+      DATABASE_URL: postgres://${POSTGRES_USER:-qrybase}:${POSTGRES_PASSWORD:-qrybase_local_dev_password}@postgres:5432/${POSTGRES_DB:-qrybase}?sslmode=disable
+      PUBLIC_API_ORIGIN: ${PUBLIC_API_ORIGIN:-http://127.0.0.1:8080}
+      PUBLIC_SHARE_ORIGIN: ${PUBLIC_SHARE_ORIGIN:-http://127.0.0.1:8080}
+      SIGNING_ED25519_SEED_B64: ${SIGNING_ED25519_SEED_B64:-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA}
+      CLIENT_IP_MODE: ${CLIENT_IP_MODE:-none}
+      TRUSTED_PROXY_CIDRS: ${TRUSTED_PROXY_CIDRS:-}
+      CLIENT_IP_HEADER: ${CLIENT_IP_HEADER:-}
+      POLICY_PASSWORD_SYNC: ${POLICY_PASSWORD_SYNC:-true}
+      POLICY_HISTORY_SYNC: ${POLICY_HISTORY_SYNC:-true}
+      POLICY_SHARES_ENABLED: ${POLICY_SHARES_ENABLED:-true}
+      SHARE_MAX_LINKS: ${SHARE_MAX_LINKS:-250}
+      SHARE_MAX_ROWS: ${SHARE_MAX_ROWS:-50000}
+      RATE_LIMIT_PER_MINUTE: ${RATE_LIMIT_PER_MINUTE:-300}
+      OIDC_ISSUER_URL: ${OIDC_ISSUER_URL:-}
+      OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-}
+      OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:-}
+      OIDC_ADMIN_GROUP_IDS: ${OIDC_ADMIN_GROUP_IDS:-}
+      ALLOW_DEV_AUTH: ${ALLOW_DEV_AUTH:-false}
+    ports:
+      - "${QRYBASE_PORT:-8080}:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "/qrybase-cloud", "healthcheck"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
+
+  caddy:
+    image: caddy:2-alpine
+    profiles: ["tls"]
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - qrybase_caddy_data:/data
+      - qrybase_caddy_config:/config
+    environment:
+      CADDY_DOMAIN: ${CADDY_DOMAIN:-localhost}
+    depends_on:
+      qrybase-cloud:
+        condition: service_healthy
+
+volumes:
+  qrybase_pg18_data:
+  qrybase_caddy_data:
+  qrybase_caddy_config:

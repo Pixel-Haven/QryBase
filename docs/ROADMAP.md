@@ -23,12 +23,12 @@
 
 **Goal:** Turnkey, self-hostable backend that also powers PixelHaven's hosted QryBase Cloud (`PROFILE=saas|selfhosted`).
 
-- [ ] PostgreSQL 18 forward-only SQL migrations (`uuidv7()` PKs, `sync_scopes`, `sync_records`, `idempotency_keys`, `accounts`, `devices`, `teams`, `shares`, `audit_events`).
-- [ ] `internal/identity` + `internal/oauth`: OAuth2 Authorization Code + PKCE (`S256`), RFC 9207 `iss`, RFC 9728 discovery, upstream OIDC provider integration for `PROFILE=selfhosted`, and `qrybase-cloud bootstrap` owner claim CLI.
-- [ ] `internal/devices` + `internal/entitlements`: Device registration, Ed25519 JWKS (`/v2/entitlement-keys`), and signed `qrybase-entitlement+jwt` issuance for all 12 feature codes.
-- [ ] `internal/sync` + `internal/teams`: `/v2/sync/scopes`, paged snapshot & delta `/changes`, `base_version` OCC + RFC 7396 merge patch, `Idempotency-Key` (24h), DPoP verification, server-side secret-key rejection, SAS device approval state machine, Team RBAC & Team Library scopes.
-- [ ] `internal/shares`: `/v2/shares/*` and `/v2/shared/{token}` (8 MiB snapshots, password hashing, expiry/revocation).
-- [ ] Multi-arch distroless OCI image + `cloud/deploy/docker-compose.yml` (`postgres:18-alpine` + `qrybase-cloud` + `/healthz`/`/readyz`).
+- [x] PostgreSQL 18 forward-only SQL migrations (`uuidv7()` PKs, `sync_scopes`, `sync_records`, `idempotency_keys`, `accounts`, `devices`, `teams`, `shares`, `audit_events`).
+- [x] `internal/identity` + `internal/oauth`: OAuth2 Authorization Code + PKCE (`S256`), RFC 9207 `iss`, RFC 9728 discovery, upstream OIDC provider integration for `PROFILE=selfhosted`, and `qrybase-cloud bootstrap` owner claim CLI.
+- [x] `internal/devices` + `internal/entitlements`: Device registration, Ed25519 JWKS (`/v2/entitlement-keys`), and signed `qrybase-entitlement+jwt` issuance for all 12 feature codes.
+- [x] `internal/sync` + `internal/teams`: `/v2/sync/scopes`, paged snapshot & delta `/changes`, `base_version` OCC + RFC 7396 merge patch, `Idempotency-Key` (24h), DPoP verification, server-side secret-key rejection, SAS device approval state machine, Team RBAC & Team Library scopes.
+- [x] `internal/shares`: `/v2/shares/*` and `/v2/shared/{token}` (8 MiB snapshots, password hashing, expiry/revocation).
+- [x] Multi-arch distroless OCI image + `cloud/deploy/docker-compose.yml` (`postgres:18-alpine` + `qrybase-cloud` + `/healthz`/`/readyz`).
 
 **Exit Criteria:** `docker compose up` boots a full self-hosted `qrybase-cloud` locally; `go test -race ./...` passes integration tests against Postgres 18 covering OAuth, Entitlements, Sync OCC/Idempotency, Teams, and Shares.
 

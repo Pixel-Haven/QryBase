@@ -1,0 +1,286 @@
+// Package devices manages registered client devices and Suite qb1 key-device bindings.
+package devices
+
+import (
+	"context"
+	"crypto/ed25519"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"net/netip"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/pixelhaven/qrybase/cloud/internal/api"
+	"github.com/pixelhaven/qrybase/cloud/internal/audit"
+	"github.com/pixelhaven/qrybase/cloud/internal/config"
+)
+
+// Sentinel errors returned by device operations.
+var (
+	ErrNotFound           = errors.New("device not found")
+	ErrDeviceLimitReached = errors.New("account device limit reached")
+	ErrInvalidKey         = errors.New("invalid base64url 32-byte public key")
+)
+
+// Service manages device registration, updates, and revocation.
+type Service struct {
+	pool  *pgxpool.Pool
+	cfg   config.Config
+	audit *audit.Logger
+}
+
+// New constructs a devices Service.
+func New(pool *pgxpool.Pool, cfg config.Config, auditLog *audit.Logger) *Service {
+	return &Service{pool: pool, cfg: cfg, audit: auditLog}
+}
+
+// List returns all active devices for accountID.
+func (s *Service) List(ctx context.Context, accountID uuid.UUID) ([]api.Device, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT id, machine_id_hash, install_id, platform, name, app_version, os_version,
+		       key_device_id, dsk_public_key, dek_public_key, revoked_at, created_at, last_seen_at
+		FROM devices
+		WHERE account_id = $1 AND revoked_at IS NULL
+		ORDER BY created_at ASC
+	`, accountID)
+	if err != nil {
+		return nil, fmt.Errorf("list devices: %w", err)
+	}
+	defer rows.Close()
+
+	out := make([]api.Device, 0)
+	for rows.Next() {
+		d, err := scanDevice(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
+
+// Register creates or reactivates a device for accountID, enforcing plan device limits in saas mode.
+func (s *Service) Register(ctx context.Context, accountID uuid.UUID, req api.RegisterDeviceRequest, ip *netip.Addr) (api.Device, error) {
+	if err := validateOptionalKey32(req.DskPublicKey); err != nil {
+		return api.Device{}, err
+	}
+	if err := validateOptionalKey32(req.DekPublicKey); err != nil {
+		return api.Device{}, err
+	}
+
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return api.Device{}, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	// Serialize device registration per account to enforce device caps cleanly.
+	if _, err := tx.Exec(ctx, `SELECT id FROM accounts WHERE id = $1 FOR UPDATE`, accountID); err != nil {
+		return api.Device{}, err
+	}
+
+	var existingID uuid.UUID
+	var existingRevoked *time.Time
+	err = tx.QueryRow(ctx, `
+		SELECT id, revoked_at
+		FROM devices
+		WHERE account_id = $1 AND install_id = $2
+	`, accountID, req.InstallId).Scan(&existingID, &existingRevoked)
+
+	isNewActive := errors.Is(err, pgx.ErrNoRows) || existingRevoked != nil
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return api.Device{}, err
+	}
+
+	if isNewActive {
+		if maxDev := s.cfg.MaxDevicesPerAccount(); maxDev != nil {
+			var activeCount int
+			if err := tx.QueryRow(ctx, `
+				SELECT COUNT(*) FROM devices WHERE account_id = $1 AND revoked_at IS NULL
+			`, accountID).Scan(&activeCount); err != nil {
+				return api.Device{}, err
+			}
+			if activeCount >= *maxDev {
+				return api.Device{}, ErrDeviceLimitReached
+			}
+		}
+	}
+
+	row := tx.QueryRow(ctx, `
+		INSERT INTO devices (
+			account_id, machine_id_hash, install_id, platform, name, app_version, os_version,
+			key_device_id, dsk_public_key, dek_public_key, revoked_at, last_seen_at
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NULL, NOW())
+		ON CONFLICT (account_id, install_id) DO UPDATE
+		SET machine_id_hash = EXCLUDED.machine_id_hash,
+		    platform        = EXCLUDED.platform,
+		    name            = EXCLUDED.name,
+		    app_version     = EXCLUDED.app_version,
+		    os_version      = EXCLUDED.os_version,
+		    key_device_id   = COALESCE(EXCLUDED.key_device_id, devices.key_device_id),
+		    dsk_public_key  = COALESCE(EXCLUDED.dsk_public_key, devices.dsk_public_key),
+		    dek_public_key  = COALESCE(EXCLUDED.dek_public_key, devices.dek_public_key),
+		    revoked_at      = NULL,
+		    last_seen_at    = NOW()
+		RETURNING id, machine_id_hash, install_id, platform, name, app_version, os_version,
+		          key_device_id, dsk_public_key, dek_public_key, revoked_at, created_at, last_seen_at
+	`, accountID, strings.TrimSpace(req.MachineIdHash), req.InstallId, string(req.Platform),
+		strings.TrimSpace(req.Name), strings.TrimSpace(req.AppVersion), strings.TrimSpace(req.OsVersion),
+		req.KeyDeviceId, req.DskPublicKey, req.DekPublicKey)
+
+	dev, err := scanDevice(row)
+	if err != nil {
+		return api.Device{}, fmt.Errorf("upsert device: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return api.Device{}, err
+	}
+
+	_ = s.audit.Record(ctx, audit.Event{
+		ActorAccountID: &accountID,
+		ActorDeviceID:  &dev.DeviceId,
+		Action:         "device.registered",
+		TargetType:     "device",
+		TargetID:       dev.DeviceId.String(),
+		Metadata:       map[string]any{"platform": dev.Platform},
+		IP:             ip,
+	})
+	return dev, nil
+}
+
+// Update updates mutable metadata or Suite qb1 device public keys.
+func (s *Service) Update(ctx context.Context, accountID, deviceID uuid.UUID, req api.UpdateDeviceRequest) (api.Device, error) {
+	if err := validateOptionalKey32(req.DskPublicKey); err != nil {
+		return api.Device{}, err
+	}
+	if err := validateOptionalKey32(req.DekPublicKey); err != nil {
+		return api.Device{}, err
+	}
+
+	row := s.pool.QueryRow(ctx, `
+		UPDATE devices
+		SET name           = COALESCE($3, name),
+		    app_version    = COALESCE($4, app_version),
+		    os_version     = COALESCE($5, os_version),
+		    key_device_id  = COALESCE($6, key_device_id),
+		    dsk_public_key = COALESCE($7, dsk_public_key),
+		    dek_public_key = COALESCE($8, dek_public_key),
+		    last_seen_at   = NOW()
+		WHERE id = $1 AND account_id = $2 AND revoked_at IS NULL
+		RETURNING id, machine_id_hash, install_id, platform, name, app_version, os_version,
+		          key_device_id, dsk_public_key, dek_public_key, revoked_at, created_at, last_seen_at
+	`, deviceID, accountID, req.Name, req.AppVersion, req.OsVersion,
+		req.KeyDeviceId, req.DskPublicKey, req.DekPublicKey)
+
+	dev, err := scanDevice(row)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return api.Device{}, ErrNotFound
+	}
+	if err != nil {
+		return api.Device{}, fmt.Errorf("update device: %w", err)
+	}
+	return dev, nil
+}
+
+// Revoke revokes an active device belonging to accountID.
+func (s *Service) Revoke(ctx context.Context, accountID, deviceID uuid.UUID, ip *netip.Addr) error {
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE devices
+		SET revoked_at = NOW(), key_device_id = NULL, dsk_public_key = NULL, dek_public_key = NULL
+		WHERE id = $1 AND account_id = $2 AND revoked_at IS NULL
+	`, deviceID, accountID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	_ = s.audit.Record(ctx, audit.Event{
+		ActorAccountID: &accountID,
+		ActorDeviceID:  &deviceID,
+		Action:         "device.revoked",
+		TargetType:     "device",
+		TargetID:       deviceID.String(),
+		IP:             ip,
+	})
+	return nil
+}
+
+// RevokeCurrentKeyDevice removes E2EE key-device keys on explicit Sign Out (`DELETE /v2/sync/key-device`).
+func (s *Service) RevokeCurrentKeyDevice(ctx context.Context, accountID, deviceID uuid.UUID, ip *netip.Addr) error {
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE devices
+		SET key_device_id = NULL, dsk_public_key = NULL, dek_public_key = NULL, last_seen_at = NOW()
+		WHERE id = $1 AND account_id = $2 AND revoked_at IS NULL
+	`, deviceID, accountID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	_ = s.audit.Record(ctx, audit.Event{
+		ActorAccountID: &accountID,
+		ActorDeviceID:  &deviceID,
+		Action:         "sync.key_device_revoked",
+		TargetType:     "device",
+		TargetID:       deviceID.String(),
+		IP:             ip,
+	})
+	return nil
+}
+
+// GetActive fetches an active device owned by accountID.
+func (s *Service) GetActive(ctx context.Context, accountID, deviceID uuid.UUID) (api.Device, error) {
+	row := s.pool.QueryRow(ctx, `
+		SELECT id, machine_id_hash, install_id, platform, name, app_version, os_version,
+		       key_device_id, dsk_public_key, dek_public_key, revoked_at, created_at, last_seen_at
+		FROM devices
+		WHERE id = $1 AND account_id = $2 AND revoked_at IS NULL
+	`, deviceID, accountID)
+	dev, err := scanDevice(row)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return api.Device{}, ErrNotFound
+	}
+	return dev, err
+}
+
+func validateOptionalKey32(k *string) error {
+	if k == nil || *k == "" {
+		return nil
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(*k)
+	if err != nil || len(raw) != ed25519.PublicKeySize {
+		return ErrInvalidKey
+	}
+	return nil
+}
+
+type rowScanner interface {
+	Scan(dest ...any) error
+}
+
+func scanDevice(r rowScanner) (api.Device, error) {
+	var (
+		dev      api.Device
+		platform string
+	)
+	err := r.Scan(
+		&dev.DeviceId, &dev.MachineIdHash, &dev.InstallId, &platform,
+		&dev.Name, &dev.AppVersion, &dev.OsVersion,
+		&dev.KeyDeviceId, &dev.DskPublicKey, &dev.DekPublicKey,
+		&dev.RevokedAt, &dev.CreatedAt, &dev.LastSeenAt,
+	)
+	if err != nil {
+		return api.Device{}, err
+	}
+	dev.Platform = api.Platform(platform)
+	dev.CreatedAt = dev.CreatedAt.UTC()
+	dev.LastSeenAt = dev.LastSeenAt.UTC()
+	return dev, nil
+}

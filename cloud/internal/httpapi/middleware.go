@@ -1,0 +1,192 @@
+package httpapi
+
+import (
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/netip"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/pixelhaven/qrybase/cloud/internal/api"
+	"github.com/pixelhaven/qrybase/cloud/internal/config"
+)
+
+// WriteJSON encodes payload as application/json with status code.
+func WriteJSON(w http.ResponseWriter, status int, payload any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(payload)
+}
+
+// WriteProblem emits an RFC 9457 Problem Details error response.
+func WriteProblem(w http.ResponseWriter, status int, code, title, detail string) {
+	w.Header().Set("Content-Type", "application/problem+json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(api.ProblemDetails{
+		Type:   fmt.Sprintf("https://qrybase.dev/errors/%s", code),
+		Title:  title,
+		Status: status,
+		Detail: detail,
+		Code:   code,
+	})
+}
+
+// ExtractClientIP extracts the caller IP honoring explicit CLIENT_IP_MODE + TRUSTED_PROXY_CIDRS.
+func ExtractClientIP(r *http.Request, cfg config.Config) *netip.Addr {
+	remoteIP, ok := parseHostIP(r.RemoteAddr)
+	if !ok {
+		return nil
+	}
+	if cfg.ClientIPMode == config.ClientIPModeNone || !isTrustedProxy(remoteIP, cfg.TrustedProxyCIDRs) {
+		return &remoteIP
+	}
+
+	switch cfg.ClientIPMode {
+	case config.ClientIPModeHeader:
+		raw := strings.TrimSpace(r.Header.Get(cfg.ClientIPHeader))
+		if addr, err := netip.ParseAddr(raw); err == nil {
+			a := addr.Unmap()
+			return &a
+		}
+	case config.ClientIPModeXFF:
+		xff := r.Header.Get("X-Forwarded-For")
+		parts := strings.Split(xff, ",")
+		// Walk right-to-left skipping trusted proxies to prevent client-spoofed left-most IPs.
+		for i := len(parts) - 1; i >= 0; i-- {
+			raw := strings.TrimSpace(parts[i])
+			addr, err := netip.ParseAddr(raw)
+			if err != nil {
+				continue
+			}
+			a := addr.Unmap()
+			if !isTrustedProxy(a, cfg.TrustedProxyCIDRs) {
+				return &a
+			}
+		}
+	}
+
+	return &remoteIP
+}
+
+func parseHostIP(remoteAddr string) (netip.Addr, bool) {
+	host, _, err := net.SplitHostPort(remoteAddr)
+	if err != nil {
+		host = remoteAddr
+	}
+	addr, err := netip.ParseAddr(strings.TrimSpace(host))
+	if err != nil {
+		return netip.Addr{}, false
+	}
+	return addr.Unmap(), true
+}
+
+func isTrustedProxy(ip netip.Addr, cidrs []netip.Prefix) bool {
+	for _, p := range cidrs {
+		if p.Contains(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+// RateLimiter implements a lightweight per-IP fixed-window rate limiter returning Retry-After on 429.
+type RateLimiter struct {
+	mu      sync.Mutex
+	limit   int
+	window  time.Duration
+	buckets map[string]*rateBucket
+}
+
+type rateBucket struct {
+	count int
+	reset time.Time
+}
+
+// NewRateLimiter constructs a RateLimiter allowing limit requests per window per client IP.
+func NewRateLimiter(limit int, window time.Duration) *RateLimiter {
+	return &RateLimiter{
+		limit:   limit,
+		window:  window,
+		buckets: make(map[string]*rateBucket),
+	}
+}
+
+// Allow returns whether key is permitted and, if denied, seconds until reset.
+func (rl *RateLimiter) Allow(key string, now time.Time) (bool, int) {
+	if rl.limit <= 0 {
+		return true, 0
+	}
+	rl.mu.Lock()
+	defer rl.mu.Unlock()
+
+	if len(rl.buckets) > 10_000 {
+		for k, b := range rl.buckets {
+			if now.After(b.reset) {
+				delete(rl.buckets, k)
+			}
+		}
+	}
+
+	b, ok := rl.buckets[key]
+	if !ok || now.After(b.reset) {
+		rl.buckets[key] = &rateBucket{count: 1, reset: now.Add(rl.window)}
+		return true, 0
+	}
+	if b.count >= rl.limit {
+		retryAfter := int(time.Until(b.reset).Seconds())
+		if retryAfter < 1 {
+			retryAfter = 1
+		}
+		return false, retryAfter
+	}
+	b.count++
+	return true, 0
+}
+
+type statusRecorder struct {
+	http.ResponseWriter
+	status int
+}
+
+func (sr *statusRecorder) WriteHeader(code int) {
+	sr.status = code
+	sr.ResponseWriter.WriteHeader(code)
+}
+
+// Middleware wraps an http.Handler with structured JSON access logging and rate limiting.
+// Never logs Authorization, DPoP, X-Share-Password, cookies, or query strings containing codes/tokens.
+func Middleware(logger *slog.Logger, cfg config.Config, limiter *RateLimiter, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+		ip := ExtractClientIP(r, cfg)
+		ipKey := "unknown"
+		if ip != nil {
+			ipKey = ip.String()
+		}
+
+		// Never rate-limit liveness/readiness probes.
+		if r.URL.Path != "/healthz" && r.URL.Path != "/readyz" {
+			if allowed, retryAfter := limiter.Allow(ipKey, start); !allowed {
+				w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
+				WriteProblem(w, http.StatusTooManyRequests, "rate_limited", "Too Many Requests", "Rate limit exceeded; retry after the Retry-After interval.")
+				return
+			}
+		}
+
+		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+		next.ServeHTTP(rec, r)
+
+		logger.Info("http_request",
+			"method", r.Method,
+			"path", r.URL.Path,
+			"status", rec.status,
+			"duration_ms", time.Since(start).Milliseconds(),
+			"client_ip", ipKey,
+		)
+	})
+}

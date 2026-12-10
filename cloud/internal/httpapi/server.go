@@ -1,0 +1,905 @@
+// Package httpapi wires all qrybase-cloud modules onto the generated OpenAPI /v2 server.
+package httpapi
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/pixelhaven/qrybase/cloud/internal/api"
+	"github.com/pixelhaven/qrybase/cloud/internal/audit"
+	"github.com/pixelhaven/qrybase/cloud/internal/auth"
+	"github.com/pixelhaven/qrybase/cloud/internal/billing"
+	"github.com/pixelhaven/qrybase/cloud/internal/config"
+	"github.com/pixelhaven/qrybase/cloud/internal/devices"
+	"github.com/pixelhaven/qrybase/cloud/internal/entitlements"
+	"github.com/pixelhaven/qrybase/cloud/internal/identity"
+	"github.com/pixelhaven/qrybase/cloud/internal/oauth"
+	"github.com/pixelhaven/qrybase/cloud/internal/shares"
+	qbsync "github.com/pixelhaven/qrybase/cloud/internal/sync"
+	"github.com/pixelhaven/qrybase/cloud/internal/teams"
+	"github.com/pixelhaven/qrybase/cloud/internal/version"
+)
+
+// Server implements api.ServerInterface across all qrybase-cloud modules.
+type Server struct {
+	cfg          config.Config
+	pool         *pgxpool.Pool
+	logger       *slog.Logger
+	tokens       *auth.TokenService
+	audit        *audit.Logger
+	billing      billing.Provider
+	identity     *identity.Service
+	oauth        *oauth.Service
+	devices      *devices.Service
+	entitlements *entitlements.Service
+	teams        *teams.Service
+	sync         *qbsync.Service
+	shares       *shares.Service
+	limiter      *RateLimiter
+}
+
+var _ api.ServerInterface = (*Server)(nil)
+
+// NewServer wires all qrybase-cloud domain services together according to cfg.Profile.
+func NewServer(cfg config.Config, pool *pgxpool.Pool, logger *slog.Logger) (*Server, error) {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	auditLog := audit.New(pool)
+	tokenSvc, err := auth.NewTokenService(cfg.PublicAPIOrigin, cfg.SigningPrivateKey, cfg.AccessTokenTTL, pool)
+	if err != nil {
+		return nil, err
+	}
+
+	var billingProv billing.Provider = billing.DisabledProvider{}
+	if cfg.BillingEnabled() {
+		billingProv = billing.SaasCatalogProvider{}
+	}
+
+	idSvc := identity.New(pool, cfg, auditLog)
+	oauthSvc := oauth.New(pool, cfg, tokenSvc, auditLog)
+	devSvc := devices.New(pool, cfg, auditLog)
+	entSvc, err := entitlements.New(cfg, devSvc)
+	if err != nil {
+		return nil, err
+	}
+	teamSvc := teams.New(pool, cfg, auditLog)
+	syncSvc := qbsync.New(pool, cfg, auditLog)
+	shareSvc := shares.New(pool, cfg, auditLog)
+
+	return &Server{
+		cfg:          cfg,
+		pool:         pool,
+		logger:       logger,
+		tokens:       tokenSvc,
+		audit:        auditLog,
+		billing:      billingProv,
+		identity:     idSvc,
+		oauth:        oauthSvc,
+		devices:      devSvc,
+		entitlements: entSvc,
+		teams:        teamSvc,
+		sync:         syncSvc,
+		shares:       shareSvc,
+		limiter:      NewRateLimiter(cfg.RateLimitPerMinute, time.Minute),
+	}, nil
+}
+
+// Identity exposes the identity service for CLI bootstrap & test harnesses.
+func (s *Server) Identity() *identity.Service { return s.identity }
+
+// OAuth exposes the OAuth service for integration tests.
+func (s *Server) OAuth() *oauth.Service { return s.oauth }
+
+// Teams exposes the Teams service for integration tests.
+func (s *Server) Teams() *teams.Service { return s.teams }
+
+// Handler returns the fully wired HTTP handler with OpenAPI routing and security middleware.
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	apiHandler := api.HandlerWithOptions(s, api.StdHTTPServerOptions{
+		BaseRouter: mux,
+		ErrorHandlerFunc: func(w http.ResponseWriter, _ *http.Request, err error) {
+			WriteProblem(w, http.StatusBadRequest, "invalid_request", "Bad Request", err.Error())
+		},
+	})
+
+	// Mount self-hosted owner bootstrap redemption endpoint.
+	mux.HandleFunc("POST /bootstrap/redeem", s.handleBootstrapRedeem)
+
+	return Middleware(s.logger, s.cfg, s.limiter, apiHandler)
+}
+
+func (s *Server) requireAuth(w http.ResponseWriter, r *http.Request) (auth.Principal, bool) {
+	p, err := s.tokens.VerifyBearer(r, time.Now().UTC())
+	if err != nil {
+		w.Header().Set("WWW-Authenticate", `Bearer realm="qrybase", error="invalid_token"`)
+		WriteProblem(w, http.StatusUnauthorized, "unauthorized", "Unauthorized", err.Error())
+		return auth.Principal{}, false
+	}
+	return p, true
+}
+
+func decodeJSONBody(w http.ResponseWriter, r *http.Request, maxBytes int64, dst any) ([]byte, bool) {
+	limited := io.LimitReader(r.Body, maxBytes+1)
+	raw, err := io.ReadAll(limited)
+	if err != nil {
+		WriteProblem(w, http.StatusBadRequest, "invalid_body", "Bad Request", "failed to read request body")
+		return nil, false
+	}
+	if int64(len(raw)) > maxBytes {
+		WriteProblem(w, http.StatusRequestEntityTooLarge, "payload_too_large", "Payload Too Large", "request body exceeds maximum allowed size")
+		return nil, false
+	}
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return raw, true
+	}
+	if err := json.Unmarshal(raw, dst); err != nil {
+		WriteProblem(w, http.StatusBadRequest, "invalid_json", "Bad Request", "malformed JSON request payload")
+		return nil, false
+	}
+	return raw, true
+}
+
+// =============================================================================
+// Health & Discovery
+// =============================================================================
+
+func (s *Server) GetHealthz(w http.ResponseWriter, _ *http.Request) {
+	WriteJSON(w, http.StatusOK, api.HealthResponse{
+		Status:  api.HealthResponseStatus("ok"),
+		Profile: api.DeploymentProfile(s.cfg.Profile),
+		Version: version.Version,
+	})
+}
+
+func (s *Server) GetReadyz(w http.ResponseWriter, r *http.Request) {
+	if err := s.pool.Ping(r.Context()); err != nil {
+		WriteProblem(w, http.StatusServiceUnavailable, "database_unavailable", "Service Unavailable", "PostgreSQL readiness check failed")
+		return
+	}
+	WriteJSON(w, http.StatusOK, api.ReadinessResponse{
+		Status:   api.ReadinessResponseStatus("ready"),
+		Database: api.ReadinessResponseDatabase("ok"),
+	})
+}
+
+func (s *Server) GetOAuthProtectedResource(w http.ResponseWriter, _ *http.Request) {
+	WriteJSON(w, http.StatusOK, s.oauth.ProtectedResourceMetadata())
+}
+
+func (s *Server) GetOpenIdConfiguration(w http.ResponseWriter, _ *http.Request) {
+	WriteJSON(w, http.StatusOK, s.oauth.OpenIDConfiguration())
+}
+
+// =============================================================================
+// OAuth 2.0 PKCE + Bootstrap
+// =============================================================================
+
+func (s *Server) OauthAuthorize(w http.ResponseWriter, r *http.Request, params api.OauthAuthorizeParams) {
+	if err := s.oauth.ValidateAuthorizeParams(
+		params.ClientId,
+		params.RedirectUri,
+		params.Scope,
+		params.State,
+		params.CodeChallenge,
+		string(params.CodeChallengeMethod),
+	); err != nil {
+		WriteProblem(w, http.StatusBadRequest, "invalid_request", "Bad Request", err.Error())
+		return
+	}
+
+	// Local dev / automated test fast-path when ALLOW_DEV_AUTH=true and login_hint email is passed.
+	if s.cfg.AllowDevAuth {
+		loginHint := strings.TrimSpace(r.URL.Query().Get("login_hint"))
+		if loginHint != "" {
+			ip := ExtractClientIP(r, s.cfg)
+			acc, err := s.identity.UpsertFromIdentity(
+				r.Context(), loginHint, "", "dev", s.cfg.PublicAPIOrigin, "dev:"+loginHint, nil, true, ip,
+			)
+			if err != nil {
+				WriteProblem(w, http.StatusBadRequest, "invalid_identity", "Bad Request", err.Error())
+				return
+			}
+			_, redirectURL, err := s.oauth.IssueAuthorizationCode(
+				r.Context(), acc.ID, params.ClientId, params.RedirectUri, params.Scope, params.State, params.CodeChallenge, time.Now().UTC(),
+			)
+			if err != nil {
+				WriteProblem(w, http.StatusBadRequest, "invalid_request", "Bad Request", err.Error())
+				return
+			}
+			http.Redirect(w, r, redirectURL, http.StatusFound)
+			return
+		}
+	}
+
+	// Upstream OIDC broker redirect for PROFILE=selfhosted when OIDC_ISSUER_URL is configured.
+	if s.cfg.Profile == config.ProfileSelfhosted && s.cfg.OIDCIssuerURL != "" {
+		w.Header().Set("Location", strings.TrimRight(s.cfg.OIDCIssuerURL, "/")+"/protocol/openid-connect/auth")
+		WriteProblem(w, http.StatusNotImplemented, "oidc_broker_pending_callback", "OIDC Redirect", "Configure upstream OIDC redirect callback to complete interactive login.")
+		return
+	}
+
+	WriteProblem(w, http.StatusBadRequest, "interactive_login_required", "Authentication Required", "Interactive OIDC provider not configured; set OIDC_ISSUER_URL or redeem a bootstrap claim.")
+}
+
+func (s *Server) OauthToken(w http.ResponseWriter, r *http.Request) {
+	if err := r.ParseForm(); err != nil {
+		WriteProblem(w, http.StatusBadRequest, "invalid_request", "Bad Request", "malformed form body")
+		return
+	}
+	grantType := r.PostForm.Get("grant_type")
+	clientID := r.PostForm.Get("client_id")
+	ip := ExtractClientIP(r, s.cfg)
+
+	var (
+		resp api.OAuthTokenResponse
+		err  error
+	)
+	switch grantType {
+	case "authorization_code":
+		resp, err = s.oauth.ExchangeCode(
+			r.Context(), clientID, r.PostForm.Get("code"), r.PostForm.Get("redirect_uri"), r.PostForm.Get("code_verifier"), ip,
+		)
+	case "refresh_token":
+		resp, err = s.oauth.RotateRefreshToken(r.Context(), clientID, r.PostForm.Get("refresh_token"), ip)
+	default:
+		WriteProblem(w, http.StatusBadRequest, "unsupported_grant_type", "Unsupported Grant Type", "grant_type must be authorization_code or refresh_token")
+		return
+	}
+
+	if err != nil {
+		switch {
+		case errors.Is(err, oauth.ErrInvalidClient), errors.Is(err, oauth.ErrInvalidRequest):
+			WriteProblem(w, http.StatusBadRequest, "invalid_request", "Bad Request", err.Error())
+		case errors.Is(err, oauth.ErrRefreshReuse):
+			WriteProblem(w, http.StatusUnauthorized, "refresh_token_reused", "Unauthorized", err.Error())
+		default:
+			WriteProblem(w, http.StatusUnauthorized, "invalid_grant", "Unauthorized", err.Error())
+		}
+		return
+	}
+
+	w.Header().Set("Cache-Control", "no-store")
+	WriteJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) OauthRevoke(w http.ResponseWriter, r *http.Request) {
+	if err := r.ParseForm(); err != nil {
+		WriteProblem(w, http.StatusBadRequest, "invalid_request", "Bad Request", "malformed form body")
+		return
+	}
+	tok := r.PostForm.Get("token")
+	if err := s.oauth.Revoke(r.Context(), tok, ExtractClientIP(r, s.cfg)); err != nil {
+		WriteProblem(w, http.StatusBadRequest, "invalid_request", "Bad Request", err.Error())
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+}
+
+func (s *Server) handleBootstrapRedeem(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Code        string `json:"code"`
+		Email       string `json:"email"`
+		DisplayName string `json:"display_name"`
+	}
+	if _, ok := decodeJSONBody(w, r, 16*1024, &body); !ok {
+		return
+	}
+	acc, err := s.identity.RedeemBootstrapClaim(r.Context(), body.Code, body.Email, body.DisplayName, ExtractClientIP(r, s.cfg))
+	if err != nil {
+		if errors.Is(err, identity.ErrInvalidClaim) {
+			WriteProblem(w, http.StatusUnauthorized, "invalid_bootstrap_claim", "Unauthorized", err.Error())
+			return
+		}
+		WriteProblem(w, http.StatusBadRequest, "invalid_request", "Bad Request", err.Error())
+		return
+	}
+	WriteJSON(w, http.StatusOK, map[string]any{
+		"account_id":      acc.ID,
+		"email":           acc.Email,
+		"is_server_admin": acc.IsServerAdmin,
+	})
+}
+
+// =============================================================================
+// Account, Pricing, Devices & Entitlements
+// =============================================================================
+
+func (s *Server) GetMe(w http.ResponseWriter, r *http.Request) {
+	p, ok := s.requireAuth(w, r)
+	if !ok {
+		return
+	}
+	profile, err := s.identity.GetProfile(r.Context(), p.AccountID)
+	if err != nil {
+		WriteProblem(w, http.StatusNotFound, "account_not_found", "Not Found", err.Error())
+		return
+	}
+	WriteJSON(w, http.StatusOK, profile)
+}
+
+func (s *Server) GetPricing(w http.ResponseWriter, _ *http.Request) {
+	WriteJSON(w, http.StatusOK, s.billing.PricingCatalog())
+}
+
+func (s *Server) ListDevices(w http.ResponseWriter, r *http.Request) {
+	p, ok := s.requireAuth(w, r)
+	if !ok {
+		return
+	}
+	list, err := s.devices.List(r.Context(), p.AccountID)
+	if err != nil {
+		WriteProblem(w, http.StatusInternalServerError, "internal_error", "Internal Server Error", "failed to list devices")
+		return
+	}
+	WriteJSON(w, http.StatusOK, api.DeviceListResponse{Devices: list})
+}
+
+func (s *Server) RegisterDevice(w http.ResponseWriter, r *http.Request) {
+	p, ok := s.requireAuth(w, r)
+	if !ok {
+		return
+	}
+	var req api.RegisterDeviceRequest
+	if _, ok := decodeJSONBody(w, r, 64*1024, &req); !ok {
+		return
+	}
+	dev, err := s.devices.Register(r.Context(), p.AccountID, req, ExtractClientIP(r, s.cfg))
+	if err != nil {
+		switch {
+		case errors.Is(err, devices.ErrDeviceLimitReached):
+			WriteProblem(w, http.StatusForbidden, "device_limit_reached", "Forbidden", err.Error())
+		case errors.Is(err, devices.ErrInvalidKey):
+			WriteProblem(w, http.StatusBadRequest, "invalid_key", "Bad Request", err.Error())
+		default:
+			WriteProblem(w, http.StatusInternalServerError, "internal_error", "Internal Server Error", "failed to register device")
+		}
+		return
+	}
+	WriteJSON(w, http.StatusCreated, dev)
+}
+
+func (s *Server) UpdateDevice(w http.ResponseWriter, r *http.Request, deviceId api.DeviceIdParam) {
+	p, ok := s.requireAuth(w, r)
+	if !ok {
+		return
+	}
+	var req api.UpdateDeviceRequest
+	if _, ok := decodeJSONBody(w, r, 64*1024, &req); !ok {
+		return
+	}
+	dev, err := s.devices.Update(r.Context(), p.AccountID, deviceId, req)
+	if err != nil {
+		switch {
+		case errors.Is(err, devices.ErrNotFound):
+			WriteProblem(w, http.StatusNotFound, "device_not_found", "Not Found", err.Error())
+		case errors.Is(err, devices.ErrInvalidKey):
+			WriteProblem(w, http.StatusBadRequest, "invalid_key", "Bad Request", err.Error())
+		default:
+			WriteProblem(w, http.StatusInternalServerError, "internal_error", "Internal Server Error", "failed to update device")
+		}
+		return
+	}
+	WriteJSON(w, http.StatusOK, dev)
+}
+
+func (s *Server) RevokeDevice(w http.ResponseWriter, r *http.Request, deviceId api.DeviceIdParam) {
+	p, ok := s.requireAuth(w, r)
+	if !ok {
+		return
+	}
+	if err := s.devices.Revoke(r.Context(), p.AccountID, deviceId, ExtractClientIP(r, s.cfg)); err != nil {
+		if errors.Is(err, devices.ErrNotFound) {
+			WriteProblem(w, http.StatusNotFound, "device_not_found", "Not Found", err.Error())
+			return
+		}
+		WriteProblem(w, http.StatusInternalServerError, "internal_error", "Internal Server Error", "failed to revoke device")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) IssueDeviceEntitlement(w http.ResponseWriter, r *http.Request, deviceId api.DeviceIdParam) {
+	p, ok := s.requireAuth(w, r)
+	if !ok {
+		return
+	}
+	var req api.IssueEntitlementRequest
+	if _, ok := decodeJSONBody(w, r, 16*1024, &req); !ok {
+		return
+	}
+	offline := req.OfflineRequested != nil && *req.OfflineRequested
+	resp, err := s.entitlements.IssueForDevice(r.Context(), p.AccountID, deviceId, offline)
+	if err != nil {
+		if errors.Is(err, devices.ErrNotFound) {
+			WriteProblem(w, http.StatusNotFound, "device_not_found", "Not Found", err.Error())
+			return
+		}
+		WriteProblem(w, http.StatusInternalServerError, "internal_error", "Internal Server Error", "failed to issue entitlement")
+		return
+	}
+	WriteJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) GetEntitlementKeys(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Cache-Control", "public, max-age=300")
+	WriteJSON(w, http.StatusOK, s.entitlements.JWKS())
+}
+
+// =============================================================================
+// Zero-Knowledge E2EE Sync (/v2/sync/*)
+// =============================================================================
+
+func (s *Server) ListSyncScopes(w http.ResponseWriter, r *http.Request, params api.ListSyncScopesParams) {
+	p, ok := s.requireAuth(w, r)
+	if !ok {
+		return
+	}
+	resp, etag, err := s.sync.ListScopes(r.Context(), p.AccountID, p.DeviceID)
+	if err != nil {
+		WriteProblem(w, http.StatusInternalServerError, "internal_error", "Internal Server Error", "failed to list sync scopes")
+		return
+	}
+	w.Header().Set("ETag", etag)
+	if params.IfNoneMatch != nil && strings.TrimSpace(*params.IfNoneMatch) == etag {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	WriteJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) PullSyncChanges(w http.ResponseWriter, r *http.Request, scope api.SyncScopeParam, params api.PullSyncChangesParams) {
+	p, ok := s.requireAuth(w, r)
+	if !ok {
+		return
+	}
+	cursor := ""
+	if params.Cursor != nil {
+		cursor = *params.Cursor
+	}
+	limit := 200
+	if params.Limit != nil {
+		limit = *params.Limit
+	}
+	resp, err := s.sync.PullChanges(r.Context(), p.AccountID, scope, cursor, limit)
+	if err != nil {
+		switch {
+		case errors.Is(err, qbsync.ErrCursorExpired):
+			WriteProblem(w, http.StatusUnprocessableEntity, "cursor_expired", "Cursor Expired", err.Error())
+		case errors.Is(err, qbsync.ErrForbidden):
+			WriteProblem(w, http.StatusForbidden, "forbidden", "Forbidden", err.Error())
+		case errors.Is(err, qbsync.ErrNotFound):
+			WriteProblem(w, http.StatusNotFound, "scope_not_found", "Not Found", err.Error())
+		default:
+			WriteProblem(w, http.StatusInternalServerError, "internal_error", "Internal Server Error", "failed to pull sync changes")
+		}
+		return
+	}
+	WriteJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) PushSyncChanges(w http.ResponseWriter, r *http.Request, scope api.SyncScopeParam, params api.PushSyncChangesParams) {
+	p, ok := s.requireAuth(w, r)
+	if !ok {
+		return
+	}
+	deviceID, _, err := s.tokens.VerifyDeviceDPoP(r.Context(), r, p, time.Now().UTC())
+	if err != nil {
+		WriteProblem(w, http.StatusUnauthorized, "invalid_dpop_proof", "Unauthorized", err.Error())
+		return
+	}
+
+	var req api.SyncPushRequest
+	rawBody, ok := decodeJSONBody(w, r, qbsync.MaxBodyBytes, &req)
+	if !ok {
+		return
+	}
+
+	resp, err := s.sync.PushChanges(r.Context(), p.AccountID, deviceID, scope, params.IdempotencyKey, rawBody, req, ExtractClientIP(r, s.cfg))
+	if err != nil {
+		switch {
+		case errors.Is(err, qbsync.ErrInvalidRequest):
+			WriteProblem(w, http.StatusBadRequest, "invalid_request", "Bad Request", err.Error())
+		case errors.Is(err, qbsync.ErrForbidden):
+			WriteProblem(w, http.StatusForbidden, "forbidden", "Forbidden", err.Error())
+		case errors.Is(err, qbsync.ErrNotFound):
+			WriteProblem(w, http.StatusNotFound, "scope_not_found", "Not Found", err.Error())
+		case errors.Is(err, qbsync.ErrIdempotencyConflict):
+			WriteProblem(w, http.StatusConflict, "idempotency_key_conflict", "Conflict", err.Error())
+		case errors.Is(err, qbsync.ErrEpochMismatch):
+			WriteProblem(w, http.StatusUnprocessableEntity, "epoch_mismatch", "Unprocessable Entity", err.Error())
+		default:
+			WriteProblem(w, http.StatusInternalServerError, "internal_error", "Internal Server Error", "failed to push sync changes")
+		}
+		return
+	}
+	WriteJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) SetTeamScopeStopped(w http.ResponseWriter, r *http.Request, teamId api.TeamIdParam) {
+	p, ok := s.requireAuth(w, r)
+	if !ok {
+		return
+	}
+	var req api.SetScopeStoppedRequest
+	if _, ok := decodeJSONBody(w, r, 16*1024, &req); !ok {
+		return
+	}
+	state, err := s.sync.SetTeamStopped(r.Context(), p.AccountID, teamId, req)
+	if err != nil {
+		switch {
+		case errors.Is(err, qbsync.ErrForbidden):
+			WriteProblem(w, http.StatusForbidden, "forbidden", "Forbidden", err.Error())
+		case errors.Is(err, qbsync.ErrNotFound):
+			WriteProblem(w, http.StatusNotFound, "not_found", "Not Found", err.Error())
+		default:
+			WriteProblem(w, http.StatusInternalServerError, "internal_error", "Internal Server Error", "failed to set team stopped state")
+		}
+		return
+	}
+	WriteJSON(w, http.StatusOK, state)
+}
+
+func (s *Server) ClearTeamScopeStopped(w http.ResponseWriter, r *http.Request, teamId api.TeamIdParam) {
+	p, ok := s.requireAuth(w, r)
+	if !ok {
+		return
+	}
+	if err := s.sync.ClearTeamStopped(r.Context(), p.AccountID, teamId); err != nil {
+		switch {
+		case errors.Is(err, qbsync.ErrForbidden):
+			WriteProblem(w, http.StatusForbidden, "forbidden", "Forbidden", err.Error())
+		case errors.Is(err, qbsync.ErrNotFound):
+			WriteProblem(w, http.StatusNotFound, "not_found", "Not Found", err.Error())
+		default:
+			WriteProblem(w, http.StatusInternalServerError, "internal_error", "Internal Server Error", "failed to clear team stopped state")
+		}
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) RevokeCurrentKeyDevice(w http.ResponseWriter, r *http.Request, _ api.RevokeCurrentKeyDeviceParams) {
+	p, ok := s.requireAuth(w, r)
+	if !ok {
+		return
+	}
+	deviceID, _, err := s.tokens.VerifyDeviceDPoP(r.Context(), r, p, time.Now().UTC())
+	if err != nil {
+		WriteProblem(w, http.StatusUnauthorized, "invalid_dpop_proof", "Unauthorized", err.Error())
+		return
+	}
+	if err := s.devices.RevokeCurrentKeyDevice(r.Context(), p.AccountID, deviceID, ExtractClientIP(r, s.cfg)); err != nil {
+		WriteProblem(w, http.StatusInternalServerError, "internal_error", "Internal Server Error", "failed to revoke key device")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// =============================================================================
+// Teams & RBAC (/v2/teams/*)
+// =============================================================================
+
+func (s *Server) ListTeams(w http.ResponseWriter, r *http.Request) {
+	p, ok := s.requireAuth(w, r)
+	if !ok {
+		return
+	}
+	list, err := s.teams.List(r.Context(), p.AccountID)
+	if err != nil {
+		WriteProblem(w, http.StatusInternalServerError, "internal_error", "Internal Server Error", "failed to list teams")
+		return
+	}
+	WriteJSON(w, http.StatusOK, api.TeamListResponse{Teams: list})
+}
+
+func (s *Server) CreateTeam(w http.ResponseWriter, r *http.Request) {
+	p, ok := s.requireAuth(w, r)
+	if !ok {
+		return
+	}
+	var req api.CreateTeamRequest
+	if _, ok := decodeJSONBody(w, r, 32*1024, &req); !ok {
+		return
+	}
+	team, err := s.teams.Create(r.Context(), p.AccountID, req, ExtractClientIP(r, s.cfg))
+	if err != nil {
+		switch {
+		case errors.Is(err, teams.ErrInvalidInput):
+			WriteProblem(w, http.StatusBadRequest, "invalid_request", "Bad Request", err.Error())
+		case errors.Is(err, teams.ErrSlugConflict):
+			WriteProblem(w, http.StatusConflict, "team_slug_exists", "Conflict", err.Error())
+		default:
+			WriteProblem(w, http.StatusInternalServerError, "internal_error", "Internal Server Error", "failed to create team")
+		}
+		return
+	}
+	WriteJSON(w, http.StatusCreated, team)
+}
+
+func (s *Server) GetTeam(w http.ResponseWriter, r *http.Request, teamId api.TeamIdParam) {
+	p, ok := s.requireAuth(w, r)
+	if !ok {
+		return
+	}
+	detail, err := s.teams.GetDetail(r.Context(), p.AccountID, teamId)
+	if err != nil {
+		writeTeamError(w, err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, detail)
+}
+
+func (s *Server) GetTeamSeats(w http.ResponseWriter, r *http.Request, teamId api.TeamIdParam) {
+	p, ok := s.requireAuth(w, r)
+	if !ok {
+		return
+	}
+	seats, err := s.teams.GetSeats(r.Context(), p.AccountID, teamId)
+	if err != nil {
+		writeTeamError(w, err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, seats)
+}
+
+func (s *Server) GetTeamMember(w http.ResponseWriter, r *http.Request, teamId api.TeamIdParam, memberId api.MemberIdParam) {
+	p, ok := s.requireAuth(w, r)
+	if !ok {
+		return
+	}
+	m, err := s.teams.GetMember(r.Context(), p.AccountID, teamId, memberId)
+	if err != nil {
+		writeTeamError(w, err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, m)
+}
+
+func (s *Server) UpdateTeamMember(w http.ResponseWriter, r *http.Request, teamId api.TeamIdParam, memberId api.MemberIdParam) {
+	p, ok := s.requireAuth(w, r)
+	if !ok {
+		return
+	}
+	var req api.UpdateTeamMemberRequest
+	if _, ok := decodeJSONBody(w, r, 16*1024, &req); !ok {
+		return
+	}
+	m, err := s.teams.UpdateMember(r.Context(), p, teamId, memberId, req, ExtractClientIP(r, s.cfg))
+	if err != nil {
+		writeTeamError(w, err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, m)
+}
+
+func (s *Server) RemoveTeamMember(w http.ResponseWriter, r *http.Request, teamId api.TeamIdParam, memberId api.MemberIdParam) {
+	p, ok := s.requireAuth(w, r)
+	if !ok {
+		return
+	}
+	if err := s.teams.RemoveMember(r.Context(), p, teamId, memberId, ExtractClientIP(r, s.cfg)); err != nil {
+		writeTeamError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) ListTeamInvitations(w http.ResponseWriter, r *http.Request, teamId api.TeamIdParam) {
+	p, ok := s.requireAuth(w, r)
+	if !ok {
+		return
+	}
+	invs, err := s.teams.ListInvitations(r.Context(), p.AccountID, teamId)
+	if err != nil {
+		writeTeamError(w, err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, api.TeamInvitationListResponse{Invitations: invs})
+}
+
+func (s *Server) CreateTeamInvitation(w http.ResponseWriter, r *http.Request, teamId api.TeamIdParam) {
+	p, ok := s.requireAuth(w, r)
+	if !ok {
+		return
+	}
+	var req api.CreateTeamInvitationRequest
+	if _, ok := decodeJSONBody(w, r, 16*1024, &req); !ok {
+		return
+	}
+	inv, err := s.teams.CreateInvitation(r.Context(), p.AccountID, teamId, req, ExtractClientIP(r, s.cfg))
+	if err != nil {
+		writeTeamError(w, err)
+		return
+	}
+	WriteJSON(w, http.StatusCreated, inv)
+}
+
+func (s *Server) RevokeTeamInvitation(w http.ResponseWriter, r *http.Request, teamId api.TeamIdParam, invitationId api.InvitationIdParam) {
+	p, ok := s.requireAuth(w, r)
+	if !ok {
+		return
+	}
+	if err := s.teams.RevokeInvitation(r.Context(), p.AccountID, teamId, invitationId, ExtractClientIP(r, s.cfg)); err != nil {
+		writeTeamError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) ResendTeamInvitation(w http.ResponseWriter, r *http.Request, teamId api.TeamIdParam, invitationId api.InvitationIdParam) {
+	p, ok := s.requireAuth(w, r)
+	if !ok {
+		return
+	}
+	inv, err := s.teams.ResendInvitation(r.Context(), p.AccountID, teamId, invitationId)
+	if err != nil {
+		writeTeamError(w, err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, inv)
+}
+
+func writeTeamError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, teams.ErrStepUpRequired):
+		WriteProblem(w, http.StatusForbidden, "step_up_required", "Step-Up Required", err.Error())
+	case errors.Is(err, teams.ErrForbidden):
+		WriteProblem(w, http.StatusForbidden, "forbidden", "Forbidden", err.Error())
+	case errors.Is(err, teams.ErrNotFound):
+		WriteProblem(w, http.StatusNotFound, "not_found", "Not Found", err.Error())
+	case errors.Is(err, teams.ErrLastOwner):
+		WriteProblem(w, http.StatusConflict, "last_owner", "Conflict", err.Error())
+	case errors.Is(err, teams.ErrSeatLimitReached):
+		WriteProblem(w, http.StatusConflict, "seat_limit_reached", "Conflict", err.Error())
+	case errors.Is(err, teams.ErrInvalidInput):
+		WriteProblem(w, http.StatusBadRequest, "invalid_request", "Bad Request", err.Error())
+	default:
+		WriteProblem(w, http.StatusInternalServerError, "internal_error", "Internal Server Error", "team operation failed")
+	}
+}
+
+// =============================================================================
+// Hosted Share Links (/v2/shares/* & /v2/shared/{token})
+// =============================================================================
+
+func (s *Server) GetShareLimits(w http.ResponseWriter, r *http.Request) {
+	p, ok := s.requireAuth(w, r)
+	if !ok {
+		return
+	}
+	lim, err := s.shares.Limits(r.Context(), p.AccountID)
+	if err != nil {
+		WriteProblem(w, http.StatusInternalServerError, "internal_error", "Internal Server Error", "failed to fetch share limits")
+		return
+	}
+	WriteJSON(w, http.StatusOK, lim)
+}
+
+func (s *Server) ListShares(w http.ResponseWriter, r *http.Request) {
+	p, ok := s.requireAuth(w, r)
+	if !ok {
+		return
+	}
+	list, err := s.shares.List(r.Context(), p.AccountID)
+	if err != nil {
+		WriteProblem(w, http.StatusInternalServerError, "internal_error", "Internal Server Error", "failed to list shares")
+		return
+	}
+	WriteJSON(w, http.StatusOK, api.ShareListResponse{Shares: list})
+}
+
+func (s *Server) CreateShare(w http.ResponseWriter, r *http.Request) {
+	p, ok := s.requireAuth(w, r)
+	if !ok {
+		return
+	}
+	var req api.CreateShareRequest
+	// Allow slight envelope headroom above 8 MiB raw snapshot for title/SQL/JSON keys.
+	if _, ok := decodeJSONBody(w, r, shares.MaxSnapshotBytes+256*1024, &req); !ok {
+		return
+	}
+	resp, err := s.shares.Create(r.Context(), p.AccountID, req, ExtractClientIP(r, s.cfg))
+	if err != nil {
+		writeShareError(w, err)
+		return
+	}
+	WriteJSON(w, http.StatusCreated, resp)
+}
+
+func (s *Server) GetShare(w http.ResponseWriter, r *http.Request, shareId api.ShareIdParam) {
+	p, ok := s.requireAuth(w, r)
+	if !ok {
+		return
+	}
+	detail, err := s.shares.Get(r.Context(), p.AccountID, shareId)
+	if err != nil {
+		writeShareError(w, err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, detail)
+}
+
+func (s *Server) UpdateShare(w http.ResponseWriter, r *http.Request, shareId api.ShareIdParam) {
+	p, ok := s.requireAuth(w, r)
+	if !ok {
+		return
+	}
+	var req api.UpdateShareRequest
+	if _, ok := decodeJSONBody(w, r, 32*1024, &req); !ok {
+		return
+	}
+	detail, err := s.shares.Update(r.Context(), p.AccountID, shareId, req)
+	if err != nil {
+		writeShareError(w, err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, detail)
+}
+
+func (s *Server) RevokeShare(w http.ResponseWriter, r *http.Request, shareId api.ShareIdParam) {
+	p, ok := s.requireAuth(w, r)
+	if !ok {
+		return
+	}
+	if err := s.shares.Revoke(r.Context(), p.AccountID, shareId, ExtractClientIP(r, s.cfg)); err != nil {
+		writeShareError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) GetPublicSharedSnapshot(w http.ResponseWriter, r *http.Request, token api.ShareTokenParam, params api.GetPublicSharedSnapshotParams) {
+	resp, err := s.shares.GetPublic(r.Context(), token, params.XSharePassword)
+	if err != nil {
+		writeShareError(w, err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) ReportPublicShare(w http.ResponseWriter, r *http.Request, token api.ShareTokenParam) {
+	var req api.ReportShareRequest
+	if _, ok := decodeJSONBody(w, r, 16*1024, &req); !ok {
+		return
+	}
+	if err := s.shares.Report(r.Context(), token, req, ExtractClientIP(r, s.cfg)); err != nil {
+		writeShareError(w, err)
+		return
+	}
+	WriteJSON(w, http.StatusAccepted, api.ShareReportAck{Status: api.ShareReportAckStatus("accepted")})
+}
+
+func writeShareError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, shares.ErrDisabled):
+		WriteProblem(w, http.StatusForbidden, "shares_disabled", "Forbidden", err.Error())
+	case errors.Is(err, shares.ErrForbidden):
+		WriteProblem(w, http.StatusForbidden, "forbidden", "Forbidden", err.Error())
+	case errors.Is(err, shares.ErrLimitReached):
+		WriteProblem(w, http.StatusForbidden, "share_limit_reached", "Forbidden", err.Error())
+	case errors.Is(err, shares.ErrPayloadTooLarge):
+		WriteProblem(w, http.StatusRequestEntityTooLarge, "snapshot_too_large", "Payload Too Large", err.Error())
+	case errors.Is(err, shares.ErrInvalidInput):
+		WriteProblem(w, http.StatusBadRequest, "invalid_request", "Bad Request", err.Error())
+	case errors.Is(err, shares.ErrNotFound):
+		WriteProblem(w, http.StatusNotFound, "share_not_found", "Not Found", err.Error())
+	case errors.Is(err, shares.ErrExpiredOrRevoked):
+		WriteProblem(w, http.StatusGone, "share_expired", "Gone", err.Error())
+	case errors.Is(err, shares.ErrPasswordRequired):
+		WriteProblem(w, http.StatusUnauthorized, "share_password_required", "Unauthorized", err.Error())
+	case errors.Is(err, shares.ErrPasswordInvalid):
+		WriteProblem(w, http.StatusForbidden, "share_password_invalid", "Forbidden", err.Error())
+	default:
+		WriteProblem(w, http.StatusInternalServerError, "internal_error", "Internal Server Error", "share operation failed")
+	}
+}

@@ -20,6 +20,11 @@ linters:
     generated: strict
     paths:
       - internal/api/openapi\.gen\.go
+    rules:
+      # OpenAPI ServerInterface methods match generated operationId names verbatim.
+      - path: internal/httpapi/server\.go
+        linters:
+          - revive
 
 formatters:
   enable:
@@ -29,3 +34,8 @@ formatters:
     generated: strict
     paths:
       - internal/api/openapi\.gen\.go
+    rules:
+      # OpenAPI ServerInterface methods match generated operationId names verbatim.
+      - path: internal/httpapi/server\.go
+        linters:
+          - revive
