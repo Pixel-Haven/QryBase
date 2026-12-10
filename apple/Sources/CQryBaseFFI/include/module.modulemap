@@ -1,0 +1,4 @@
+module CQryBaseFFI {
+    header "qrybase_ffi.h"
+    export *
+}

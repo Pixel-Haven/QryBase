@@ -40,7 +40,9 @@ Cargo.lock.bak
 coverage.txt
 coverage.html
 
-# Apple / Xcode
+# Apple / Xcode / SwiftPM
+apple/.build/
+apple/dist/
 apple/**/build/
 apple/**/DerivedData/
 apple/**/*.xcarchive
