@@ -73,14 +73,17 @@ const KEYWORDS: &[&str] = &[
     "BEGIN",
     "BETWEEN",
     "BY",
+    "CALL",
     "CASE",
     "CAST",
     "CHECK",
+    "CLUSTER",
     "COALESCE",
     "COLUMN",
     "COMMIT",
     "CONFLICT",
     "CONSTRAINT",
+    "COPY",
     "CREATE",
     "CROSS",
     "CURRENT_DATE",
@@ -91,6 +94,7 @@ const KEYWORDS: &[&str] = &[
     "DESC",
     "DESCRIBE",
     "DETACH",
+    "DISCARD",
     "DISTINCT",
     "DO",
     "DROP",
@@ -124,6 +128,7 @@ const KEYWORDS: &[&str] = &[
     "LEFT",
     "LIKE",
     "LIMIT",
+    "MERGE",
     "NOT",
     "NULL",
     "OFFSET",
@@ -135,8 +140,10 @@ const KEYWORDS: &[&str] = &[
     "PARTITION",
     "PRAGMA",
     "PRIMARY",
+    "PROGRAM",
     "RECURSIVE",
     "REFERENCES",
+    "REINDEX",
     "RENAME",
     "REPLACE",
     "RETURNING",
@@ -245,7 +252,11 @@ pub fn tokenize(src: &str, dialect: SqlDialect) -> Vec<SqlToken> {
             i += 2;
             while i < len {
                 if bytes[i] == b'\\' && i + 1 < len {
-                    i += 2;
+                    let step = src
+                        .get(i + 1..)
+                        .and_then(|s| s.chars().next())
+                        .map_or(1, char::len_utf8);
+                    i += 1 + step;
                     continue;
                 }
                 if bytes[i] == b'\'' {
@@ -271,7 +282,11 @@ pub fn tokenize(src: &str, dialect: SqlDialect) -> Vec<SqlToken> {
                     break;
                 }
                 if dialect == SqlDialect::Mysql && bytes[i] == b'\\' && i + 1 < len {
-                    i += 2;
+                    let step = src
+                        .get(i + 1..)
+                        .and_then(|s| s.chars().next())
+                        .map_or(1, char::len_utf8);
+                    i += 1 + step;
                     continue;
                 }
                 i += 1;
@@ -540,5 +555,21 @@ mod tests {
             .map(|t| t.slice(ms))
             .collect();
         assert_eq!(idents, vec!["[col]]name]", "[dbo]", "[t]"]);
+
+        // Backslash before multi-byte UTF-8 character in PG E'...' and MySQL '...' must stay on char boundaries.
+        let utf8_pg = "SELECT E'\\🚀';";
+        let utf8_toks = tokenize(utf8_pg, SqlDialect::Postgres);
+        assert!(
+            utf8_toks
+                .iter()
+                .any(|t| t.kind == SqlTokenKind::StringLiteral && t.slice(utf8_pg) == "E'\\🚀'")
+        );
+        let utf8_my = "SELECT '\\é';";
+        let utf8_my_toks = tokenize(utf8_my, SqlDialect::Mysql);
+        assert!(
+            utf8_my_toks
+                .iter()
+                .any(|t| t.kind == SqlTokenKind::StringLiteral && t.slice(utf8_my) == "'\\é'")
+        );
     }
 }

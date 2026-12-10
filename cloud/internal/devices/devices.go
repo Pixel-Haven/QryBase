@@ -254,7 +254,13 @@ func (s *Service) Revoke(ctx context.Context, accountID, deviceID uuid.UUID, ip 
 
 // RevokeCurrentKeyDevice removes E2EE key-device keys on explicit Sign Out (`DELETE /v2/sync/key-device`).
 func (s *Service) RevokeCurrentKeyDevice(ctx context.Context, accountID, deviceID uuid.UUID, ip *netip.Addr) error {
-	tag, err := s.pool.Exec(ctx, `
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	tag, err := tx.Exec(ctx, `
 		UPDATE devices
 		SET key_device_id = NULL, dsk_public_key = NULL, dek_public_key = NULL, last_seen_at = NOW()
 		WHERE id = $1 AND account_id = $2 AND revoked_at IS NULL
@@ -264,6 +270,12 @@ func (s *Service) RevokeCurrentKeyDevice(ctx context.Context, accountID, deviceI
 	}
 	if tag.RowsAffected() == 0 {
 		return ErrNotFound
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM sync_stopped_devices WHERE device_id = $1`, deviceID); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return err
 	}
 	_ = s.audit.Record(ctx, audit.Event{
 		ActorAccountID: &accountID,

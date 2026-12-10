@@ -50,18 +50,56 @@ pub fn evaluate_safe_mode(
     level: SafeModeLevel,
     dialect: SqlDialect,
 ) -> SafeModeAssessment {
-    let stmts = split_statements(sql, dialect);
-    if stmts.is_empty() {
-        return evaluate_single_statement(sql, level, dialect);
-    }
+    evaluate_safe_mode_depth(sql, level, dialect, 0)
+}
 
-    let mut strictest = evaluate_single_statement(&stmts[0].text, level, dialect);
-    for stmt in stmts.iter().skip(1) {
-        let candidate = evaluate_single_statement(&stmt.text, level, dialect);
-        if class_rank(candidate.safety_class) > class_rank(strictest.safety_class) {
-            strictest = candidate;
+fn evaluate_safe_mode_depth(
+    sql: &str,
+    level: SafeModeLevel,
+    dialect: SqlDialect,
+    depth: usize,
+) -> SafeModeAssessment {
+    let stmts = split_statements(sql, dialect);
+    let mut strictest = if stmts.is_empty() {
+        evaluate_single_statement(sql, level, dialect)
+    } else {
+        let mut s = evaluate_single_statement(&stmts[0].text, level, dialect);
+        for stmt in stmts.iter().skip(1) {
+            let candidate = evaluate_single_statement(&stmt.text, level, dialect);
+            if class_rank(candidate.safety_class) > class_rank(s.safety_class) {
+                s = candidate;
+            }
+        }
+        s
+    };
+
+    // MySQL executes conditional comments (`/*!50000 DROP TABLE users */`) as live SQL,
+    // including trailing/leading comments stripped by `split_statements`.
+    if dialect == SqlDialect::Mysql && depth < 4 {
+        for tok in tokenize(sql, dialect) {
+            if tok.kind == SqlTokenKind::Comment {
+                let raw = tok.slice(sql);
+                if let Some(after_bang) = raw.strip_prefix("/*!") {
+                    let body = after_bang
+                        .strip_suffix("*/")
+                        .unwrap_or(after_bang)
+                        .trim_start_matches(|c: char| c.is_ascii_digit())
+                        .trim();
+                    if !body.is_empty() {
+                        let inner = evaluate_safe_mode_depth(body, level, dialect, depth + 1);
+                        if class_rank(inner.safety_class) > class_rank(strictest.safety_class) {
+                            strictest = SafeModeAssessment {
+                                safety_class: inner.safety_class,
+                                action: inner.action,
+                                reason: format!("MySQL executable comment: {}", inner.reason),
+                            };
+                        }
+                    }
+                }
+            }
         }
     }
+
     strictest
 }
 
@@ -81,9 +119,7 @@ fn evaluate_single_statement(
         .collect();
 
     let first = words.first().map(String::as_str).unwrap_or("");
-    let has_where = non_ws
-        .iter()
-        .any(|t| t.kind == SqlTokenKind::Keyword && t.slice(sql).eq_ignore_ascii_case("WHERE"));
+    let has_where = has_top_level_keyword(sql, &non_ws, "WHERE");
     let has_assignment = non_ws
         .iter()
         .any(|t| t.kind == SqlTokenKind::Operator && t.slice(sql) == "=");
@@ -104,7 +140,12 @@ fn evaluate_single_statement(
         }
         "EXPLAIN" => classify_explain(sql, &non_ws, level, dialect),
         "PRAGMA" => {
-            let pragma_name = words.get(1).map(String::as_str).unwrap_or("");
+            // Support both `PRAGMA wal_checkpoint(...)` and schema-qualified `PRAGMA main.wal_checkpoint(...)`.
+            let pragma_name = if words.get(2).map(String::as_str) == Some(".") {
+                words.get(3).map(String::as_str).unwrap_or("")
+            } else {
+                words.get(1).map(String::as_str).unwrap_or("")
+            };
             let is_mutating_pragma = matches!(
                 pragma_name,
                 "WAL_CHECKPOINT" | "INCREMENTAL_VACUUM" | "OPTIMIZE" | "SHRINK_MEMORY"
@@ -122,7 +163,7 @@ fn evaluate_single_statement(
             }
         }
         "WITH" => classify_cte(sql, &non_ws),
-        "INSERT" | "REPLACE" => (
+        "INSERT" | "REPLACE" | "MERGE" => (
             StatementSafetyClass::MutatingWithWhere,
             format!("{first} statement modifies table data"),
         ),
@@ -156,7 +197,25 @@ fn evaluate_single_statement(
             StatementSafetyClass::Destructive,
             format!("{first} permanently destroys data or schema objects"),
         ),
-        "ALTER" | "CREATE" | "GRANT" | "REVOKE" | "RENAME" | "ATTACH" | "DETACH" | "VACUUM" => (
+        "DO" => (
+            StatementSafetyClass::Destructive,
+            "Anonymous DO procedural block can execute arbitrary mutations or DDL".to_owned(),
+        ),
+        "COPY" => {
+            if has_top_level_keyword(sql, &non_ws, "PROGRAM") {
+                (
+                    StatementSafetyClass::Destructive,
+                    "COPY PROGRAM executes arbitrary host OS commands".to_owned(),
+                )
+            } else {
+                (
+                    StatementSafetyClass::Ddl,
+                    "COPY imports or exports bulk server-side data".to_owned(),
+                )
+            }
+        }
+        "ALTER" | "CREATE" | "GRANT" | "REVOKE" | "RENAME" | "ATTACH" | "DETACH" | "VACUUM"
+        | "REINDEX" | "CLUSTER" | "DISCARD" => (
             StatementSafetyClass::Ddl,
             format!("{first} modifies database schema or permissions"),
         ),
@@ -325,9 +384,13 @@ fn classify_cte(sql: &str, non_ws: &[&crate::lexer::SqlToken]) -> (StatementSafe
                     )
                 }
             }
-            "INSERT" => (
+            "INSERT" | "REPLACE" | "MERGE" => (
                 StatementSafetyClass::MutatingWithWhere,
-                "CTE executes INSERT".to_owned(),
+                "CTE executes data mutation".to_owned(),
+            ),
+            "INTO" => (
+                StatementSafetyClass::Ddl,
+                "CTE SELECT INTO creates a new database table".to_owned(),
             ),
             _ => continue,
         };
@@ -446,12 +509,72 @@ mod tests {
         );
         assert_eq!(sel_into.safety_class, StatementSafetyClass::Ddl);
 
-        // Mutating SQLite PRAGMAs without `=` must also be caught.
+        // Mutating SQLite PRAGMAs without `=` (including schema-qualified) must also be caught.
         let wal_ckpt = evaluate_safe_mode(
             "PRAGMA wal_checkpoint(TRUNCATE);",
             SafeModeLevel::Guarded,
             SqlDialect::Sqlite,
         );
         assert_eq!(wal_ckpt.safety_class, StatementSafetyClass::Ddl);
+
+        let qual_pragma = evaluate_safe_mode(
+            "PRAGMA main.wal_checkpoint(TRUNCATE);",
+            SafeModeLevel::Guarded,
+            SqlDialect::Sqlite,
+        );
+        assert_eq!(qual_pragma.safety_class, StatementSafetyClass::Ddl);
+
+        // Subquery WHERE must NOT downgrade unguarded top-level UPDATE / DELETE!
+        let subq_upd = evaluate_safe_mode(
+            "UPDATE users SET role = (SELECT r FROM defaults WHERE id = 1);",
+            SafeModeLevel::Guarded,
+            SqlDialect::Postgres,
+        );
+        assert_eq!(
+            subq_upd.safety_class,
+            StatementSafetyClass::MutatingWithoutWhere
+        );
+        let subq_del = evaluate_safe_mode(
+            "DELETE FROM users USING (SELECT id FROM tmp WHERE active = 1) t;",
+            SafeModeLevel::Guarded,
+            SqlDialect::Postgres,
+        );
+        assert_eq!(subq_del.safety_class, StatementSafetyClass::Destructive);
+
+        // CTE SELECT INTO / MERGE, Postgres DO / COPY PROGRAM, and MySQL executable comments!
+        let cte_into = evaluate_safe_mode(
+            "WITH a AS (SELECT 1 AS x) SELECT * INTO evil_backup FROM a;",
+            SafeModeLevel::Guarded,
+            SqlDialect::Postgres,
+        );
+        assert_eq!(cte_into.safety_class, StatementSafetyClass::Ddl);
+
+        let cte_merge = evaluate_safe_mode(
+            "WITH src AS (SELECT 1 AS id) MERGE INTO users u USING src ON u.id = src.id WHEN MATCHED THEN DO NOTHING;",
+            SafeModeLevel::Guarded,
+            SqlDialect::Postgres,
+        );
+        assert_ne!(cte_merge.safety_class, StatementSafetyClass::ReadOnly);
+
+        let do_blk = evaluate_safe_mode(
+            "DO $$ BEGIN DROP TABLE users; END $$;",
+            SafeModeLevel::Guarded,
+            SqlDialect::Postgres,
+        );
+        assert_eq!(do_blk.safety_class, StatementSafetyClass::Destructive);
+
+        let copy_prog = evaluate_safe_mode(
+            "COPY (SELECT 1) TO PROGRAM 'id';",
+            SafeModeLevel::Guarded,
+            SqlDialect::Postgres,
+        );
+        assert_eq!(copy_prog.safety_class, StatementSafetyClass::Destructive);
+
+        let mysql_cond = evaluate_safe_mode(
+            "SELECT 1 /*!50000 ; DROP TABLE users */;",
+            SafeModeLevel::Guarded,
+            SqlDialect::Mysql,
+        );
+        assert_eq!(mysql_cond.safety_class, StatementSafetyClass::Destructive);
     }
 }

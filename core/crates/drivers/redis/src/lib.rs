@@ -61,20 +61,24 @@ impl RedisDriver {
         Ok(drv)
     }
 
-    /// Encode and execute a single RESP2 command.
+    /// Encode and execute a single RESP2 command with a bounded 30s I/O timeout.
     pub async fn command(&mut self, args: &[&str]) -> QbResult<RespValue> {
         let frame = encode_resp_command(args);
-        self.reader
-            .get_mut()
-            .write_all(&frame)
-            .await
-            .map_err(|e| QbError::new(ErrorCode::TransportFailed, e.to_string()))?;
-        self.reader
-            .get_mut()
-            .flush()
-            .await
-            .map_err(|e| QbError::new(ErrorCode::TransportFailed, e.to_string()))?;
-        read_resp_value(&mut self.reader, 0).await
+        tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            self.reader
+                .get_mut()
+                .write_all(&frame)
+                .await
+                .map_err(|e| QbError::new(ErrorCode::TransportFailed, e.to_string()))?;
+            self.reader
+                .get_mut()
+                .flush()
+                .await
+                .map_err(|e| QbError::new(ErrorCode::TransportFailed, e.to_string()))?;
+            read_resp_value(&mut self.reader, 0).await
+        })
+        .await
+        .map_err(|_| QbError::new(ErrorCode::TransportFailed, "redis command timed out"))?
     }
 
     /// Scan keys matching `pattern` into a native Key-Value `ColumnarResultSet` (`key`, `type`, `ttl`).
@@ -236,6 +240,12 @@ fn read_resp_value<'a>(
                     .read_exact(&mut crlf)
                     .await
                     .map_err(|e| QbError::new(ErrorCode::TransportFailed, e.to_string()))?;
+                if crlf != *b"\r\n" {
+                    return Err(QbError::new(
+                        ErrorCode::TransportFailed,
+                        "malformed RESP bulk string CRLF terminator",
+                    ));
+                }
                 Ok(RespValue::Bulk(Some(buf)))
             }
             b'*' => {

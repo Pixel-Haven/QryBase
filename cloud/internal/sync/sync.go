@@ -381,6 +381,10 @@ func (s *Service) pullDeltaPage(ctx context.Context, sc resolvedScope, afterRev 
 	} else if sc.HeadRevision > nextRev {
 		nextRev = sc.HeadRevision
 	}
+	hwm := sc.HeadRevision
+	if nextRev > hwm {
+		hwm = nextRev
+	}
 
 	nextCur := opaqueCursor{
 		Mode:  "delta",
@@ -392,7 +396,7 @@ func (s *Service) pullDeltaPage(ctx context.Context, sc resolvedScope, afterRev 
 	return api.SyncPullResponse{
 		Scope:             sc.CanonicalName,
 		Epoch:             sc.Epoch,
-		HighWaterRevision: sc.HeadRevision,
+		HighWaterRevision: hwm,
 		NextCursor:        encodeCursor(nextCur),
 		HasMore:           hasMore,
 		Changes:           records,
@@ -422,23 +426,6 @@ func (s *Service) PushChanges(
 	if sc.Role == api.Viewer {
 		return api.SyncPushResponse{}, ErrForbidden
 	}
-	if sc.ScopeType == "team" {
-		teamID, parseErr := uuid.Parse(strings.TrimPrefix(sc.CanonicalName, "team:"))
-		if parseErr == nil {
-			var isStopped bool
-			if err := s.pool.QueryRow(ctx, `
-				SELECT EXISTS(
-					SELECT 1 FROM sync_stopped_devices
-					WHERE team_id = $1 AND account_id = $2 AND device_id = $3
-				)
-			`, teamID, accountID, deviceID).Scan(&isStopped); err != nil {
-				return api.SyncPushResponse{}, err
-			}
-			if isStopped {
-				return api.SyncPushResponse{}, ErrForbidden
-			}
-		}
-	}
 
 	reqHash := qbcrypto.SHA256Hex(rawBody)
 
@@ -456,6 +443,24 @@ func (s *Service) PushChanges(
 		FOR UPDATE
 	`, sc.ID).Scan(&sc.Epoch, &sc.EpochRevision, &sc.HeadRevision); err != nil {
 		return api.SyncPushResponse{}, err
+	}
+
+	if sc.ScopeType == "team" {
+		teamID, parseErr := uuid.Parse(strings.TrimPrefix(sc.CanonicalName, "team:"))
+		if parseErr == nil {
+			var isStopped bool
+			if err := tx.QueryRow(ctx, `
+				SELECT EXISTS(
+					SELECT 1 FROM sync_stopped_devices
+					WHERE team_id = $1 AND account_id = $2 AND device_id = $3
+				)
+			`, teamID, accountID, deviceID).Scan(&isStopped); err != nil {
+				return api.SyncPushResponse{}, err
+			}
+			if isStopped {
+				return api.SyncPushResponse{}, ErrForbidden
+			}
+		}
 	}
 
 	// Check 24h idempotency cache first.

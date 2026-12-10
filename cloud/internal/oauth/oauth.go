@@ -433,7 +433,8 @@ func isAllowedRedirectURI(clientID, raw, accountOrigin string, allowDevAuth bool
 		return false
 	}
 	switch {
-	case (clientID == "qrybase-macos" || clientID == "qrybase-ios") &&
+	case (clientID == "qrybase-macos" || clientID == "qrybase-ios" ||
+		clientID == "qrybase-linux" || clientID == "qrybase-windows") &&
 		(u.Scheme == "dev.qrybase" || u.Scheme == "qrybase"):
 		return true
 	case clientID == "qrybase-portal" && accountOrigin != "":

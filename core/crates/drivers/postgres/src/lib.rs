@@ -159,6 +159,7 @@ impl PostgresDriver {
                             WHERE tc.constraint_type = 'PRIMARY KEY'
                               AND tc.table_schema = c.table_schema
                               AND tc.table_name = c.table_name
+                              AND kcu.table_name = c.table_name
                               AND kcu.column_name = c.column_name
                         ) AS is_pk
                  FROM information_schema.columns c
@@ -186,20 +187,38 @@ impl PostgresDriver {
         let fk_rows = self
             .client
             .query(
-                "SELECT tc.table_name,
-                        tc.constraint_name,
-                        kcu.column_name,
-                        ccu.table_schema,
-                        ccu.table_name,
-                        ccu.column_name
-                 FROM information_schema.table_constraints tc
-                 JOIN information_schema.key_column_usage kcu
-                   ON tc.constraint_name = kcu.constraint_name
-                  AND tc.table_schema = kcu.table_schema
-                 JOIN information_schema.constraint_column_usage ccu
-                   ON ccu.constraint_name = tc.constraint_name
-                  AND ccu.table_schema = tc.table_schema
-                 WHERE tc.constraint_type = 'FOREIGN KEY' AND tc.table_schema = $1",
+                "SELECT src_tbl.relname,
+                        con.conname,
+                        src_att.attname,
+                        ref_ns.nspname,
+                        ref_tbl.relname,
+                        ref_att.attname,
+                        CASE con.confdeltype
+                            WHEN 'a' THEN 'NO ACTION'
+                            WHEN 'r' THEN 'RESTRICT'
+                            WHEN 'c' THEN 'CASCADE'
+                            WHEN 'n' THEN 'SET NULL'
+                            WHEN 'd' THEN 'SET DEFAULT'
+                            ELSE NULL
+                        END,
+                        CASE con.confupdtype
+                            WHEN 'a' THEN 'NO ACTION'
+                            WHEN 'r' THEN 'RESTRICT'
+                            WHEN 'c' THEN 'CASCADE'
+                            WHEN 'n' THEN 'SET NULL'
+                            WHEN 'd' THEN 'SET DEFAULT'
+                            ELSE NULL
+                        END
+                 FROM pg_constraint con
+                 JOIN pg_class src_tbl ON src_tbl.oid = con.conrelid
+                 JOIN pg_namespace src_ns ON src_ns.oid = src_tbl.relnamespace
+                 JOIN pg_class ref_tbl ON ref_tbl.oid = con.confrelid
+                 JOIN pg_namespace ref_ns ON ref_ns.oid = ref_tbl.relnamespace
+                 JOIN LATERAL unnest(con.conkey, con.confkey) WITH ORDINALITY AS cols(src_attnum, ref_attnum, ord) ON TRUE
+                 JOIN pg_attribute src_att ON src_att.attrelid = src_tbl.oid AND src_att.attnum = cols.src_attnum
+                 JOIN pg_attribute ref_att ON ref_att.attrelid = ref_tbl.oid AND ref_att.attnum = cols.ref_attnum
+                 WHERE con.contype = 'f' AND src_ns.nspname = $1
+                 ORDER BY src_tbl.relname ASC, con.conname ASC, cols.ord ASC",
                 &[&schema_name],
             )
             .await
@@ -214,8 +233,8 @@ impl PostgresDriver {
                 ref_schema: row.get(3),
                 ref_table: row.get(4),
                 ref_column: row.get(5),
-                on_delete: None,
-                on_update: None,
+                on_delete: row.get(6),
+                on_update: row.get(7),
             });
         }
 
@@ -300,10 +319,12 @@ impl PostgresDriver {
         let fn_rows = self
             .client
             .query(
-                "SELECT p.proname, pg_get_function_identity_arguments(p.oid), pg_get_function_result(p.oid)
+                "SELECT p.proname,
+                        COALESCE(pg_get_function_identity_arguments(p.oid), ''),
+                        COALESCE(pg_get_function_result(p.oid), 'void')
                  FROM pg_proc p
                  JOIN pg_namespace n ON n.oid = p.pronamespace
-                 WHERE n.nspname = $1
+                 WHERE n.nspname = $1 AND p.prokind IN ('f', 'p', 'w')
                  ORDER BY p.proname ASC",
                 &[&schema_name],
             )
@@ -412,7 +433,7 @@ impl PostgresDriver {
 
 fn map_pg_type(ty: &Type) -> ColumnType {
     match *ty {
-        Type::INT2 | Type::INT4 | Type::INT8 => ColumnType::Int64,
+        Type::INT2 | Type::INT4 | Type::INT8 | Type::OID => ColumnType::Int64,
         Type::FLOAT4 | Type::FLOAT8 => ColumnType::Float64,
         Type::BOOL => ColumnType::Bool,
         Type::BYTEA => ColumnType::Binary,
@@ -685,7 +706,7 @@ fn decode_pg_numeric(raw: &[u8]) -> Result<String, Box<dyn Error + Sync + Send>>
             frac.push_str("0000");
         }
         let start_idx = if weight >= 0 {
-            (weight + 1) as usize
+            (i32::from(weight) + 1) as usize
         } else {
             0
         };

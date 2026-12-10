@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"net/url"
 	"strings"
 	"time"
 
@@ -126,18 +127,6 @@ func (s *Service) Create(ctx context.Context, accountID uuid.UUID, req api.Creat
 		return api.ShareCreatedResponse{}, ErrPayloadTooLarge
 	}
 
-	var active int
-	if err := s.pool.QueryRow(ctx, `
-		SELECT COUNT(*)
-		FROM shares
-		WHERE owner_account_id = $1 AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > NOW())
-	`, accountID).Scan(&active); err != nil {
-		return api.ShareCreatedResponse{}, err
-	}
-	if s.cfg.ShareMaxLinks > 0 && active >= s.cfg.ShareMaxLinks {
-		return api.ShareCreatedResponse{}, ErrLimitReached
-	}
-
 	if req.TeamId != nil {
 		var isMember bool
 		if err := s.pool.QueryRow(ctx, `
@@ -158,8 +147,8 @@ func (s *Service) Create(ctx context.Context, accountID uuid.UUID, req api.Creat
 
 	var pwHash *string
 	if req.Password != nil && *req.Password != "" {
-		if len(*req.Password) < 4 {
-			return api.ShareCreatedResponse{}, fmt.Errorf("%w: password must be at least 4 characters", ErrInvalidInput)
+		if len(*req.Password) < 4 || len(*req.Password) > 256 {
+			return api.ShareCreatedResponse{}, fmt.Errorf("%w: password must be 4..256 characters", ErrInvalidInput)
 		}
 		h, err := qbcrypto.HashPassword(*req.Password)
 		if err != nil {
@@ -182,8 +171,30 @@ func (s *Service) Create(ctx context.Context, accountID uuid.UUID, req api.Creat
 		expiresAt = &exp
 	}
 
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return api.ShareCreatedResponse{}, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	// Serialize share creation per account so concurrent requests cannot bypass ShareMaxLinks.
+	if _, err := tx.Exec(ctx, `SELECT id FROM accounts WHERE id = $1 FOR UPDATE`, accountID); err != nil {
+		return api.ShareCreatedResponse{}, err
+	}
+	var active int
+	if err := tx.QueryRow(ctx, `
+		SELECT COUNT(*)
+		FROM shares
+		WHERE owner_account_id = $1 AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > NOW())
+	`, accountID).Scan(&active); err != nil {
+		return api.ShareCreatedResponse{}, err
+	}
+	if s.cfg.ShareMaxLinks > 0 && active >= s.cfg.ShareMaxLinks {
+		return api.ShareCreatedResponse{}, ErrLimitReached
+	}
+
 	var summary api.ShareSummary
-	err = s.pool.QueryRow(ctx, `
+	err = tx.QueryRow(ctx, `
 		INSERT INTO shares (
 			token_hash, owner_account_id, team_id, title, sql_text, snapshot_json,
 			password_hash, allow_download, expires_at
@@ -194,6 +205,9 @@ func (s *Service) Create(ctx context.Context, accountID uuid.UUID, req api.Creat
 		&summary.AllowDownload, &summary.ExpiresAt, &summary.RevokedAt, &summary.CreatedAt,
 	)
 	if err != nil {
+		return api.ShareCreatedResponse{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
 		return api.ShareCreatedResponse{}, err
 	}
 	summary.CreatedAt = summary.CreatedAt.UTC()
@@ -207,11 +221,16 @@ func (s *Service) Create(ctx context.Context, accountID uuid.UUID, req api.Creat
 		IP:             ip,
 	})
 
+	deepLink := fmt.Sprintf("qrybase://share?token=%s", rawToken)
+	if s.cfg.PublicAPIOrigin != "" && s.cfg.PublicAPIOrigin != "https://api.qrybase.dev" {
+		deepLink += "&origin=" + url.QueryEscape(s.cfg.PublicAPIOrigin)
+	}
+
 	return api.ShareCreatedResponse{
 		Share:    summary,
 		Token:    rawToken,
 		ShareUrl: fmt.Sprintf("%s/s/%s", s.cfg.PublicShareOrigin, rawToken),
-		DeepLink: fmt.Sprintf("qrybase://share?token=%s", rawToken),
+		DeepLink: deepLink,
 	}, nil
 }
 
@@ -272,8 +291,8 @@ func (s *Service) Update(ctx context.Context, accountID, shareID uuid.UUID, req 
 		setPassword = true
 		pwHash = nil
 	} else if req.Password != nil && *req.Password != "" {
-		if len(*req.Password) < 4 {
-			return api.ShareDetail{}, fmt.Errorf("%w: password must be at least 4 characters", ErrInvalidInput)
+		if len(*req.Password) < 4 || len(*req.Password) > 256 {
+			return api.ShareDetail{}, fmt.Errorf("%w: password must be 4..256 characters", ErrInvalidInput)
 		}
 		h, err := qbcrypto.HashPassword(*req.Password)
 		if err != nil {
@@ -283,16 +302,19 @@ func (s *Service) Update(ctx context.Context, accountID, shareID uuid.UUID, req 
 		pwHash = &h
 	}
 
-	_, err = s.pool.Exec(ctx, `
+	tag, err := s.pool.Exec(ctx, `
 		UPDATE shares
 		SET title          = COALESCE($3, title),
 		    allow_download = COALESCE($4, allow_download),
 		    expires_at     = COALESCE($5, expires_at),
 		    password_hash  = CASE WHEN $6 THEN $7 ELSE password_hash END
-		WHERE id = $1 AND owner_account_id = $2
+		WHERE id = $1 AND owner_account_id = $2 AND revoked_at IS NULL
 	`, shareID, accountID, cleanTitle, req.AllowDownload, req.ExpiresAt, setPassword, pwHash)
 	if err != nil {
 		return api.ShareDetail{}, err
+	}
+	if tag.RowsAffected() == 0 {
+		return api.ShareDetail{}, ErrExpiredOrRevoked
 	}
 	return s.Get(ctx, accountID, shareID)
 }
@@ -365,7 +387,7 @@ func (s *Service) GetPublic(ctx context.Context, rawToken string, suppliedPasswo
 		if suppliedPassword == nil || *suppliedPassword == "" {
 			return api.PublicShareResponse{}, ErrPasswordRequired
 		}
-		if !qbcrypto.VerifyPassword(*suppliedPassword, *pwHash) {
+		if len(*suppliedPassword) > 256 || !qbcrypto.VerifyPassword(*suppliedPassword, *pwHash) {
 			return api.PublicShareResponse{}, ErrPasswordInvalid
 		}
 	}
