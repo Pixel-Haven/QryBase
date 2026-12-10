@@ -375,6 +375,16 @@ func (s *Service) RemoveMember(ctx context.Context, caller auth.Principal, teamI
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
+	// Lock the parent team row first to serialize concurrent owner removals and prevent
+	// two owners from simultaneously removing each other.
+	var lockedTeamID uuid.UUID
+	if err := tx.QueryRow(ctx, `SELECT id FROM teams WHERE id = $1 FOR UPDATE`, teamID).Scan(&lockedTeamID); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		return err
+	}
+
 	var targetRole string
 	var targetAccountID uuid.UUID
 	err = tx.QueryRow(ctx, `
@@ -515,6 +525,18 @@ func (s *Service) RevokeInvitation(ctx context.Context, callerID, teamID, invita
 	if role != api.Owner && role != api.Admin {
 		return ErrForbidden
 	}
+	var invRole string
+	if err := s.pool.QueryRow(ctx, `
+		SELECT role FROM team_invitations WHERE team_id = $1 AND id = $2 AND accepted_at IS NULL
+	`, teamID, invitationID).Scan(&invRole); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		return err
+	}
+	if invRole == string(api.Owner) && role != api.Owner {
+		return ErrForbidden
+	}
 	tag, err := s.pool.Exec(ctx, `
 		DELETE FROM team_invitations WHERE team_id = $1 AND id = $2 AND accepted_at IS NULL
 	`, teamID, invitationID)
@@ -542,6 +564,18 @@ func (s *Service) ResendInvitation(ctx context.Context, callerID, teamID, invita
 		return api.TeamInvitation{}, err
 	}
 	if role != api.Owner && role != api.Admin {
+		return api.TeamInvitation{}, ErrForbidden
+	}
+	var invRole string
+	if err := s.pool.QueryRow(ctx, `
+		SELECT role FROM team_invitations WHERE team_id = $1 AND id = $2 AND accepted_at IS NULL
+	`, teamID, invitationID).Scan(&invRole); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return api.TeamInvitation{}, ErrNotFound
+		}
+		return api.TeamInvitation{}, err
+	}
+	if invRole == string(api.Owner) && role != api.Owner {
 		return api.TeamInvitation{}, ErrForbidden
 	}
 	rawToken, err := qbcrypto.RandomTokenBase64URL(32)

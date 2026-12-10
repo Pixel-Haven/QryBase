@@ -25,6 +25,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use tokio::runtime::Runtime;
+use zeroize::Zeroize;
 
 static NEXT_HANDLE: AtomicU64 = AtomicU64::new(1);
 
@@ -298,15 +299,20 @@ pub extern "C" fn qb_postgres_open(
     };
     let h = c_str_to_rust(host);
     let u = c_str_to_rust(user);
-    let pw_raw = c_str_to_rust(password);
-    let pw = if pw_raw.is_empty() {
-        None
-    } else {
-        Some(pw_raw.as_str())
-    };
+    let mut pw_raw = c_str_to_rust(password);
     let db = c_str_to_rust(database);
 
-    let driver = match rt.block_on(PostgresDriver::connect_tcp(&h, port, &u, pw, &db)) {
+    let connect_res = {
+        let pw = if pw_raw.is_empty() {
+            None
+        } else {
+            Some(pw_raw.as_str())
+        };
+        rt.block_on(PostgresDriver::connect_tcp(&h, port, &u, pw, &db))
+    };
+    pw_raw.zeroize();
+
+    let driver = match connect_res {
         Ok(d) => d,
         Err(e) => {
             set_last_error(e.message());
@@ -341,14 +347,19 @@ pub extern "C" fn qb_redis_open(host: *const c_char, port: u16, password: *const
         return 0;
     };
     let h = c_str_to_rust(host);
-    let pw_raw = c_str_to_rust(password);
-    let pw = if pw_raw.is_empty() {
-        None
-    } else {
-        Some(pw_raw.as_str())
-    };
+    let mut pw_raw = c_str_to_rust(password);
 
-    let driver = match rt.block_on(RedisDriver::connect_tcp(&h, port, pw)) {
+    let connect_res = {
+        let pw = if pw_raw.is_empty() {
+            None
+        } else {
+            Some(pw_raw.as_str())
+        };
+        rt.block_on(RedisDriver::connect_tcp(&h, port, pw))
+    };
+    pw_raw.zeroize();
+
+    let driver = match connect_res {
         Ok(d) => d,
         Err(e) => {
             set_last_error(e.message());
@@ -637,8 +648,10 @@ pub extern "C" fn qb_session_execute_query_json(
         }
         ActiveDriver::Sqlite(d) => {
             let stmts = split_statements(&sql_str, dialect);
-            if stmts.len() <= 1 {
-                d.execute_query(&sql_str, limit)
+            if stmts.is_empty() {
+                Ok(ColumnarResultSet::new(Vec::new()))
+            } else if stmts.len() == 1 {
+                d.execute_query(&stmts[0].text, limit)
             } else {
                 let mut last_rs = ColumnarResultSet::new(Vec::new());
                 let mut total_affected = 0u64;
@@ -671,8 +684,10 @@ pub extern "C" fn qb_session_execute_query_json(
         ActiveDriver::Postgres(d) => match runtime() {
             Some(rt) => {
                 let stmts = split_statements(&sql_str, dialect);
-                if stmts.len() <= 1 {
-                    rt.block_on(d.execute_query(&sql_str, limit))
+                if stmts.is_empty() {
+                    Ok(ColumnarResultSet::new(Vec::new()))
+                } else if stmts.len() == 1 {
+                    rt.block_on(d.execute_query(&stmts[0].text, limit))
                 } else {
                     let mut last_rs = ColumnarResultSet::new(Vec::new());
                     let mut total_affected = 0u64;
@@ -721,9 +736,10 @@ pub extern "C" fn qb_session_execute_query_json(
                 execution_time_ms: rs.execution_time_ms,
                 truncated: rs.truncated,
             };
-            if let Ok(mut rmap) = results().lock() {
-                rmap.insert(result_handle, rs);
-            }
+            let Ok(mut rmap) = results().lock() else {
+                return json_err("internal", "results lock poisoned");
+            };
+            rmap.insert(result_handle, rs);
             json_ok(&env)
         }
         Err(e) => json_err("query_failed", e.message()),

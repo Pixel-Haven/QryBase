@@ -181,7 +181,17 @@ impl TypedColumnLane {
                         nulls.push(other.is_null());
                     }
                     Self::Bool { values, nulls } => {
-                        values.push(matches!(other, CellValue::Bool(true)));
+                        let truthy = match &other {
+                            CellValue::Bool(v) => *v,
+                            CellValue::Int64(v) => *v != 0,
+                            CellValue::Float64(v) => *v != 0.0 && !v.is_nan(),
+                            CellValue::Text(s) | CellValue::Decimal(s) => matches!(
+                                s.trim().to_ascii_lowercase().as_str(),
+                                "true" | "t" | "1" | "yes"
+                            ),
+                            _ => false,
+                        };
+                        values.push(truthy);
                         nulls.push(other.is_null());
                     }
                     Self::Binary { values, nulls } => {
@@ -324,5 +334,26 @@ impl ColumnarResultSet {
     #[must_use]
     pub fn approx_bytes(&self) -> usize {
         self.lanes.iter().map(TypedColumnLane::approx_bytes).sum()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bool_lane_coerces_sqlite_integer_and_text_booleans() {
+        let mut lane = TypedColumnLane::empty(ColumnType::Bool);
+        lane.push(CellValue::Int64(1));
+        lane.push(CellValue::Int64(0));
+        lane.push(CellValue::Text("true".to_owned()));
+        lane.push(CellValue::Text("false".to_owned()));
+        lane.push(CellValue::Null);
+
+        assert_eq!(lane.get(0, ColumnType::Bool), Some(CellValue::Bool(true)));
+        assert_eq!(lane.get(1, ColumnType::Bool), Some(CellValue::Bool(false)));
+        assert_eq!(lane.get(2, ColumnType::Bool), Some(CellValue::Bool(true)));
+        assert_eq!(lane.get(3, ColumnType::Bool), Some(CellValue::Bool(false)));
+        assert_eq!(lane.get(4, ColumnType::Bool), Some(CellValue::Null));
     }
 }

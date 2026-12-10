@@ -417,5 +417,17 @@ mod tests {
             .expect("children table introspected");
         assert_eq!(children.foreign_keys.len(), 1);
         assert_eq!(children.foreign_keys[0].ref_table, "parents");
+
+        // SQLite BOOLEAN columns store integers (1/0) and must decode accurately as true/false.
+        drv.execute_transaction(&[
+            "CREATE TABLE flags (id INTEGER PRIMARY KEY, active BOOLEAN NOT NULL)".to_owned(),
+            "INSERT INTO flags VALUES (1, 1), (2, 0)".to_owned(),
+        ])
+        .unwrap();
+        let rs = drv
+            .execute_query("SELECT id, active FROM flags ORDER BY id", None)
+            .unwrap();
+        assert_eq!(rs.cell(0, 1), Some(CellValue::Bool(true)));
+        assert_eq!(rs.cell(1, 1), Some(CellValue::Bool(false)));
     }
 }

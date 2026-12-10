@@ -273,9 +273,43 @@ public sealed partial class MainWindow : Window
     {
         if (_sessionHandle == 0) return;
         var seq = _nextRowSeq++;
-        var rowJson = _activeTable == "users"
-            ? $"{{\"id\":\"win-staged-{seq}\",\"name\":\"Win User {seq}\",\"role\":\"member\",\"email\":\"win{seq}@pixelhaven.dev\",\"status\":\"pending\"}}"
-            : $"{{\"id\":\"{100 + seq}\"}}";
+        string rowJson;
+        if (_activeTable == "users")
+        {
+            rowJson = $"{{\"id\":\"win-staged-{seq}\",\"name\":\"Win User {seq}\",\"role\":\"member\",\"email\":\"win{seq}@pixelhaven.dev\",\"status\":\"pending\"}}";
+        }
+        else
+        {
+            var dict = new Dictionary<string, string?>();
+            var schemaJson = QryBaseCoreInterop.IntrospectSchemaJson(_sessionHandle, "main");
+            using var sDoc = JsonDocument.Parse(schemaJson);
+            if (sDoc.RootElement.TryGetProperty("tables", out var tables))
+            {
+                foreach (var tbl in tables.EnumerateArray())
+                {
+                    if (tbl.GetProperty("name").GetString() != _activeTable) continue;
+                    foreach (var col in tbl.GetProperty("columns").EnumerateArray())
+                    {
+                        var colName = col.GetProperty("name").GetString() ?? "";
+                        var dtype = (col.GetProperty("data_type").GetString() ?? "").ToUpperInvariant();
+                        var nullable = col.GetProperty("nullable").GetBoolean();
+                        var isPk = col.GetProperty("is_primary_key").GetBoolean();
+                        if (string.IsNullOrEmpty(colName)) continue;
+                        if (dtype.Contains("INT"))
+                            dict[colName] = $"{100 + seq}";
+                        else if (dtype.Contains("REAL") || dtype.Contains("FLOA") || dtype.Contains("DOUB"))
+                            dict[colName] = $"{seq}.0";
+                        else if (nullable && !isPk)
+                            dict[colName] = null;
+                        else
+                            dict[colName] = $"{colName}-{seq}";
+                    }
+                    break;
+                }
+            }
+            if (dict.Count == 0) dict["id"] = $"{100 + seq}";
+            rowJson = JsonSerializer.Serialize(dict);
+        }
         var snapJson = QryBaseCoreInterop.StageInsertJson(_sessionHandle, $"tmp-{seq}", rowJson);
         using var doc = JsonDocument.Parse(snapJson);
         var count = doc.RootElement.GetProperty("pending_count").GetInt32();

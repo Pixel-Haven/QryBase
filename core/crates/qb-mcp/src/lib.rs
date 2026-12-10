@@ -176,7 +176,7 @@ fn handle_tool_call(driver: &SqliteDriver, id: Value, params: &Value) -> JsonRpc
             let max_rows = args
                 .get("max_rows")
                 .and_then(Value::as_u64)
-                .map_or(100, |v| (v as usize).clamp(1, 1000));
+                .map_or(100, |v| usize::try_from(v).unwrap_or(1000).clamp(1, 1000));
             let assessment = evaluate_safe_mode(sql, SafeModeLevel::Guarded, SqlDialect::Sqlite);
             if assessment.safety_class != StatementSafetyClass::ReadOnly {
                 return rpc_err(
@@ -190,10 +190,11 @@ fn handle_tool_call(driver: &SqliteDriver, id: Value, params: &Value) -> JsonRpc
             }
             match driver.execute_query(sql, Some(max_rows)) {
                 Ok(rs) => {
+                    let unique_keys = unique_mcp_column_keys(&rs.columns);
                     let mut rows_json = Vec::with_capacity(rs.row_count);
                     for r in 0..rs.row_count {
                         let mut obj = serde_json::Map::new();
-                        for (c, col) in rs.columns.iter().enumerate() {
+                        for (c, key) in unique_keys.iter().enumerate() {
                             let val = rs.cell(r, c).map_or(Value::Null, |v| {
                                 if v.is_null() {
                                     Value::Null
@@ -201,7 +202,7 @@ fn handle_tool_call(driver: &SqliteDriver, id: Value, params: &Value) -> JsonRpc
                                     Value::String(v.display_text())
                                 }
                             });
-                            obj.insert(col.name.clone(), val);
+                            obj.insert(key.clone(), val);
                         }
                         rows_json.push(Value::Object(obj));
                     }
@@ -219,6 +220,27 @@ fn handle_tool_call(driver: &SqliteDriver, id: Value, params: &Value) -> JsonRpc
         }
         _ => rpc_err(id, -32602, format!("unknown tool: {name}")),
     }
+}
+
+fn unique_mcp_column_keys(columns: &[qb_core::ColumnMeta]) -> Vec<String> {
+    let mut seen = std::collections::HashSet::with_capacity(columns.len());
+    let mut out = Vec::with_capacity(columns.len());
+    for col in columns {
+        if seen.insert(col.name.clone()) {
+            out.push(col.name.clone());
+        } else {
+            let mut n = 2usize;
+            loop {
+                let candidate = format!("{}_{n}", col.name);
+                if seen.insert(candidate.clone()) {
+                    out.push(candidate);
+                    break;
+                }
+                n += 1;
+            }
+        }
+    }
+    out
 }
 
 fn rpc_err(id: Value, code: i32, message: String) -> JsonRpcResponse {
@@ -324,5 +346,24 @@ mod tests {
                 .to_string()
                 .contains("maya@pixelhaven.dev")
         );
+
+        // Duplicate JOIN column names must be disambiguated instead of silently overwritten.
+        let dup_req = JsonRpcRequest {
+            jsonrpc: "2.0".to_owned(),
+            id: Some(json!(7)),
+            method: "tools/call".to_owned(),
+            params: json!({
+                "name": "run_read_query",
+                "arguments": { "sql": "SELECT u1.id, u2.id FROM users u1 JOIN users u2 ON u1.id = u2.id;" }
+            }),
+        };
+        let dup_res = handle_mcp_request(&drv, &dup_req);
+        assert!(dup_res.error.is_none());
+        let dup_text = dup_res.result.unwrap()["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert!(dup_text.contains("\"id\""));
+        assert!(dup_text.contains("\"id_2\""));
     }
 }

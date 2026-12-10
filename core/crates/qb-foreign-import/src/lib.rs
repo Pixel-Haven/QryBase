@@ -39,6 +39,8 @@ pub fn import_connection_url(raw: &str, name: Option<&str>) -> QbResult<Connecti
         }
     };
 
+    let rest = rest.split_once('#').map_or(rest, |(r, _)| r);
+
     if matches!(engine, EngineKind::Sqlite | EngineKind::Duckdb) {
         let path = percent_decode(rest.split('?').next().unwrap_or(rest));
         return Ok(ConnectionConfig {
@@ -72,6 +74,12 @@ pub fn import_connection_url(raw: &str, name: Option<&str>) -> QbResult<Connecti
     };
     let username = userinfo.map(|u| percent_decode(u.split(':').next().unwrap_or(u)));
     let (host, port) = parse_host_port(hostport, engine.default_port());
+    if host.trim().is_empty() {
+        return Err(QbError::new(
+            ErrorCode::InvalidArgument,
+            "connection URL is missing host",
+        ));
+    }
 
     let scheme_low = scheme.to_ascii_lowercase();
     let sslmode = query
@@ -189,29 +197,41 @@ pub fn import_tableplus_plist_xml(xml: &str) -> QbResult<Vec<ConnectionConfig>> 
             None
         };
 
-        let ssh = pairs
-            .get("ServerAddress")
-            .filter(|h| !h.is_empty())
-            .map(|ssh_host| SshConfig {
-                enabled: true,
-                host: ssh_host.clone(),
-                port: pairs
-                    .get("ServerPort")
-                    .and_then(|p| p.parse::<u16>().ok())
-                    .unwrap_or(22),
-                username: pairs.get("ServerUser").cloned().unwrap_or_default(),
-                auth_kind: SshAuthKind::Agent,
-                private_key_path: pairs
-                    .get("ServerPrivateKeyName")
-                    .filter(|s| !s.is_empty())
-                    .cloned(),
-                jump_host: None,
-            });
+        let over_ssh_enabled = pairs
+            .get("OverSSH")
+            .is_none_or(|v| !v.eq_ignore_ascii_case("false") && v != "0");
+        let ssh = if over_ssh_enabled {
+            pairs
+                .get("ServerAddress")
+                .filter(|h| !h.is_empty())
+                .map(|ssh_host| SshConfig {
+                    enabled: true,
+                    host: ssh_host.clone(),
+                    port: pairs
+                        .get("ServerPort")
+                        .and_then(|p| p.parse::<u16>().ok())
+                        .unwrap_or(22),
+                    username: pairs.get("ServerUser").cloned().unwrap_or_default(),
+                    auth_kind: SshAuthKind::Agent,
+                    private_key_path: pairs
+                        .get("ServerPrivateKeyName")
+                        .filter(|s| !s.is_empty())
+                        .cloned(),
+                    jump_host: None,
+                })
+        } else {
+            None
+        };
 
         let tls_mode = match pairs
-            .get("TlsKeyName")
-            .or_else(|| pairs.get("DatabaseSocket"))
+            .get("TlsMode")
+            .or_else(|| pairs.get("TlsKeyName"))
+            .map(|v| v.to_ascii_lowercase())
+            .as_deref()
         {
+            Some("verify-full" | "verify_full") => TlsMode::VerifyFull,
+            Some("verify-ca" | "verify_ca") => TlsMode::VerifyCa,
+            Some("disable" | "disabled" | "none") => TlsMode::Disable,
             Some(v) if !v.is_empty() => TlsMode::Require,
             _ => TlsMode::Prefer,
         };
@@ -275,6 +295,18 @@ fn extract_plist_dict_strings(block: &str) -> std::collections::BTreeMap<String,
         {
             map.insert(key, after_i[..i_end].trim().to_owned());
             rest = &after_i[i_end + 10..];
+        } else if let Some(after_t) = trimmed.strip_prefix("<true/>") {
+            map.insert(key, "true".to_owned());
+            rest = after_t;
+        } else if let Some(after_f) = trimmed.strip_prefix("<false/>") {
+            map.insert(key, "false".to_owned());
+            rest = after_f;
+        } else if let Some(after_d) = trimmed.strip_prefix("<dict>") {
+            if let Some(d_end) = find_matching_dict_end(after_d) {
+                rest = &after_d[d_end + 7..];
+            } else {
+                break;
+            }
         }
     }
     map
@@ -410,5 +442,29 @@ mod tests {
         assert_eq!(enc_pg.database.as_deref(), Some("my db"));
         assert_eq!(enc_pg.tls_mode, TlsMode::VerifyCa);
         assert_eq!(unescape_xml("A &amp;lt; B &amp; C"), "A &lt; B & C");
+
+        // Fragment stripping, missing-host rejection, and plist nested dict / OverSSH=false handling
+        let frag_pg =
+            import_connection_url("postgres://alice@db.internal:5432/appdb#section", None).unwrap();
+        assert_eq!(frag_pg.database.as_deref(), Some("appdb"));
+        assert!(import_connection_url("postgres://:5432/appdb", None).is_err());
+
+        let nested_plist = r#"
+        <plist version="1.0"><array><dict>
+          <key>ConnectionName</key><string>Nested Safe</string>
+          <key>Driver</key><string>PostgreSQL</string>
+          <key>DatabaseHost</key><string>127.0.0.1</string>
+          <key>DatabaseSocket</key><string>/var/run/postgresql</string>
+          <key>OverSSH</key><false/>
+          <key>ServerAddress</key><string>stale-bastion.invalid</string>
+          <key>CustomOptions</key><dict><key>Driver</key><string>MySQL</string><key>DatabaseHost</key><string>wrong.invalid</string></dict>
+        </dict></array></plist>
+        "#;
+        let nested_conns = import_tableplus_plist_xml(nested_plist).unwrap();
+        assert_eq!(nested_conns.len(), 1);
+        assert_eq!(nested_conns[0].engine, EngineKind::Postgres);
+        assert_eq!(nested_conns[0].host, "127.0.0.1");
+        assert!(nested_conns[0].ssh.is_none());
+        assert_eq!(nested_conns[0].tls_mode, TlsMode::Prefer);
     }
 }

@@ -5,7 +5,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 APP_BUNDLE="${ROOT_DIR}/apple/dist/QryBase.app"
 
 echo "1/3 Building release Rust libqb_ffi.a..."
-(cd "${ROOT_DIR}" && cargo build --release -p qb-ffi)
+(cd "${ROOT_DIR}" && MACOSX_DEPLOYMENT_TARGET=14.0 cargo build --release -p qb-ffi)
 
 echo "2/3 Building native Swift macOS app (QryBaseMac)..."
 (cd "${ROOT_DIR}/apple" && swift build -c release --product QryBaseMac)
