@@ -65,6 +65,8 @@ code, pre, .mono {
 }
 
 .nav a:hover { color: var(--qb-text); }
+.nav a.btn-primary,
+.nav a.btn-primary:hover { color: #0D0D0D; }
 
 .badge {
   display: inline-block;

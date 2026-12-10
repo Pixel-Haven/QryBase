@@ -932,12 +932,14 @@ name = "qb-cli"
 version = "0.1.0"
 dependencies = [
  "qb-core",
+ "qb-driver-postgres",
  "qb-driver-sqlite",
  "qb-export",
  "qb-foreign-import",
  "qb-mcp",
  "qb-sql",
  "serde_json",
+ "tokio",
 ]
 
 [[package]]
@@ -1014,6 +1016,7 @@ dependencies = [
  "qb-compare",
  "qb-core",
  "qb-driver-postgres",
+ "qb-driver-redis",
  "qb-driver-sqlite",
  "qb-export",
  "qb-foreign-import",

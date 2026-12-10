@@ -35,6 +35,17 @@ pub struct JsonRpcError {
     pub message: String,
 }
 
+/// Handle a single MCP JSON-RPC 2.0 message against an active database session.
+/// Returns `None` for JSON-RPC notifications (messages without an `id`, such as
+/// `notifications/initialized`) in accordance with the JSON-RPC 2.0 & MCP specifications.
+#[must_use]
+pub fn handle_mcp_message(driver: &SqliteDriver, req: &JsonRpcRequest) -> Option<JsonRpcResponse> {
+    if req.id.is_none() && req.method.starts_with("notifications/") {
+        return None;
+    }
+    Some(handle_mcp_request(driver, req))
+}
+
 /// Handle a single MCP JSON-RPC 2.0 request against an active database session.
 #[must_use]
 pub fn handle_mcp_request(driver: &SqliteDriver, req: &JsonRpcRequest) -> JsonRpcResponse {
@@ -48,6 +59,12 @@ pub fn handle_mcp_request(driver: &SqliteDriver, req: &JsonRpcRequest) -> JsonRp
                 "serverInfo": { "name": "qrybase-mcp", "version": "0.1.0" },
                 "capabilities": { "tools": {} }
             })),
+            error: None,
+        },
+        "ping" => JsonRpcResponse {
+            jsonrpc: "2.0",
+            id,
+            result: Some(json!({})),
             error: None,
         },
         "tools/list" => JsonRpcResponse {
@@ -227,5 +244,33 @@ mod tests {
         };
         let blocked = handle_mcp_request(&drv, &drop_req);
         assert_eq!(blocked.error.unwrap().code, -32003);
+
+        // Multi-statement piggybacked DROP must ALSO be blocked!
+        let piggy_req = JsonRpcRequest {
+            jsonrpc: "2.0".to_owned(),
+            id: Some(json!(3)),
+            method: "tools/call".to_owned(),
+            params: json!({ "name": "run_read_query", "arguments": { "sql": "SELECT 1; DROP TABLE users;" } }),
+        };
+        let piggy_blocked = handle_mcp_request(&drv, &piggy_req);
+        assert_eq!(piggy_blocked.error.unwrap().code, -32003);
+
+        // MCP notifications (no id) must produce NO response.
+        let notif = JsonRpcRequest {
+            jsonrpc: "2.0".to_owned(),
+            id: None,
+            method: "notifications/initialized".to_owned(),
+            params: json!({}),
+        };
+        assert!(handle_mcp_message(&drv, &notif).is_none());
+
+        // MCP ping returns empty object result.
+        let ping = JsonRpcRequest {
+            jsonrpc: "2.0".to_owned(),
+            id: Some(json!(4)),
+            method: "ping".to_owned(),
+            params: json!({}),
+        };
+        assert!(handle_mcp_request(&drv, &ping).error.is_none());
     }
 }

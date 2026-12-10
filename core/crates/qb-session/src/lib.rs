@@ -35,7 +35,8 @@ enum LedgerAction {
         pk: PrimaryKeyRef,
         pk_values: Vec<(String, CellValue)>,
         column: String,
-        old_value: CellValue,
+        base_value: CellValue,
+        prev_value: CellValue,
         new_value: CellValue,
     },
     DeleteRow {
@@ -55,6 +56,30 @@ pub struct StagedCommitPlan {
     pub statements: Vec<String>,
     pub rewind_entries: Vec<RewindEntry>,
     pub strictest_safe_mode: SafeModeAssessment,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StagedEditEntry {
+    pub pk_key: String,
+    pub column: String,
+    pub new_value: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StagedInsertEntry {
+    pub temp_id: String,
+    pub values: BTreeMap<String, String>,
+}
+
+/// Complete snapshot of current staged ledger state for native grid overlays after edit/undo/redo.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StagedLedgerSnapshot {
+    pub pending_count: usize,
+    pub can_undo: bool,
+    pub can_redo: bool,
+    pub edits: Vec<StagedEditEntry>,
+    pub deleted_pks: Vec<String>,
+    pub inserted_rows: Vec<StagedInsertEntry>,
 }
 
 type PkColumns = Vec<(String, CellValue)>;
@@ -88,6 +113,8 @@ impl PendingChangeLedger {
     }
 
     /// Stage an inline cell edit (rendered amber in the data grid; never auto-committed).
+    /// Preserves the original committed `base_value` across repeated edits to the same cell
+    /// so `undo()` steps cleanly through edit history and Data Rewind rollback SQL stays exact.
     pub fn stage_edit(
         &mut self,
         pk: PrimaryKeyRef,
@@ -101,7 +128,17 @@ impl PendingChangeLedger {
             .modified
             .entry(pk.clone())
             .or_insert_with(|| (pk_values.clone(), BTreeMap::new()));
-        if old_value == new_value {
+        let (base_value, prev_value) = match entry.1.get(&col) {
+            Some(existing) => (existing.old_value.clone(), existing.new_value.clone()),
+            None => (old_value.clone(), old_value),
+        };
+        if prev_value == new_value {
+            if entry.1.is_empty() {
+                self.modified.remove(&pk);
+            }
+            return;
+        }
+        if base_value == new_value {
             entry.1.remove(&col);
             if entry.1.is_empty() {
                 self.modified.remove(&pk);
@@ -110,7 +147,7 @@ impl PendingChangeLedger {
             entry.1.insert(
                 col.clone(),
                 StagedCellEdit {
-                    old_value: old_value.clone(),
+                    old_value: base_value.clone(),
                     new_value: new_value.clone(),
                 },
             );
@@ -119,7 +156,8 @@ impl PendingChangeLedger {
             pk,
             pk_values,
             column: col,
-            old_value,
+            base_value,
+            prev_value,
             new_value,
         });
         self.redo_stack.clear();
@@ -163,12 +201,33 @@ impl PendingChangeLedger {
             return false;
         };
         match &action {
-            LedgerAction::EditCell { pk, column, .. } => {
-                if let Some((_, cols)) = self.modified.get_mut(pk) {
-                    cols.remove(column);
-                    if cols.is_empty() {
-                        self.modified.remove(pk);
+            LedgerAction::EditCell {
+                pk,
+                pk_values,
+                column,
+                base_value,
+                prev_value,
+                ..
+            } => {
+                if prev_value == base_value {
+                    if let Some((_, cols)) = self.modified.get_mut(pk) {
+                        cols.remove(column);
+                        if cols.is_empty() {
+                            self.modified.remove(pk);
+                        }
                     }
+                } else {
+                    let entry = self
+                        .modified
+                        .entry(pk.clone())
+                        .or_insert_with(|| (pk_values.clone(), BTreeMap::new()));
+                    entry.1.insert(
+                        column.clone(),
+                        StagedCellEdit {
+                            old_value: base_value.clone(),
+                            new_value: prev_value.clone(),
+                        },
+                    );
                 }
             }
             LedgerAction::DeleteRow { pk, .. } => {
@@ -192,20 +251,30 @@ impl PendingChangeLedger {
                 pk,
                 pk_values,
                 column,
-                old_value,
+                base_value,
                 new_value,
+                ..
             } => {
-                let entry = self
-                    .modified
-                    .entry(pk.clone())
-                    .or_insert_with(|| (pk_values.clone(), BTreeMap::new()));
-                entry.1.insert(
-                    column.clone(),
-                    StagedCellEdit {
-                        old_value: old_value.clone(),
-                        new_value: new_value.clone(),
-                    },
-                );
+                if new_value == base_value {
+                    if let Some((_, cols)) = self.modified.get_mut(pk) {
+                        cols.remove(column);
+                        if cols.is_empty() {
+                            self.modified.remove(pk);
+                        }
+                    }
+                } else {
+                    let entry = self
+                        .modified
+                        .entry(pk.clone())
+                        .or_insert_with(|| (pk_values.clone(), BTreeMap::new()));
+                    entry.1.insert(
+                        column.clone(),
+                        StagedCellEdit {
+                            old_value: base_value.clone(),
+                            new_value: new_value.clone(),
+                        },
+                    );
+                }
             }
             LedgerAction::DeleteRow {
                 pk,
@@ -237,6 +306,66 @@ impl PendingChangeLedger {
     pub fn pending_count(&self) -> usize {
         let edits: usize = self.modified.values().map(|(_, m)| m.len()).sum();
         edits + self.deleted.len() + self.inserted.len()
+    }
+
+    #[must_use]
+    pub fn can_undo(&self) -> bool {
+        !self.undo_stack.is_empty()
+    }
+
+    #[must_use]
+    pub fn can_redo(&self) -> bool {
+        !self.redo_stack.is_empty()
+    }
+
+    /// Return a serializable snapshot of all staged edits, inserts, and deletes for UI sync.
+    #[must_use]
+    pub fn staged_snapshot(&self) -> StagedLedgerSnapshot {
+        let edits = self
+            .modified
+            .iter()
+            .flat_map(|(pk, (_, cols))| {
+                cols.iter().map(move |(col, e)| StagedEditEntry {
+                    pk_key: pk
+                        .0
+                        .iter()
+                        .map(|(k, v)| format!("{k}={v}"))
+                        .collect::<Vec<_>>()
+                        .join("&"),
+                    column: col.clone(),
+                    new_value: e.new_value.display_text(),
+                })
+            })
+            .collect();
+        let deleted_pks = self
+            .deleted
+            .keys()
+            .map(|pk| {
+                pk.0.iter()
+                    .map(|(k, v)| format!("{k}={v}"))
+                    .collect::<Vec<_>>()
+                    .join("&")
+            })
+            .collect();
+        let inserted_rows = self
+            .inserted
+            .iter()
+            .map(|(id, vals)| StagedInsertEntry {
+                temp_id: id.clone(),
+                values: vals
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.display_text()))
+                    .collect(),
+            })
+            .collect();
+        StagedLedgerSnapshot {
+            pending_count: self.pending_count(),
+            can_undo: self.can_undo(),
+            can_redo: self.can_redo(),
+            edits,
+            deleted_pks,
+            inserted_rows,
+        }
     }
 
     /// Return the visual diff state of a cell (`Clean`, `Modified`, `Deleted`, `Inserted`).
@@ -624,6 +753,42 @@ mod tests {
         assert_eq!(ledger.pending_count(), 0);
         assert!(ledger.redo());
         assert_eq!(ledger.pending_count(), 1);
+
+        // Repeated edits on the same cell (member -> admin -> owner) must step back cleanly
+        // and preserve the original committed 'member' value in Data Rewind rollback SQL.
+        ledger.stage_edit(
+            pk.clone(),
+            pk_vals.clone(),
+            "role",
+            CellValue::Text("admin".to_owned()),
+            CellValue::Text("owner".to_owned()),
+        );
+        let plan2 = ledger.build_commit_plan(
+            CommitTarget {
+                connection_id: "conn-1",
+                database_name: "billing",
+                schema: Some("public"),
+                table: "users",
+                dialect: SqlDialect::Postgres,
+                safe_mode: SafeModeLevel::Alert,
+            },
+            1_700_000_001,
+        );
+        assert_eq!(
+            plan2.statements,
+            vec![r#"UPDATE "public"."users" SET "role" = 'owner' WHERE "id" = 42;"#]
+        );
+        assert_eq!(
+            plan2.rewind_entries[0].rollback_sql,
+            r#"UPDATE "public"."users" SET "role" = 'member' WHERE "id" = 42;"#
+        );
+
+        assert!(ledger.undo());
+        assert_eq!(ledger.pending_count(), 1);
+        let snap = ledger.staged_snapshot();
+        assert_eq!(snap.edits[0].new_value, "admin");
+        assert!(ledger.undo());
+        assert_eq!(ledger.pending_count(), 0);
     }
 
     #[test]

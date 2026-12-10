@@ -111,9 +111,20 @@ pub fn export_result_set<W: Write>(
             }
         }
         ExportFormat::Markdown => {
+            if result.columns.is_empty() {
+                if let Some(aff) = result.affected_rows {
+                    writeln!(writer, "OK ({aff} row(s) affected)").map_err(map_io)?;
+                }
+                return Ok(());
+            }
             write!(writer, "|").map_err(map_io)?;
             for col in &result.columns {
-                write!(writer, " {} |", col.name.replace('|', "\\|")).map_err(map_io)?;
+                write!(
+                    writer,
+                    " {} |",
+                    col.name.replace('|', "\\|").replace(['\n', '\r'], " ")
+                )
+                .map_err(map_io)?;
             }
             writeln!(writer).map_err(map_io)?;
             write!(writer, "|").map_err(map_io)?;
@@ -128,7 +139,8 @@ pub fn export_result_set<W: Write>(
                         .cell(r, c)
                         .unwrap_or(CellValue::Null)
                         .display_text()
-                        .replace('|', "\\|");
+                        .replace('|', "\\|")
+                        .replace(['\n', '\r'], " ");
                     write!(writer, " {s} |").map_err(map_io)?;
                 }
                 writeln!(writer).map_err(map_io)?;

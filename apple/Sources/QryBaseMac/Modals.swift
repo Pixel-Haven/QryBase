@@ -1,81 +1,223 @@
+import AppKit
 import QryBaseKit
 import SwiftUI
 
 struct SelfHostServerSheet: View {
     @ObservedObject var state: QryBaseAppState
     @State private var customOrigin: String = ""
+    @State private var emailDraft: String = ""
+    @State private var validationError: String = ""
+
+    private var t: QryBaseTheme { state.theme }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("QryBase Cloud / Self-Host Server")
+            Text("QryBase Account & Cloud Server")
                 .font(.headline)
-                .foregroundStyle(QryBasePalette.darkText)
+                .foregroundStyle(t.text)
 
-            Text("QryBase defaults to PixelHaven Managed Cloud (api.qrybase.dev). Switch at runtime to any self-hosted qrybase-cloud HTTPS origin with zero binary rebuilds.")
+            Text("Defaults to PixelHaven Managed Cloud (https://api.qrybase.dev). Switch at runtime to any self-hosted qrybase-cloud HTTPS/loopback origin with zero binary rebuilds.")
                 .font(.system(size: 12))
-                .foregroundStyle(QryBasePalette.darkMuted)
+                .foregroundStyle(t.muted)
 
             HStack {
-                Button("Use QryBase Cloud") {
+                Button("Use QryBase Cloud (api.qrybase.dev)") {
                     state.cloudOrigin = "https://api.qrybase.dev"
                     state.isSelfHosted = false
+                    state.setStatus("Switched to QryBase Cloud (api.qrybase.dev)")
                     state.showSelfHostModal = false
                 }
-                .buttonStyle(NeutralOutlineButtonStyle())
+                .buttonStyle(NeutralOutlineButtonStyle(theme: t))
             }
 
-            TextField("https://qrybase.acme.internal", text: $customOrigin)
+            TextField("Self-hosted origin (e.g. https://qrybase.acme.internal)", text: $customOrigin)
                 .textFieldStyle(.roundedBorder)
+
+            TextField("Account Email (optional local identity label)", text: $emailDraft)
+                .textFieldStyle(.roundedBorder)
+
+            if !validationError.isEmpty {
+                Text(validationError)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(Color(hex: 0xE5484D))
+            }
 
             HStack {
                 Spacer()
                 Button("Cancel") { state.showSelfHostModal = false }
-                Button("Connect Self-Hosted") {
+                Button("Save & Apply") {
                     let trimmed = customOrigin.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let email = emailDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                    state.accountEmail = email.isEmpty ? nil : email
                     if !trimmed.isEmpty {
+                        guard trimmed.hasPrefix("https://")
+                            || trimmed.hasPrefix("http://127.0.0.1")
+                            || trimmed.hasPrefix("http://localhost") else {
+                            validationError = "Origin must use https:// (or http://localhost / http://127.0.0.1 for dev)."
+                            return
+                        }
                         state.cloudOrigin = trimmed
                         state.isSelfHosted = true
-                        state.showSelfHostModal = false
+                        state.setStatus("Connected to self-hosted \(trimmed)")
                     }
+                    state.showSelfHostModal = false
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(QryBasePalette.brandEmerald)
             }
         }
         .padding(20)
-        .frame(width: 440)
-        .background(QryBasePalette.darkPanel)
-        .onAppear { customOrigin = state.isSelfHosted ? state.cloudOrigin : "" }
+        .frame(width: 460)
+        .background(t.panel)
+        .onAppear {
+            customOrigin = state.isSelfHosted ? state.cloudOrigin : ""
+            emailDraft = state.accountEmail ?? ""
+        }
+    }
+}
+
+struct ImportConnectionsSheet: View {
+    @ObservedObject var state: QryBaseAppState
+    @State private var urlInput: String = ""
+    @State private var customName: String = ""
+    @State private var plistXML: String = ""
+    @State private var feedback: String = ""
+    @State private var isError: Bool = false
+
+    private var t: QryBaseTheme { state.theme }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Import Connections (TablePlus / Database URL)")
+                .font(.headline)
+                .foregroundStyle(t.text)
+
+            Text("Passwords and SSH private keys are never written into plaintext JSON.")
+                .font(.system(size: 11.5))
+                .foregroundStyle(t.muted)
+
+            // 1. Direct URL import
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Import by Connection URL (postgres://, sqlite://, redis://)")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(t.text)
+                HStack(spacing: 8) {
+                    TextField("postgres://user@127.0.0.1:5432/billing", text: $urlInput)
+                        .textFieldStyle(.roundedBorder)
+                    TextField("Name (optional)", text: $customName)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 140)
+                    Button("Add URL") {
+                        do {
+                            try state.importURLString(urlInput, name: customName)
+                            feedback = "Imported URL cleanly."
+                            isError = false
+                            urlInput = ""
+                            customName = ""
+                        } catch {
+                            feedback = error.localizedDescription
+                            isError = true
+                        }
+                    }
+                    .buttonStyle(NeutralOutlineButtonStyle(theme: t))
+                }
+            }
+
+            Divider()
+
+            // 2. TablePlus Connections.plist import
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text("Import TablePlus Connections.plist")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(t.text)
+                    Spacer()
+                    Button("Choose Connections.plist…") {
+                        let panel = NSOpenPanel()
+                        panel.title = "Select TablePlus Connections.plist"
+                        panel.canChooseFiles = true
+                        panel.canChooseDirectories = false
+                        if panel.runModal() == .OK, let url = panel.url {
+                            if let xml = try? String(contentsOf: url, encoding: .utf8) {
+                                plistXML = xml
+                            } else {
+                                feedback = "Unable to read XML plist file."
+                                isError = true
+                            }
+                        }
+                    }
+                    .buttonStyle(NeutralOutlineButtonStyle(theme: t))
+                }
+                TextEditor(text: $plistXML)
+                    .font(.system(size: 11, design: .monospaced))
+                    .frame(height: 120)
+                    .scrollContentBackground(.hidden)
+                    .background(t.canvas)
+                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(t.border, lineWidth: 1))
+                    .cornerRadius(6)
+            }
+
+            if !feedback.isEmpty {
+                Text(feedback)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(isError ? Color(hex: 0xE5484D) : QryBasePalette.brandEmerald)
+            }
+
+            HStack {
+                Spacer()
+                Button("Close") { state.showImportModal = false }
+                Button("Import Plist XML") {
+                    do {
+                        let count = try state.importTablePlusXML(plistXML)
+                        feedback = "Imported \(count) connection(s)."
+                        isError = false
+                        if count > 0 { state.showImportModal = false }
+                    } catch {
+                        feedback = error.localizedDescription
+                        isError = true
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(QryBasePalette.brandEmerald)
+                .disabled(plistXML.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+        .padding(20)
+        .frame(width: 560)
+        .background(t.panel)
     }
 }
 
 struct CommitPreviewSheet: View {
     @ObservedObject var state: QryBaseAppState
 
+    private var t: QryBaseTheme { state.theme }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("SQL Preview & Safe Mode Gate")
                 .font(.headline)
-                .foregroundStyle(QryBasePalette.darkText)
+                .foregroundStyle(t.text)
 
             if let plan = state.previewPlan {
                 HStack(spacing: 8) {
                     Image(systemName: "shield.lefthalf.filled")
-                        .foregroundStyle(QryBasePalette.brandEmerald)
+                        .foregroundStyle(plan.strictest_safe_mode.action == "allow" ? QryBasePalette.brandEmerald : Color(hex: 0xD97706))
                     Text("Safe Mode: \(plan.strictest_safe_mode.action.uppercased()) — \(plan.strictest_safe_mode.reason)")
                         .font(.system(size: 11.5))
-                        .foregroundStyle(QryBasePalette.darkMuted)
+                        .foregroundStyle(t.muted)
                 }
 
                 ScrollView {
                     Text(plan.statements.joined(separator: "\n"))
                         .font(.system(size: 12, design: .monospaced))
-                        .foregroundStyle(QryBasePalette.darkText)
+                        .foregroundStyle(t.text)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(10)
                 }
                 .frame(height: 180)
-                .background(QryBasePalette.darkCanvas)
+                .background(t.canvas)
+                .overlay(RoundedRectangle(cornerRadius: 6).stroke(t.border, lineWidth: 1))
                 .cornerRadius(6)
             }
 
@@ -92,8 +234,143 @@ struct CommitPreviewSheet: View {
             }
         }
         .padding(20)
+        .frame(width: 540)
+        .background(t.panel)
+    }
+}
+
+struct RawSQLSafeModeSheet: View {
+    @ObservedObject var state: QryBaseAppState
+
+    private var t: QryBaseTheme { state.theme }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                Image(systemName: "exclamationmark.shield.fill")
+                    .font(.system(size: 18))
+                    .foregroundStyle(Color(hex: 0xE5484D))
+                Text("Safe Mode Blocked Raw SQL Mutation")
+                    .font(.headline)
+                    .foregroundStyle(t.text)
+            }
+
+            if let assess = state.pendingRawSafeMode {
+                Text("\(assess.action.uppercased()) · \(assess.safety_class.uppercased()) — \(assess.reason)")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Color(hex: 0xD97706))
+            }
+
+            ScrollView {
+                Text(state.pendingRawSQL)
+                    .font(.system(size: 12, design: .monospaced))
+                    .foregroundStyle(t.text)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(10)
+            }
+            .frame(height: 150)
+            .background(t.canvas)
+            .overlay(RoundedRectangle(cornerRadius: 6).stroke(t.border, lineWidth: 1))
+            .cornerRadius(6)
+
+            HStack {
+                Spacer()
+                Button("Cancel") {
+                    state.showRawSQLSafeModeModal = false
+                    state.pendingRawSQL = ""
+                    state.pendingRawSafeMode = nil
+                }
+                Button("Approve & Execute") {
+                    state.confirmPendingRawSQL()
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(Color(hex: 0xE5484D))
+            }
+        }
+        .padding(20)
         .frame(width: 520)
-        .background(QryBasePalette.darkPanel)
+        .background(t.panel)
+    }
+}
+
+struct InsertRowSheet: View {
+    @ObservedObject var state: QryBaseAppState
+    @State private var fieldDrafts: [String: String] = [:]
+
+    private var t: QryBaseTheme { state.theme }
+
+    private var columns: [CoreColumnInfo] {
+        state.schema?.tables.first(where: { $0.name == state.activeTable })?.columns ?? []
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Stage New Row (+ Row) — \(state.activeTable ?? "")")
+                .font(.headline)
+                .foregroundStyle(t.text)
+
+            Text("Row stages locally in emerald until explicit ⌘S commit. Leave blank for NULL (or omit for DEFAULT).")
+                .font(.system(size: 11.5))
+                .foregroundStyle(t.muted)
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(columns) { col in
+                        HStack(spacing: 8) {
+                            HStack(spacing: 4) {
+                                if col.is_primary_key {
+                                    Image(systemName: "key.fill")
+                                        .font(.system(size: 9))
+                                        .foregroundStyle(Color(hex: 0xF59E0B))
+                                }
+                                Text(col.name)
+                                    .font(.system(size: 12, design: .monospaced))
+                                    .foregroundStyle(t.text)
+                            }
+                            .frame(width: 140, alignment: .leading)
+
+                            TextField(
+                                "\(col.data_type)\(col.nullable ? " (nullable)" : " NOT NULL")",
+                                text: Binding(
+                                    get: { fieldDrafts[col.name] ?? "" },
+                                    set: { fieldDrafts[col.name] = $0 }
+                                )
+                            )
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(size: 12, design: .monospaced))
+                        }
+                    }
+                }
+            }
+            .frame(maxHeight: 260)
+
+            HStack {
+                Spacer()
+                Button("Cancel") { state.showInsertRowModal = false }
+                Button("Stage Row") {
+                    var values: [String: String?] = [:]
+                    for col in columns {
+                        let raw = fieldDrafts[col.name] ?? ""
+                        if raw.isEmpty {
+                            if col.nullable { values[col.name] = nil }
+                        } else if raw == "NULL" {
+                            values[col.name] = nil
+                        } else {
+                            values[col.name] = raw
+                        }
+                    }
+                    if !values.isEmpty {
+                        state.stageNewRow(values: values)
+                    }
+                    state.showInsertRowModal = false
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(QryBasePalette.brandEmerald)
+            }
+        }
+        .padding(20)
+        .frame(width: 480)
+        .background(t.panel)
     }
 }
 
@@ -101,11 +378,13 @@ struct OpenDatabaseSheet: View {
     @ObservedObject var state: QryBaseAppState
     @State private var query: String = ""
 
+    private var t: QryBaseTheme { state.theme }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Open database")
+            Text("Open database (⌘K)")
                 .font(.headline)
-                .foregroundStyle(QryBasePalette.darkText)
+                .foregroundStyle(t.text)
             TextField("Search for database...", text: $query)
                 .textFieldStyle(.roundedBorder)
             List(state.databases.filter { query.isEmpty || $0.localizedCaseInsensitiveContains(query) }, id: \.self) { db in
@@ -114,10 +393,15 @@ struct OpenDatabaseSheet: View {
                         .foregroundStyle(state.activeConnection?.environment.accent ?? QryBasePalette.brandEmerald)
                     Text(db)
                     Spacer()
+                    if db == state.activeDatabase {
+                        Text("ACTIVE")
+                            .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(QryBasePalette.brandEmerald)
+                    }
                 }
                 .contentShape(Rectangle())
                 .onTapGesture {
-                    state.activeDatabase = db
+                    state.switchDatabase(db)
                     state.showOpenDatabaseModal = false
                 }
             }
@@ -129,7 +413,7 @@ struct OpenDatabaseSheet: View {
         }
         .padding(18)
         .frame(width: 380)
-        .background(QryBasePalette.darkPanel)
+        .background(t.panel)
     }
 }
 
@@ -137,27 +421,47 @@ struct OpenAnythingSheet: View {
     @ObservedObject var state: QryBaseAppState
     @State private var query: String = ""
 
+    private var t: QryBaseTheme { state.theme }
+
     var body: some View {
         let tables = (state.schema?.tables ?? []).filter {
+            query.isEmpty || $0.name.localizedCaseInsensitiveContains(query)
+        }
+        let views = (state.schema?.views ?? []).filter {
             query.isEmpty || $0.name.localizedCaseInsensitiveContains(query)
         }
         VStack(alignment: .leading, spacing: 12) {
             Text("Open Anything (⌘P)")
                 .font(.headline)
-                .foregroundStyle(QryBasePalette.darkText)
+                .foregroundStyle(t.text)
             TextField("Jump to table, view, or SQL editor...", text: $query)
                 .textFieldStyle(.roundedBorder)
-            List(tables) { tbl in
-                HStack {
-                    Image(systemName: "tablecells")
-                    Text(tbl.name).font(.system(size: 12, design: .monospaced))
-                    Spacer()
-                    Text("\(tbl.columns.count) cols").font(.system(size: 11)).foregroundStyle(QryBasePalette.darkMuted)
+            List {
+                ForEach(tables) { tbl in
+                    HStack {
+                        Image(systemName: "tablecells")
+                        Text(tbl.name).font(.system(size: 12, design: .monospaced))
+                        Spacer()
+                        Text("\(tbl.columns.count) cols").font(.system(size: 11)).foregroundStyle(t.muted)
+                    }
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        state.openTableTab(tbl.name)
+                        state.showOpenAnythingModal = false
+                    }
                 }
-                .contentShape(Rectangle())
-                .onTapGesture {
-                    state.openTableTab(tbl.name)
-                    state.showOpenAnythingModal = false
+                ForEach(views) { v in
+                    HStack {
+                        Image(systemName: "eye")
+                        Text(v.name).font(.system(size: 12, design: .monospaced))
+                        Spacer()
+                        Text("VIEW").font(.system(size: 10)).foregroundStyle(t.muted)
+                    }
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        state.openTableTab(v.name)
+                        state.showOpenAnythingModal = false
+                    }
                 }
             }
             .frame(height: 220)
@@ -172,33 +476,98 @@ struct OpenAnythingSheet: View {
         }
         .padding(18)
         .frame(width: 440)
-        .background(QryBasePalette.darkPanel)
+        .background(t.panel)
     }
 }
 
 struct CreateConnectionSheet: View {
     @ObservedObject var state: QryBaseAppState
+    @State private var engine: ConnectionEngine = .postgres
     @State private var name = "Local PostgreSQL"
     @State private var host = "127.0.0.1"
     @State private var port = "5432"
     @State private var user = "postgres"
     @State private var password = ""
     @State private var database = "postgres"
+    @State private var sqlitePath = ":memory:"
     @State private var env: ConnectionEnvironment = .local
+    @State private var testFeedback: String = ""
+    @State private var testFailed: Bool = false
+
+    private var t: QryBaseTheme { state.theme }
+
+    private func buildItem() -> SavedConnectionItem {
+        let subtitle: String
+        switch engine {
+        case .sqlite:   subtitle = sqlitePath
+        case .postgres: subtitle = "\(host):\(port) : \(database)"
+        case .redis:    subtitle = "\(host):\(port) (Redis)"
+        }
+        return SavedConnectionItem(
+            name: name.trimmingCharacters(in: .whitespaces).isEmpty ? engine.displayName : name,
+            engine: engine,
+            environment: env,
+            subtitle: subtitle,
+            host: host,
+            port: UInt16(port) ?? engine.defaultPort,
+            username: user,
+            database: engine == .redis ? "db0" : database,
+            sqlitePath: engine == .sqlite ? sqlitePath : nil,
+            safeMode: env == .production ? "guarded" : (env == .staging ? "alert" : "off")
+        )
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Create PostgreSQL Connection")
+            Text("Create Database Connection")
                 .font(.headline)
-                .foregroundStyle(QryBasePalette.darkText)
-            TextField("Connection Name", text: $name).textFieldStyle(.roundedBorder)
-            HStack {
-                TextField("Host", text: $host).textFieldStyle(.roundedBorder)
-                TextField("Port", text: $port).textFieldStyle(.roundedBorder).frame(width: 80)
+                .foregroundStyle(t.text)
+
+            Picker("Engine", selection: $engine) {
+                ForEach(ConnectionEngine.allCases, id: \.self) { e in
+                    Text(e.displayName).tag(e)
+                }
             }
-            TextField("Username", text: $user).textFieldStyle(.roundedBorder)
-            SecureField("Password (not stored in plaintext)", text: $password).textFieldStyle(.roundedBorder)
-            TextField("Database", text: $database).textFieldStyle(.roundedBorder)
+            .pickerStyle(.segmented)
+            .onChange(of: engine) { _, next in
+                port = String(next.defaultPort)
+                if next == .sqlite { name = "Local SQLite" }
+                if next == .postgres { name = "Local PostgreSQL" }
+                if next == .redis { name = "Local Redis" }
+            }
+
+            TextField("Connection Name", text: $name).textFieldStyle(.roundedBorder)
+
+            if engine == .sqlite {
+                HStack {
+                    TextField("SQLite Path (:memory: or /path/to/db.sqlite)", text: $sqlitePath)
+                        .textFieldStyle(.roundedBorder)
+                    Button("Browse…") {
+                        let panel = NSOpenPanel()
+                        panel.title = "Choose SQLite Database File"
+                        panel.canChooseFiles = true
+                        if panel.runModal() == .OK, let url = panel.url {
+                            sqlitePath = url.path
+                            if name == "Local SQLite" {
+                                name = url.deletingPathExtension().lastPathComponent
+                            }
+                        }
+                    }
+                    .buttonStyle(NeutralOutlineButtonStyle(theme: t))
+                }
+            } else {
+                HStack {
+                    TextField("Host", text: $host).textFieldStyle(.roundedBorder)
+                    TextField("Port", text: $port).textFieldStyle(.roundedBorder).frame(width: 84)
+                }
+                if engine == .postgres {
+                    TextField("Username", text: $user).textFieldStyle(.roundedBorder)
+                    TextField("Database", text: $database).textFieldStyle(.roundedBorder)
+                }
+                SecureField("Password (kept in memory / E2EE vault, never plaintext)", text: $password)
+                    .textFieldStyle(.roundedBorder)
+            }
+
             Picker("Environment", selection: $env) {
                 ForEach(ConnectionEnvironment.allCases, id: \.self) { e in
                     Text(e.label).tag(e)
@@ -206,25 +575,30 @@ struct CreateConnectionSheet: View {
             }
             .pickerStyle(.segmented)
 
+            if !testFeedback.isEmpty {
+                Text(testFeedback)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(testFailed ? Color(hex: 0xE5484D) : QryBasePalette.brandEmerald)
+            }
+
             HStack {
+                Button("Test") {
+                    switch state.testConnection(buildItem(), password: password) {
+                    case .success(let msg):
+                        testFeedback = msg
+                        testFailed = false
+                    case .failure(let err):
+                        testFeedback = err.localizedDescription
+                        testFailed = true
+                    }
+                }
+                .buttonStyle(NeutralOutlineButtonStyle(theme: t))
+
                 Spacer()
                 Button("Cancel") { state.showCreateConnectionModal = false }
-                Button("Connect") {
-                    let conn = SavedConnectionItem(
-                        name: name,
-                        engineBadge: "Pg",
-                        engineColor: Color(hex: 0x3B82F6),
-                        dialect: "postgres",
-                        environment: env,
-                        subtitle: "\(host):\(port) : \(database)",
-                        host: host,
-                        port: UInt16(port) ?? 5432,
-                        username: user,
-                        database: database,
-                        sqlitePath: nil,
-                        safeMode: env == .production ? "guarded" : "alert"
-                    )
-                    state.connections.insert(conn, at: 0)
+                Button("Save & Connect") {
+                    let conn = buildItem()
+                    state.addConnection(conn)
                     state.showCreateConnectionModal = false
                     state.openConnection(conn, password: password)
                 }
@@ -233,7 +607,7 @@ struct CreateConnectionSheet: View {
             }
         }
         .padding(20)
-        .frame(width: 420)
-        .background(QryBasePalette.darkPanel)
+        .frame(width: 460)
+        .background(t.panel)
     }
 }

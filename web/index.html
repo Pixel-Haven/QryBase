@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>QryBase by PixelHaven — Query at native speed. Own the base.</title>
-  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="styles.css?v=2">
 </head>
 <body>
   <header class="topbar">
@@ -86,7 +86,7 @@
     <section id="selfhost" style="margin-top:48px;">
       <h2>Self-Host <code class="mono">qrybase-cloud</code> (Air-Gappable)</h2>
       <p style="color:var(--qb-muted);font-size:14px;">
-        Single distroless Go binary + PostgreSQL 18 container (`PROFILE=selfhosted`). Zero runtime calls to <code>*.qrybase.dev</code>.
+        Single distroless Go binary + PostgreSQL 18 container (<code>PROFILE=selfhosted</code>). Zero runtime calls to <code>*.qrybase.dev</code>.
       </p>
       <pre class="code-box mono">cd cloud/deploy
 cp .env.example .env
@@ -96,7 +96,7 @@ docker compose exec qrybase-cloud /qrybase-cloud bootstrap</pre>
   </main>
 
   <footer class="footer">
-    QryBase · Apache-2.0 Open Source by PixelHaven (`qrybase.dev`)
+    QryBase · Apache-2.0 Open Source by PixelHaven (<a href="https://qrybase.dev" style="color:var(--qb-emerald);text-decoration:none;">qrybase.dev</a>)
   </footer>
 </body>
 </html>

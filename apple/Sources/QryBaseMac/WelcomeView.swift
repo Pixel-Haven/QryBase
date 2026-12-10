@@ -1,10 +1,15 @@
+import AppKit
 import QryBaseKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// Compact 2-column Welcome / Connection Manager matching `brand/mockups/ui-welcome-connection-manager.jpg`.
 struct WelcomeView: View {
     @ObservedObject var state: QryBaseAppState
     @State private var searchText: String = ""
+    @State private var selectedConnID: String? = nil
+
+    private var t: QryBaseTheme { state.theme }
 
     private var filtered: [SavedConnectionItem] {
         guard !searchText.trimmingCharacters(in: .whitespaces).isEmpty else {
@@ -13,22 +18,23 @@ struct WelcomeView: View {
         return state.connections.filter {
             $0.name.localizedCaseInsensitiveContains(searchText)
                 || $0.subtitle.localizedCaseInsensitiveContains(searchText)
+                || $0.engine.displayName.localizedCaseInsensitiveContains(searchText)
         }
     }
 
     var body: some View {
         HStack(spacing: 0) {
-            // Left Pane (~36%, pure neutral #1E1E1E)
-            VStack(spacing: 12) {
-                Spacer(minLength: 24)
+            // Left Pane (~36%, pure neutral #1E1E1E / #FFFFFF)
+            VStack(spacing: 10) {
+                Spacer(minLength: 18)
 
                 // Concept B Isometric Stacked Q glyph emblem
                 ZStack {
                     RoundedRectangle(cornerRadius: 18, style: .continuous)
-                        .fill(Color(hex: 0x1A1A1A))
+                        .fill(t.isDark ? Color(hex: 0x1A1A1A) : Color(hex: 0xF5F5F5))
                         .overlay(
                             RoundedRectangle(cornerRadius: 18, style: .continuous)
-                                .stroke(Color(hex: 0x6E6E6E), lineWidth: 1.5)
+                                .stroke(t.border, lineWidth: 1.5)
                         )
                         .frame(width: 72, height: 72)
                     Image(systemName: "square.3.layers.3d")
@@ -38,11 +44,11 @@ struct WelcomeView: View {
 
                 Text("QryBase")
                     .font(.system(size: 22, weight: .bold))
-                    .foregroundStyle(QryBasePalette.darkText)
+                    .foregroundStyle(t.text)
 
                 Text("Version \(QryBaseCore.coreVersion()) · by PixelHaven")
                     .font(.system(size: 11))
-                    .foregroundStyle(QryBasePalette.darkMuted)
+                    .foregroundStyle(t.muted)
 
                 Text(state.isSelfHosted ? "Self-Hosted (\(state.cloudOrigin))" : "QryBase Cloud (api.qrybase.dev)")
                     .font(.system(size: 11, weight: .medium))
@@ -50,34 +56,53 @@ struct WelcomeView: View {
                     .lineLimit(1)
 
                 HStack(spacing: 8) {
-                    Button("Account") { state.showSelfHostModal = true }
-                        .buttonStyle(NeutralOutlineButtonStyle())
+                    Button(state.accountEmail ?? "Account") { state.showSelfHostModal = true }
+                        .buttonStyle(NeutralOutlineButtonStyle(theme: t))
                     Button("Self-Host") { state.showSelfHostModal = true }
-                        .buttonStyle(NeutralOutlineButtonStyle())
+                        .buttonStyle(NeutralOutlineButtonStyle(theme: t))
                 }
 
-                Text("Open Source · Apache-2.0")
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(QryBasePalette.brandEmerald.opacity(0.85))
+                HStack(spacing: 8) {
+                    Text("Open Source · Apache-2.0")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(QryBasePalette.brandEmerald.opacity(0.9))
+                    Button {
+                        state.isDarkMode.toggle()
+                    } label: {
+                        Image(systemName: state.isDarkMode ? "sun.max" : "moon")
+                            .font(.system(size: 11))
+                            .foregroundStyle(t.muted)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Toggle Dark / Light Theme")
+                }
 
                 Spacer()
 
-                VStack(spacing: 8) {
+                VStack(spacing: 7) {
                     Button {
-                        state.statusMessage = "Backup flow ready"
+                        state.showImportModal = true
+                    } label: {
+                        Label("Import from TablePlus", systemImage: "square.and.arrow.down")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(NeutralOutlineButtonStyle(theme: t))
+
+                    Button {
+                        performBackupDatabase()
                     } label: {
                         Label("Backup Database", systemImage: "externaldrive.badge.plus")
                             .frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(NeutralOutlineButtonStyle())
+                    .buttonStyle(NeutralOutlineButtonStyle(theme: t))
 
                     Button {
-                        state.statusMessage = "Restore flow ready"
+                        performRestoreDatabase()
                     } label: {
                         Label("Restore Database", systemImage: "clock.arrow.circlepath")
                             .frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(NeutralOutlineButtonStyle())
+                    .buttonStyle(NeutralOutlineButtonStyle(theme: t))
 
                     Button {
                         state.showCreateConnectionModal = true
@@ -85,50 +110,51 @@ struct WelcomeView: View {
                         Label("Create Connection", systemImage: "powerplug")
                             .frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(NeutralOutlineButtonStyle())
+                    .buttonStyle(NeutralOutlineButtonStyle(theme: t))
                 }
             }
             .padding(20)
-            .frame(width: 248)
+            .frame(width: 256)
             .frame(maxHeight: .infinity)
-            .background(QryBasePalette.darkCanvas)
+            .background(t.canvas)
 
             Rectangle()
-                .fill(QryBasePalette.darkBorder)
+                .fill(t.border)
                 .frame(width: 1)
 
-            // Right Pane (~64%, pure neutral #1A1A1A)
+            // Right Pane (~64%, pure neutral #1A1A1A / #F5F5F5)
             VStack(spacing: 0) {
                 HStack(spacing: 8) {
                     Button {
                         state.showCreateConnectionModal = true
                     } label: {
                         Image(systemName: "plus")
-                            .frame(width: 26, height: 26)
+                            .frame(width: 22, height: 22)
                     }
-                    .buttonStyle(NeutralOutlineButtonStyle())
+                    .buttonStyle(NeutralOutlineButtonStyle(theme: t))
+                    .help("New Connection")
 
                     HStack(spacing: 6) {
                         Image(systemName: "magnifyingglass")
-                            .foregroundStyle(QryBasePalette.darkMuted)
+                            .foregroundStyle(t.muted)
                             .font(.system(size: 12))
                         TextField("Search for connection...", text: $searchText)
                             .textFieldStyle(.plain)
                             .font(.system(size: 12))
-                            .foregroundStyle(QryBasePalette.darkText)
+                            .foregroundStyle(t.text)
                     }
                     .padding(.horizontal, 10)
                     .frame(height: 28)
-                    .background(QryBasePalette.darkPanel)
+                    .background(t.panel)
                     .overlay(
                         RoundedRectangle(cornerRadius: 6)
-                            .stroke(QryBasePalette.darkBorder, lineWidth: 1)
+                            .stroke(t.border, lineWidth: 1)
                     )
                     .cornerRadius(6)
                 }
                 .padding(12)
 
-                Divider().overlay(QryBasePalette.darkBorder)
+                Rectangle().fill(t.border).frame(height: 1)
 
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 14) {
@@ -139,20 +165,25 @@ struct WelcomeView: View {
                                     HStack(spacing: 6) {
                                         Image(systemName: "chevron.down")
                                             .font(.system(size: 9, weight: .semibold))
-                                            .foregroundStyle(QryBasePalette.darkMuted)
+                                            .foregroundStyle(t.muted)
                                         Circle()
                                             .fill(env.accent)
                                             .frame(width: 7, height: 7)
                                         Text(env.label)
                                             .font(.system(size: 10.5, weight: .semibold))
-                                            .foregroundStyle(QryBasePalette.darkMuted)
+                                            .foregroundStyle(t.muted)
                                     }
                                     .padding(.horizontal, 12)
 
                                     ForEach(group) { conn in
-                                        ConnectionRowView(conn: conn) {
-                                            state.openConnection(conn)
-                                        }
+                                        ConnectionRowView(
+                                            conn: conn,
+                                            theme: t,
+                                            isSelected: selectedConnID == conn.id,
+                                            onSelect: { selectedConnID = conn.id },
+                                            onOpen: { state.openConnection(conn) },
+                                            onDelete: { state.deleteConnection(id: conn.id) }
+                                        )
                                     }
                                 }
                             }
@@ -160,65 +191,169 @@ struct WelcomeView: View {
                     }
                     .padding(.vertical, 10)
                 }
+
+                if !state.statusMessage.isEmpty {
+                    Rectangle().fill(t.border).frame(height: 1)
+                    HStack(spacing: 6) {
+                        Image(systemName: state.isErrorStatus ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                            .font(.system(size: 11))
+                            .foregroundStyle(state.isErrorStatus ? Color(hex: 0xE5484D) : QryBasePalette.brandEmerald)
+                        Text(state.statusMessage)
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(state.isErrorStatus ? Color(hex: 0xE5484D) : t.muted)
+                            .lineLimit(2)
+                        Spacer()
+                        Button {
+                            state.statusMessage = ""
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 10))
+                                .foregroundStyle(t.muted)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 7)
+                    .background(t.toolbar)
+                }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(QryBasePalette.darkWelcomeRight)
+            .background(t.welcomeRight)
         }
-        .frame(minWidth: 680, minHeight: 480)
+        .frame(minWidth: 720, minHeight: 500)
+    }
+
+    private func performBackupDatabase() {
+        let target = state.connections.first(where: { $0.id == selectedConnID }) ?? state.connections.first
+        guard let conn = target else {
+            state.setError("No connection selected to back up.")
+            return
+        }
+        let panel = NSSavePanel()
+        panel.title = "Backup \(conn.name) to SQL Dump"
+        panel.nameFieldStringValue = "\(conn.database)-backup.sql"
+        panel.allowedContentTypes = [.plainText]
+        if panel.runModal() == .OK, let url = panel.url {
+            do {
+                let dump = try state.generateSQLBackup(for: conn)
+                try dump.write(to: url, atomically: true, encoding: .utf8)
+                state.setStatus("Backed up \(conn.name) to \(url.lastPathComponent)")
+            } catch {
+                state.setError("Backup failed: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    private func performRestoreDatabase() {
+        let panel = NSOpenPanel()
+        panel.title = "Restore SQLite Database or Execute SQL Backup"
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        if panel.runModal() == .OK, let url = panel.url {
+            let ext = url.pathExtension.lowercased()
+            if ext == "sql" {
+                do {
+                    let script = try String(contentsOf: url, encoding: .utf8)
+                    let restoredConn = SavedConnectionItem(
+                        name: "Restored (\(url.deletingPathExtension().lastPathComponent))",
+                        engine: .sqlite,
+                        environment: .local,
+                        subtitle: ":memory: (restored from \(url.lastPathComponent))",
+                        database: url.deletingPathExtension().lastPathComponent,
+                        sqlitePath: ":memory:",
+                        safeMode: "off"
+                    )
+                    state.openConnection(restoredConn)
+                    state.sqlText = script
+                    state.runCurrentSQL(bypassSafeMode: true)
+                    state.setStatus("Restored SQL backup from \(url.lastPathComponent)")
+                } catch {
+                    state.setError("Restore failed: \(error.localizedDescription)")
+                }
+            } else {
+                let fileConn = SavedConnectionItem(
+                    name: url.deletingPathExtension().lastPathComponent,
+                    engine: .sqlite,
+                    environment: .local,
+                    subtitle: url.path,
+                    database: url.deletingPathExtension().lastPathComponent,
+                    sqlitePath: url.path,
+                    safeMode: "off"
+                )
+                state.addConnection(fileConn)
+                state.openConnection(fileConn)
+            }
+        }
     }
 }
 
 private struct ConnectionRowView: View {
     let conn: SavedConnectionItem
+    let theme: QryBaseTheme
+    let isSelected: Bool
+    let onSelect: () -> Void
     let onOpen: () -> Void
+    let onDelete: () -> Void
     @State private var isHovered = false
 
     var body: some View {
-        Button(action: onOpen) {
-            HStack(spacing: 12) {
-                ZStack {
-                    Circle()
-                        .fill(conn.engineColor)
-                        .frame(width: 30, height: 30)
-                    Text(conn.engineBadge)
-                        .font(.system(size: 12, weight: .bold))
-                        .foregroundStyle(.white)
-                }
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 5) {
-                        Text(conn.name)
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(QryBasePalette.darkText)
-                        Text("(\(conn.environment.rawValue))")
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(conn.environment.accent)
-                    }
-                    Text(conn.subtitle)
-                        .font(.system(size: 11, design: .monospaced))
-                        .foregroundStyle(QryBasePalette.darkMuted)
-                }
-                Spacer()
+        HStack(spacing: 12) {
+            ZStack {
+                Circle()
+                    .fill(conn.engineColor)
+                    .frame(width: 30, height: 30)
+                Text(conn.engineBadge)
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(.white)
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 7)
-            .background(isHovered ? QryBasePalette.darkHover : Color.clear)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 5) {
+                    Text(conn.name)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(theme.text)
+                    Text("(\(conn.environment.rawValue))")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(conn.environment.accent)
+                }
+                Text(conn.subtitle)
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(theme.muted)
+                    .lineLimit(1)
+            }
+            Spacer()
+            Button("Connect") { onOpen() }
+                .buttonStyle(NeutralOutlineButtonStyle(theme: theme))
+                .opacity(isHovered || isSelected ? 1 : 0.01)
         }
-        .buttonStyle(.plain)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+        .background((isHovered || isSelected) ? theme.hover : Color.clear)
+        .contentShape(Rectangle())
+        .onTapGesture(count: 2) { onOpen() }
+        .onTapGesture(count: 1) { onSelect() }
+        .contextMenu {
+            Button("Connect") { onOpen() }
+            Divider()
+            Button("Delete Connection", role: .destructive) { onDelete() }
+        }
         .onHover { isHovered = $0 }
     }
 }
 
 struct NeutralOutlineButtonStyle: ButtonStyle {
+    var theme: QryBaseTheme = .dark
+
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.system(size: 12, weight: .medium))
-            .foregroundStyle(QryBasePalette.darkText)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
-            .background(configuration.isPressed ? QryBasePalette.darkHover : QryBasePalette.darkPanel)
+            .foregroundStyle(theme.text)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(configuration.isPressed ? theme.hover : theme.panel)
             .overlay(
                 RoundedRectangle(cornerRadius: 6)
-                    .stroke(QryBasePalette.darkBorder, lineWidth: 1)
+                    .stroke(theme.border, lineWidth: 1)
             )
             .cornerRadius(6)
     }

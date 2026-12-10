@@ -10,6 +10,7 @@ extern "C" {
 
 void qb_string_free(char *ptr);
 char *qb_core_version(void);
+char *qb_last_error(void);
 
 char *qb_sql_highlight_tokens_json(const char *sql, const char *dialect);
 char *qb_sql_split_statements_json(const char *sql, const char *dialect);
@@ -19,11 +20,23 @@ char *qb_sql_complete_json(const char *sql, size_t cursor_byte, const char *tabl
 
 uint64_t qb_sqlite_open(const char *path);
 uint64_t qb_postgres_open(const char *host, uint16_t port, const char *user, const char *password, const char *database);
+uint64_t qb_redis_open(const char *host, uint16_t port, const char *password);
 void qb_session_close(uint64_t handle);
 
 char *qb_session_list_databases_json(uint64_t handle);
 char *qb_session_introspect_schema_json(uint64_t handle, const char *schema);
 char *qb_session_execute_query_json(uint64_t handle, const char *sql, size_t max_rows);
+char *qb_session_build_browse_sql_json(
+    uint64_t handle,
+    const char *schema,
+    const char *table,
+    const char *filters_json,
+    const char *raw_where,
+    const char *order_col,
+    int order_desc,
+    size_t limit,
+    size_t offset
+);
 
 char *qb_cursor_fetch_viewport_json(uint64_t result_handle, size_t row_start, size_t row_count);
 void qb_cursor_free(uint64_t result_handle);
@@ -36,12 +49,23 @@ char *qb_session_stage_edit_json(
     const char *old_val,
     const char *new_val
 );
+char *qb_session_stage_insert_json(uint64_t handle, const char *temp_id, const char *values_json);
+char *qb_session_stage_delete_json(
+    uint64_t handle,
+    const char *pk_col,
+    const char *pk_val,
+    const char *original_row_json
+);
+char *qb_session_undo_json(uint64_t handle);
+char *qb_session_redo_json(uint64_t handle);
+char *qb_session_staged_snapshot_json(uint64_t handle);
 char *qb_session_preview_sql_json(uint64_t handle, const char *schema, const char *table, const char *safe_mode);
 char *qb_session_commit_staged_json(uint64_t handle, const char *schema, const char *table);
 void qb_session_discard_staged(uint64_t handle);
 
 char *qb_export_result(uint64_t result_handle, const char *format, const char *table, const char *dialect);
 char *qb_import_tableplus_plist_json(const char *xml);
+char *qb_import_connection_url_json(const char *url, const char *name);
 char *qb_compare_schemas_json(const char *source_json, const char *target_json, const char *dialect);
 
 #ifdef __cplusplus

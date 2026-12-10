@@ -42,8 +42,9 @@ tasks:
       - cargo test --workspace
 
   rust:check:
-    desc: Run fmt, clippy, and test for core/
+    desc: Run fmt, clippy, FFI header parity check, and test for core/
     cmds:
+      - diff -u core/crates/qb-ffi/include/qrybase_ffi.h apple/Sources/CQryBaseFFI/include/qrybase_ffi.h
       - task: rust:fmt
       - task: rust:clippy
       - task: rust:test

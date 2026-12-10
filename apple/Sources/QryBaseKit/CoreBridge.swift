@@ -64,6 +64,7 @@ public struct CoreViewInfo: Codable, Identifiable, Sendable {
     public var id: String { "\(schema).\(name)" }
     public let schema: String
     public let name: String
+    public let definition: String?
 }
 
 public struct CoreFunctionInfo: Codable, Identifiable, Sendable {
@@ -100,6 +101,11 @@ public struct CoreExecuteResult: Codable, Sendable {
 public struct CoreViewportCell: Codable, Sendable {
     public let null: Bool
     public let text: String
+
+    public init(null: Bool, text: String) {
+        self.null = null
+        self.text = text
+    }
 }
 
 public struct CoreViewportPage: Codable, Sendable {
@@ -119,12 +125,53 @@ public struct CoreCommitPlan: Codable, Sendable {
     public let strictest_safe_mode: CoreSafeModeAssessment
 }
 
+public struct CoreStagedEditEntry: Codable, Sendable {
+    public let pk_key: String
+    public let column: String
+    public let new_value: String
+}
+
+public struct CoreStagedInsertEntry: Codable, Identifiable, Sendable {
+    public var id: String { temp_id }
+    public let temp_id: String
+    public let values: [String: String]
+}
+
+public struct CoreStagedSnapshot: Codable, Sendable {
+    public let pending_count: Int
+    public let can_undo: Bool
+    public let can_redo: Bool
+    public let edits: [CoreStagedEditEntry]
+    public let deleted_pks: [String]
+    public let inserted_rows: [CoreStagedInsertEntry]
+}
+
 public struct CoreSqlToken: Codable, Sendable {
     public let kind: String
     public let byte_start: Int
     public let byte_end: Int
     public let utf16_start: Int
     public let utf16_len: Int
+}
+
+public struct CoreStatementSpan: Codable, Sendable {
+    public let byte_start: Int
+    public let byte_end: Int
+    public let text: String
+}
+
+public struct CoreFilterRule: Codable, Sendable {
+    public let column: String
+    public let op: String
+    public let value: String
+    public let join_or: Bool
+
+    public init(column: String, op: String, value: String, joinOr: Bool = false) {
+        self.column = column
+        self.op = op
+        self.value = value
+        self.join_or = joinOr
+    }
 }
 
 public struct CoreImportedConnection: Codable, Identifiable, Sendable {
@@ -163,10 +210,15 @@ public enum QryBaseCore {
         takeString(qb_core_version())
     }
 
+    public static func lastError() -> String {
+        takeString(qb_last_error())
+    }
+
     public static func openSQLite(path: String) throws -> UInt64 {
         let h = path.withCString { qb_sqlite_open($0) }
         guard h != 0 else {
-            throw CoreError(message: "Failed to open SQLite database at \(path)")
+            let detail = lastError()
+            throw CoreError(message: detail.isEmpty ? "Failed to open SQLite database at \(path)" : detail)
         }
         return h
     }
@@ -182,7 +234,21 @@ public enum QryBaseCore {
             }
         }
         guard h != 0 else {
-            throw CoreError(message: "Failed to connect to PostgreSQL \(host):\(port)/\(database)")
+            let detail = lastError()
+            throw CoreError(message: detail.isEmpty ? "Failed to connect to PostgreSQL \(host):\(port)/\(database)" : detail)
+        }
+        return h
+    }
+
+    public static func openRedis(host: String, port: UInt16, password: String) throws -> UInt64 {
+        let h = host.withCString { hPtr in
+            password.withCString { pPtr in
+                qb_redis_open(hPtr, port, pPtr)
+            }
+        }
+        guard h != 0 else {
+            let detail = lastError()
+            throw CoreError(message: detail.isEmpty ? "Failed to connect to Redis \(host):\(port)" : detail)
         }
         return h
     }
@@ -205,6 +271,37 @@ public enum QryBaseCore {
         return try decodeJSON(raw)
     }
 
+    public static func buildBrowseSQL(
+        handle: UInt64,
+        schema: String,
+        table: String,
+        filters: [CoreFilterRule],
+        rawWhere: String = "",
+        orderCol: String = "",
+        orderDesc: Bool = false,
+        limit: Int = 500,
+        offset: Int = 0
+    ) throws -> String {
+        struct Res: Codable { let sql: String }
+        let filtersData = try JSONEncoder().encode(filters)
+        let filtersJSON = String(data: filtersData, encoding: .utf8) ?? "[]"
+        let raw = schema.withCString { sc in
+            table.withCString { tbl in
+                filtersJSON.withCString { fj in
+                    rawWhere.withCString { rw in
+                        orderCol.withCString { oc in
+                            takeString(qb_session_build_browse_sql_json(
+                                handle, sc, tbl, fj, rw, oc, orderDesc ? 1 : 0, limit, offset
+                            ))
+                        }
+                    }
+                }
+            }
+        }
+        let parsed: Res = try decodeJSON(raw)
+        return parsed.sql
+    }
+
     public static func fetchViewport(resultHandle: UInt64, rowStart: Int, rowCount: Int) throws -> CoreViewportPage {
         try decodeJSON(takeString(qb_cursor_fetch_viewport_json(resultHandle, rowStart, rowCount)))
     }
@@ -219,6 +316,15 @@ public enum QryBaseCore {
                 takeString(qb_sql_beautify(sPtr, dPtr))
             }
         }
+    }
+
+    public static func splitStatements(_ sql: String, dialect: String = "postgres") throws -> [CoreStatementSpan] {
+        let raw = sql.withCString { sPtr in
+            dialect.withCString { dPtr in
+                takeString(qb_sql_split_statements_json(sPtr, dPtr))
+            }
+        }
+        return try decodeJSON(raw)
     }
 
     public static func highlightTokens(_ sql: String, dialect: String = "postgres") throws -> [CoreSqlToken] {
@@ -248,8 +354,7 @@ public enum QryBaseCore {
         col: String,
         oldVal: String,
         newVal: String
-    ) throws -> Int {
-        struct Res: Codable { let pending_count: Int }
+    ) throws -> CoreStagedSnapshot {
         let raw = pkCol.withCString { pkc in
             pkVal.withCString { pkv in
                 col.withCString { c in
@@ -261,8 +366,48 @@ public enum QryBaseCore {
                 }
             }
         }
-        let parsed: Res = try decodeJSON(raw)
-        return parsed.pending_count
+        return try decodeJSON(raw)
+    }
+
+    public static func stageInsert(
+        handle: UInt64,
+        tempId: String,
+        values: [String: String?]
+    ) throws -> CoreStagedSnapshot {
+        let data = try JSONEncoder().encode(values)
+        let json = String(data: data, encoding: .utf8) ?? "{}"
+        let raw = tempId.withCString { tid in
+            json.withCString { vj in
+                takeString(qb_session_stage_insert_json(handle, tid, vj))
+            }
+        }
+        return try decodeJSON(raw)
+    }
+
+    public static func stageDelete(
+        handle: UInt64,
+        pkCol: String,
+        pkVal: String,
+        originalRow: [String: String?]
+    ) throws -> CoreStagedSnapshot {
+        let data = try JSONEncoder().encode(originalRow)
+        let json = String(data: data, encoding: .utf8) ?? "{}"
+        let raw = pkCol.withCString { pkc in
+            pkVal.withCString { pkv in
+                json.withCString { oj in
+                    takeString(qb_session_stage_delete_json(handle, pkc, pkv, oj))
+                }
+            }
+        }
+        return try decodeJSON(raw)
+    }
+
+    public static func undoStaged(handle: UInt64) throws -> CoreStagedSnapshot {
+        try decodeJSON(takeString(qb_session_undo_json(handle)))
+    }
+
+    public static func redoStaged(handle: UInt64) throws -> CoreStagedSnapshot {
+        try decodeJSON(takeString(qb_session_redo_json(handle)))
     }
 
     public static func previewStagedSQL(handle: UInt64, schema: String, table: String, safeMode: String) throws -> CoreCommitPlan {
@@ -303,6 +448,15 @@ public enum QryBaseCore {
 
     public static func importTablePlusPlist(_ xml: String) throws -> [CoreImportedConnection] {
         let raw = xml.withCString { takeString(qb_import_tableplus_plist_json($0)) }
+        return try decodeJSON(raw)
+    }
+
+    public static func importConnectionURL(_ url: String, name: String = "") throws -> CoreImportedConnection {
+        let raw = url.withCString { uPtr in
+            name.withCString { nPtr in
+                takeString(qb_import_connection_url_json(uPtr, nPtr))
+            }
+        }
         return try decodeJSON(raw)
     }
 }

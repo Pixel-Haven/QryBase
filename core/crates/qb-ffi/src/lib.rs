@@ -2,17 +2,24 @@
 //! Swift/AppKit (`apple/`) and C#/WinUI 3 (`windows/`) shells with zero duplicated logic.
 
 use qb_compare::diff_schemas;
-use qb_core::{CellValue, ColumnarResultSet, SafeModeLevel, TableInfo};
+use qb_core::{
+    CellValue, ColumnInfo, ColumnMeta, ColumnType, ColumnarResultSet, DatabaseInfo, SafeModeLevel,
+    SchemaInfo, TableInfo,
+};
 use qb_driver_postgres::PostgresDriver;
+use qb_driver_redis::{RedisDriver, RespValue};
 use qb_driver_sqlite::SqliteDriver;
 use qb_export::{ExportFormat, export_result_set};
-use qb_foreign_import::import_tableplus_plist_xml;
-use qb_session::{CommitTarget, PendingChangeLedger, PrimaryKeyRef};
+use qb_foreign_import::{import_connection_url, import_tableplus_plist_xml};
+use qb_session::{
+    CommitTarget, FilterRule, PendingChangeLedger, PrimaryKeyRef, TableBrowseQuery,
+    build_table_browse_query,
+};
 use qb_sql::{
     SqlDialect, beautify_sql, complete_sql, evaluate_safe_mode, split_statements, tokenize,
 };
 use serde::Serialize;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ffi::{CStr, CString, c_char};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -24,6 +31,7 @@ static NEXT_HANDLE: AtomicU64 = AtomicU64::new(1);
 enum ActiveDriver {
     Sqlite(SqliteDriver),
     Postgres(PostgresDriver),
+    Redis(RedisDriver),
 }
 
 struct SessionState {
@@ -31,11 +39,15 @@ struct SessionState {
     database: String,
     driver: ActiveDriver,
     ledger: PendingChangeLedger,
+    /// Cached schema column data types (`col_name -> uppercase_type`) so numeric-looking
+    /// strings (e.g. zip codes `"01234"`, string IDs) keep exact `CellValue::Text` typing.
+    column_types: HashMap<String, String>,
 }
 
 static RUNTIME: OnceLock<Runtime> = OnceLock::new();
 static SESSIONS: OnceLock<Mutex<HashMap<u64, SessionState>>> = OnceLock::new();
 static RESULTS: OnceLock<Mutex<HashMap<u64, ColumnarResultSet>>> = OnceLock::new();
+static LAST_ERROR: OnceLock<Mutex<String>> = OnceLock::new();
 
 fn runtime() -> Option<&'static Runtime> {
     if let Some(rt) = RUNTIME.get() {
@@ -53,6 +65,16 @@ fn sessions() -> &'static Mutex<HashMap<u64, SessionState>> {
 
 fn results() -> &'static Mutex<HashMap<u64, ColumnarResultSet>> {
     RESULTS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn set_last_error(msg: impl Into<String>) {
+    if let Ok(mut guard) = LAST_ERROR.get_or_init(|| Mutex::new(String::new())).lock() {
+        *guard = msg.into();
+    }
+}
+
+fn clear_last_error() {
+    set_last_error(String::new());
 }
 
 fn c_str_to_rust(ptr: *const c_char) -> String {
@@ -77,6 +99,7 @@ fn json_ok<T: Serialize>(val: &T) -> *mut c_char {
 }
 
 fn json_err(code: &str, msg: &str) -> *mut c_char {
+    set_last_error(msg);
     to_c_string(serde_json::json!({ "error": { "code": code, "message": msg } }).to_string())
 }
 
@@ -116,6 +139,18 @@ pub unsafe extern "C" fn qb_string_free(ptr: *mut c_char) {
 #[unsafe(no_mangle)]
 pub extern "C" fn qb_core_version() -> *mut c_char {
     to_c_string(env!("CARGO_PKG_VERSION").to_owned())
+}
+
+/// Return the most recent error message from `qb_sqlite_open`, `qb_postgres_open`,
+/// `qb_redis_open`, or any FFI call. Caller must free with `qb_string_free`.
+#[unsafe(no_mangle)]
+pub extern "C" fn qb_last_error() -> *mut c_char {
+    let msg = LAST_ERROR
+        .get_or_init(|| Mutex::new(String::new()))
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    to_c_string(msg)
 }
 
 #[unsafe(no_mangle)]
@@ -177,14 +212,19 @@ pub extern "C" fn qb_sql_complete_json(
 
 #[unsafe(no_mangle)]
 pub extern "C" fn qb_sqlite_open(path: *const c_char) -> u64 {
+    clear_last_error();
     let raw = c_str_to_rust(path);
     let drv = if raw.is_empty() || raw == ":memory:" {
         SqliteDriver::open_in_memory()
     } else {
         SqliteDriver::open_file(Path::new(&raw))
     };
-    let Ok(driver) = drv else {
-        return 0;
+    let driver = match drv {
+        Ok(d) => d,
+        Err(e) => {
+            set_last_error(e.message());
+            return 0;
+        }
     };
     let handle = NEXT_HANDLE.fetch_add(1, Ordering::Relaxed);
     if let Ok(mut map) = sessions().lock() {
@@ -192,17 +232,23 @@ pub extern "C" fn qb_sqlite_open(path: *const c_char) -> u64 {
             handle,
             SessionState {
                 dialect: SqlDialect::Sqlite,
-                database: if raw.is_empty() {
+                database: if raw.is_empty() || raw == ":memory:" {
                     "main".to_owned()
                 } else {
-                    raw
+                    Path::new(&raw)
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or(&raw)
+                        .to_owned()
                 },
                 driver: ActiveDriver::Sqlite(driver),
                 ledger: PendingChangeLedger::new(),
+                column_types: HashMap::new(),
             },
         );
         handle
     } else {
+        set_last_error("session lock poisoned");
         0
     }
 }
@@ -215,7 +261,9 @@ pub extern "C" fn qb_postgres_open(
     password: *const c_char,
     database: *const c_char,
 ) -> u64 {
+    clear_last_error();
     let Some(rt) = runtime() else {
+        set_last_error("tokio runtime unavailable");
         return 0;
     };
     let h = c_str_to_rust(host);
@@ -228,8 +276,12 @@ pub extern "C" fn qb_postgres_open(
     };
     let db = c_str_to_rust(database);
 
-    let Ok(driver) = rt.block_on(PostgresDriver::connect_tcp(&h, port, &u, pw, &db)) else {
-        return 0;
+    let driver = match rt.block_on(PostgresDriver::connect_tcp(&h, port, &u, pw, &db)) {
+        Ok(d) => d,
+        Err(e) => {
+            set_last_error(e.message());
+            return 0;
+        }
     };
     let handle = NEXT_HANDLE.fetch_add(1, Ordering::Relaxed);
     if let Ok(mut map) = sessions().lock() {
@@ -240,10 +292,53 @@ pub extern "C" fn qb_postgres_open(
                 database: db,
                 driver: ActiveDriver::Postgres(driver),
                 ledger: PendingChangeLedger::new(),
+                column_types: HashMap::new(),
             },
         );
         handle
     } else {
+        set_last_error("session lock poisoned");
+        0
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn qb_redis_open(host: *const c_char, port: u16, password: *const c_char) -> u64 {
+    clear_last_error();
+    let Some(rt) = runtime() else {
+        set_last_error("tokio runtime unavailable");
+        return 0;
+    };
+    let h = c_str_to_rust(host);
+    let pw_raw = c_str_to_rust(password);
+    let pw = if pw_raw.is_empty() {
+        None
+    } else {
+        Some(pw_raw.as_str())
+    };
+
+    let driver = match rt.block_on(RedisDriver::connect_tcp(&h, port, pw)) {
+        Ok(d) => d,
+        Err(e) => {
+            set_last_error(e.message());
+            return 0;
+        }
+    };
+    let handle = NEXT_HANDLE.fetch_add(1, Ordering::Relaxed);
+    if let Ok(mut map) = sessions().lock() {
+        map.insert(
+            handle,
+            SessionState {
+                dialect: SqlDialect::Postgres,
+                database: "db0".to_owned(),
+                driver: ActiveDriver::Redis(driver),
+                ledger: PendingChangeLedger::new(),
+                column_types: HashMap::new(),
+            },
+        );
+        handle
+    } else {
+        set_last_error("session lock poisoned");
         0
     }
 }
@@ -269,6 +364,13 @@ pub extern "C" fn qb_session_list_databases_json(handle: u64) -> *mut c_char {
             Some(rt) => rt.block_on(d.list_databases()),
             None => return json_err("internal", "tokio runtime unavailable"),
         },
+        ActiveDriver::Redis(_) => Ok((0..16)
+            .map(|i| DatabaseInfo {
+                name: format!("db{i}"),
+                size_bytes: None,
+                is_default: i == 0,
+            })
+            .collect()),
     };
     match res {
         Ok(dbs) => json_ok(&dbs),
@@ -282,10 +384,10 @@ pub extern "C" fn qb_session_introspect_schema_json(
     schema: *const c_char,
 ) -> *mut c_char {
     let schema_name = c_str_to_rust(schema);
-    let Ok(map) = sessions().lock() else {
+    let Ok(mut map) = sessions().lock() else {
         return json_err("internal", "session lock poisoned");
     };
-    let Some(sess) = map.get(&handle) else {
+    let Some(sess) = map.get_mut(&handle) else {
         return json_err("not_found", "invalid session handle");
     };
     let res = match &sess.driver {
@@ -298,9 +400,60 @@ pub extern "C" fn qb_session_introspect_schema_json(
             })),
             None => return json_err("internal", "tokio runtime unavailable"),
         },
+        ActiveDriver::Redis(_) => Ok(SchemaInfo {
+            name: sess.database.clone(),
+            tables: vec![TableInfo {
+                schema: sess.database.clone(),
+                name: "keys".to_owned(),
+                estimated_rows: None,
+                columns: vec![
+                    ColumnInfo {
+                        name: "key".to_owned(),
+                        data_type: "string".to_owned(),
+                        nullable: false,
+                        default_expr: None,
+                        is_primary_key: true,
+                        extra: None,
+                        comment: None,
+                    },
+                    ColumnInfo {
+                        name: "type".to_owned(),
+                        data_type: "string".to_owned(),
+                        nullable: false,
+                        default_expr: None,
+                        is_primary_key: false,
+                        extra: None,
+                        comment: None,
+                    },
+                    ColumnInfo {
+                        name: "ttl".to_owned(),
+                        data_type: "int64".to_owned(),
+                        nullable: false,
+                        default_expr: None,
+                        is_primary_key: false,
+                        extra: None,
+                        comment: None,
+                    },
+                ],
+                indexes: Vec::new(),
+                foreign_keys: Vec::new(),
+                stats: None,
+            }],
+            views: Vec::new(),
+            functions: Vec::new(),
+        }),
     };
     match res {
-        Ok(info) => json_ok(&info),
+        Ok(info) => {
+            sess.column_types.clear();
+            for tbl in &info.tables {
+                for col in &tbl.columns {
+                    sess.column_types
+                        .insert(col.name.clone(), col.data_type.to_ascii_uppercase());
+                }
+            }
+            json_ok(&info)
+        }
         Err(e) => json_err("introspect_failed", e.message()),
     }
 }
@@ -315,6 +468,56 @@ struct ExecuteResultEnvelope {
     truncated: bool,
 }
 
+fn execute_redis_text(
+    drv: &mut RedisDriver,
+    text: &str,
+    max_rows: usize,
+) -> qb_core::QbResult<ColumnarResultSet> {
+    let Some(rt) = runtime() else {
+        return Err(qb_core::QbError::new(
+            qb_core::ErrorCode::Internal,
+            "tokio runtime unavailable",
+        ));
+    };
+    let trimmed = text.trim();
+    if trimmed.is_empty() || trimmed.to_ascii_uppercase().starts_with("SELECT ") {
+        return rt.block_on(drv.scan_keys("*", max_rows.clamp(1, 500)));
+    }
+    let parts: Vec<&str> = trimmed.split_whitespace().collect();
+    let resp = rt.block_on(drv.command(&parts))?;
+    let mut rs = ColumnarResultSet::new(vec![ColumnMeta {
+        name: "response".to_owned(),
+        type_name: "text".to_owned(),
+        col_type: ColumnType::Text,
+        is_primary_key: false,
+        foreign_key_table: None,
+    }]);
+    match resp {
+        RespValue::Array(items) => {
+            for item in items {
+                rs.push_row(vec![CellValue::Text(format_resp_value(&item))]);
+            }
+        }
+        other => rs.push_row(vec![CellValue::Text(format_resp_value(&other))]),
+    }
+    Ok(rs)
+}
+
+fn format_resp_value(v: &RespValue) -> String {
+    match v {
+        RespValue::Simple(s) => s.clone(),
+        RespValue::Error(e) => format!("ERR: {e}"),
+        RespValue::Integer(i) => i.to_string(),
+        RespValue::Bulk(Some(b)) => String::from_utf8_lossy(b).into_owned(),
+        RespValue::Bulk(None) => "(nil)".to_owned(),
+        RespValue::Array(items) => items
+            .iter()
+            .map(format_resp_value)
+            .collect::<Vec<_>>()
+            .join(", "),
+    }
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn qb_session_execute_query_json(
     handle: u64,
@@ -324,17 +527,83 @@ pub extern "C" fn qb_session_execute_query_json(
     let sql_str = c_str_to_rust(sql);
     let limit = if max_rows == 0 { None } else { Some(max_rows) };
 
-    let Ok(map) = sessions().lock() else {
+    let Ok(mut map) = sessions().lock() else {
         return json_err("internal", "session lock poisoned");
     };
-    let Some(sess) = map.get(&handle) else {
+    let Some(sess) = map.get_mut(&handle) else {
         return json_err("not_found", "invalid session handle");
     };
 
-    let res = match &sess.driver {
-        ActiveDriver::Sqlite(d) => d.execute_query(&sql_str, limit),
+    let dialect = sess.dialect;
+    let res = match &mut sess.driver {
+        ActiveDriver::Redis(d) => execute_redis_text(d, &sql_str, max_rows.max(100)),
+        ActiveDriver::Sqlite(d) => {
+            let stmts = split_statements(&sql_str, dialect);
+            if stmts.len() <= 1 {
+                d.execute_query(&sql_str, limit)
+            } else {
+                let mut last_rs = ColumnarResultSet::new(Vec::new());
+                let mut total_affected = 0u64;
+                let mut total_ms = 0u64;
+                let mut err_out = None;
+                for stmt in &stmts {
+                    match d.execute_query(&stmt.text, limit) {
+                        Ok(rs) => {
+                            total_affected += rs.affected_rows.unwrap_or(0);
+                            total_ms += rs.execution_time_ms;
+                            last_rs = rs;
+                        }
+                        Err(e) => {
+                            err_out = Some(e);
+                            break;
+                        }
+                    }
+                }
+                if let Some(e) = err_out {
+                    Err(e)
+                } else {
+                    last_rs.execution_time_ms = total_ms;
+                    if last_rs.columns.is_empty() {
+                        last_rs.affected_rows = Some(total_affected);
+                    }
+                    Ok(last_rs)
+                }
+            }
+        }
         ActiveDriver::Postgres(d) => match runtime() {
-            Some(rt) => rt.block_on(d.execute_query(&sql_str, limit)),
+            Some(rt) => {
+                let stmts = split_statements(&sql_str, dialect);
+                if stmts.len() <= 1 {
+                    rt.block_on(d.execute_query(&sql_str, limit))
+                } else {
+                    let mut last_rs = ColumnarResultSet::new(Vec::new());
+                    let mut total_affected = 0u64;
+                    let mut total_ms = 0u64;
+                    let mut err_out = None;
+                    for stmt in &stmts {
+                        match rt.block_on(d.execute_query(&stmt.text, limit)) {
+                            Ok(rs) => {
+                                total_affected += rs.affected_rows.unwrap_or(0);
+                                total_ms += rs.execution_time_ms;
+                                last_rs = rs;
+                            }
+                            Err(e) => {
+                                err_out = Some(e);
+                                break;
+                            }
+                        }
+                    }
+                    if let Some(e) = err_out {
+                        Err(e)
+                    } else {
+                        last_rs.execution_time_ms = total_ms;
+                        if last_rs.columns.is_empty() {
+                            last_rs.affected_rows = Some(total_affected);
+                        }
+                        Ok(last_rs)
+                    }
+                }
+            }
             None => return json_err("internal", "tokio runtime unavailable"),
         },
     };
@@ -357,6 +626,52 @@ pub extern "C" fn qb_session_execute_query_json(
         }
         Err(e) => json_err("query_failed", e.message()),
     }
+}
+
+/// Build a dialect-safe paginated table browse query via `qb_session::build_table_browse_query`.
+#[unsafe(no_mangle)]
+pub extern "C" fn qb_session_build_browse_sql_json(
+    handle: u64,
+    schema: *const c_char,
+    table: *const c_char,
+    filters_json: *const c_char,
+    raw_where: *const c_char,
+    order_col: *const c_char,
+    order_desc: i32,
+    limit: usize,
+    offset: usize,
+) -> *mut c_char {
+    let Ok(map) = sessions().lock() else {
+        return json_err("internal", "session lock poisoned");
+    };
+    let Some(sess) = map.get(&handle) else {
+        return json_err("not_found", "invalid session handle");
+    };
+    let sc = c_str_to_rust(schema);
+    let tbl = c_str_to_rust(table);
+    let filters: Vec<FilterRule> =
+        serde_json::from_str(&c_str_to_rust(filters_json)).unwrap_or_default();
+    let rw = c_str_to_rust(raw_where);
+    let oc = c_str_to_rust(order_col);
+    let sql = build_table_browse_query(&TableBrowseQuery {
+        schema: if sc.is_empty() { None } else { Some(&sc) },
+        table: &tbl,
+        filters: &filters,
+        raw_where: if rw.trim().is_empty() {
+            None
+        } else {
+            Some(&rw)
+        },
+        order_by: if oc.trim().is_empty() {
+            None
+        } else {
+            Some((&oc, order_desc != 0))
+        },
+        limit: if limit == 0 { 500 } else { limit },
+        offset,
+        dialect: sess.dialect,
+    });
+    json_ok(&serde_json::json!({ "sql": sql }))
 }
 
 /// Virtual viewport fetch (`window_abi`) returning only visible rows for 120 FPS native grids.
@@ -415,16 +730,118 @@ pub extern "C" fn qb_session_stage_edit_json(
         return json_err("not_found", "invalid session handle");
     };
     let pk_c = c_str_to_rust(pk_col);
-    let pk_v = parse_simple_cell(&c_str_to_rust(pk_val));
+    let col_name = c_str_to_rust(col);
+    let pk_type = sess.column_types.get(&pk_c).map(String::as_str);
+    let col_type = sess.column_types.get(&col_name).map(String::as_str);
+
+    let pk_v = parse_typed_cell(&c_str_to_rust(pk_val), pk_type);
     let pk = PrimaryKeyRef::single(&pk_c, &pk_v);
     sess.ledger.stage_edit(
         pk,
         vec![(pk_c, pk_v)],
-        c_str_to_rust(col),
-        parse_simple_cell(&c_str_to_rust(old_val)),
-        parse_simple_cell(&c_str_to_rust(new_val)),
+        col_name,
+        parse_typed_cell(&c_str_to_rust(old_val), col_type),
+        parse_typed_cell(&c_str_to_rust(new_val), col_type),
     );
-    json_ok(&serde_json::json!({ "pending_count": sess.ledger.pending_count() }))
+    json_ok(&sess.ledger.staged_snapshot())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn qb_session_stage_insert_json(
+    handle: u64,
+    temp_id: *const c_char,
+    values_json: *const c_char,
+) -> *mut c_char {
+    let Ok(mut map) = sessions().lock() else {
+        return json_err("internal", "session lock poisoned");
+    };
+    let Some(sess) = map.get_mut(&handle) else {
+        return json_err("not_found", "invalid session handle");
+    };
+    let raw_map: BTreeMap<String, Option<String>> =
+        match serde_json::from_str(&c_str_to_rust(values_json)) {
+            Ok(m) => m,
+            Err(e) => return json_err("invalid_argument", &format!("invalid insert values: {e}")),
+        };
+    let mut row = BTreeMap::new();
+    for (k, v_opt) in raw_map {
+        let col_type = sess.column_types.get(&k).map(String::as_str);
+        let cell = match v_opt {
+            None => CellValue::Null,
+            Some(raw) => parse_typed_cell(&raw, col_type),
+        };
+        row.insert(k, cell);
+    }
+    sess.ledger.stage_insert(c_str_to_rust(temp_id), row);
+    json_ok(&sess.ledger.staged_snapshot())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn qb_session_stage_delete_json(
+    handle: u64,
+    pk_col: *const c_char,
+    pk_val: *const c_char,
+    original_row_json: *const c_char,
+) -> *mut c_char {
+    let Ok(mut map) = sessions().lock() else {
+        return json_err("internal", "session lock poisoned");
+    };
+    let Some(sess) = map.get_mut(&handle) else {
+        return json_err("not_found", "invalid session handle");
+    };
+    let pk_c = c_str_to_rust(pk_col);
+    let pk_type = sess.column_types.get(&pk_c).map(String::as_str);
+    let pk_v = parse_typed_cell(&c_str_to_rust(pk_val), pk_type);
+    let pk = PrimaryKeyRef::single(&pk_c, &pk_v);
+
+    let orig_raw: BTreeMap<String, Option<String>> =
+        serde_json::from_str(&c_str_to_rust(original_row_json)).unwrap_or_default();
+    let mut orig = BTreeMap::new();
+    for (k, v_opt) in orig_raw {
+        let col_type = sess.column_types.get(&k).map(String::as_str);
+        let cell = match v_opt {
+            None => CellValue::Null,
+            Some(raw) => parse_typed_cell(&raw, col_type),
+        };
+        orig.insert(k, cell);
+    }
+    sess.ledger.stage_delete(pk, vec![(pk_c, pk_v)], orig);
+    json_ok(&sess.ledger.staged_snapshot())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn qb_session_undo_json(handle: u64) -> *mut c_char {
+    let Ok(mut map) = sessions().lock() else {
+        return json_err("internal", "session lock poisoned");
+    };
+    let Some(sess) = map.get_mut(&handle) else {
+        return json_err("not_found", "invalid session handle");
+    };
+    let _ = sess.ledger.undo();
+    json_ok(&sess.ledger.staged_snapshot())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn qb_session_redo_json(handle: u64) -> *mut c_char {
+    let Ok(mut map) = sessions().lock() else {
+        return json_err("internal", "session lock poisoned");
+    };
+    let Some(sess) = map.get_mut(&handle) else {
+        return json_err("not_found", "invalid session handle");
+    };
+    let _ = sess.ledger.redo();
+    json_ok(&sess.ledger.staged_snapshot())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn qb_session_staged_snapshot_json(handle: u64) -> *mut c_char {
+    let Ok(map) = sessions().lock() else {
+        return json_err("internal", "session lock poisoned");
+    };
+    let Some(sess) = map.get(&handle) else {
+        return json_err("not_found", "invalid session handle");
+    };
+    json_ok(&sess.ledger.staged_snapshot())
 }
 
 #[unsafe(no_mangle)]
@@ -487,6 +904,12 @@ pub extern "C" fn qb_session_commit_staged_json(
             Some(rt) => rt.block_on(d.execute_transaction(&plan.statements)),
             None => return json_err("internal", "tokio runtime unavailable"),
         },
+        ActiveDriver::Redis(_) => {
+            return json_err(
+                "unsupported",
+                "SQL transactional commits are not supported on Redis key-value sessions",
+            );
+        }
     };
     match exec_res {
         Ok(affected) => {
@@ -552,6 +975,23 @@ pub extern "C" fn qb_import_tableplus_plist_json(xml: *const c_char) -> *mut c_c
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn qb_import_connection_url_json(
+    url: *const c_char,
+    name: *const c_char,
+) -> *mut c_char {
+    let n = c_str_to_rust(name);
+    let opt = if n.trim().is_empty() {
+        None
+    } else {
+        Some(n.as_str())
+    };
+    match import_connection_url(&c_str_to_rust(url), opt) {
+        Ok(conn) => json_ok(&conn),
+        Err(e) => json_err("import_failed", e.message()),
+    }
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn qb_compare_schemas_json(
     source_json: *const c_char,
     target_json: *const c_char,
@@ -563,14 +1003,44 @@ pub extern "C" fn qb_compare_schemas_json(
     json_ok(&plan)
 }
 
-fn parse_simple_cell(raw: &str) -> CellValue {
+/// Convert a string cell input to a typed `CellValue` honoring introspected schema column types.
+/// Never strips leading zeros or coerces string/UUID/TEXT columns to integers!
+fn parse_typed_cell(raw: &str, col_type: Option<&str>) -> CellValue {
     if raw == "NULL" {
-        CellValue::Null
-    } else if let Ok(i) = raw.parse::<i64>() {
-        CellValue::Int64(i)
-    } else {
-        CellValue::Text(raw.to_owned())
+        return CellValue::Null;
     }
+    if let Some(ty) = col_type {
+        if ty.contains("INT") || ty == "SERIAL" || ty == "BIGSERIAL" {
+            if let Ok(i) = raw.parse::<i64>() {
+                return CellValue::Int64(i);
+            }
+        } else if ty.contains("REAL")
+            || ty.contains("FLOAT")
+            || ty.contains("DOUBLE")
+            || ty.contains("NUMERIC")
+            || ty.contains("DECIMAL")
+        {
+            if let Ok(f) = raw.parse::<f64>() {
+                return CellValue::Float64(f);
+            }
+        } else if ty.contains("BOOL") {
+            match raw.to_ascii_lowercase().as_str() {
+                "true" | "1" | "t" => return CellValue::Bool(true),
+                "false" | "0" | "f" => return CellValue::Bool(false),
+                _ => {}
+            }
+        } else {
+            // TEXT, VARCHAR, CHAR, UUID, TIMESTAMP, JSON, etc. stay exact strings.
+            return CellValue::Text(raw.to_owned());
+        }
+    }
+
+    // Fallback when schema has not been introspected yet: avoid stripping leading zeroes like "01234".
+    let has_leading_zero = raw.len() > 1 && raw.starts_with('0');
+    if !has_leading_zero && let Ok(i) = raw.parse::<i64>() {
+        return CellValue::Int64(i);
+    }
+    CellValue::Text(raw.to_owned())
 }
 
 #[cfg(test)]
@@ -578,27 +1048,31 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ffi_sqlite_lifecycle_viewport_and_staged_commit() {
-        let mem = CString::new(":memory:").unwrap();
+    fn ffi_sqlite_lifecycle_insert_delete_undo_redo_and_browse_sql()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mem = CString::new(":memory:")?;
         let h = qb_sqlite_open(mem.as_ptr());
         assert_ne!(h, 0);
 
-        let create =
-            CString::new("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, role TEXT)")
-                .unwrap();
-        let p = qb_session_execute_query_json(h, create.as_ptr(), 100);
+        // Multi-statement script execution
+        let script = CString::new(
+            "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, zip TEXT, role TEXT);
+             INSERT INTO users VALUES (1, 'Maya Lin', '01234', 'member');",
+        )?;
+        let p = qb_session_execute_query_json(h, script.as_ptr(), 100);
         unsafe { qb_string_free(p) };
 
-        let ins = CString::new("INSERT INTO users VALUES (1, 'Maya Lin', 'member')").unwrap();
-        let p = qb_session_execute_query_json(h, ins.as_ptr(), 100);
-        unsafe { qb_string_free(p) };
+        // Introspect schema so column_types caches zip=TEXT and id=INTEGER
+        let empty = CString::new("")?;
+        let intro = qb_session_introspect_schema_json(h, empty.as_ptr());
+        unsafe { qb_string_free(intro) };
 
-        // Stage edit via FFI -> preview SQL -> commit atomically!
-        let pk_col = CString::new("id").unwrap();
-        let pk_val = CString::new("1").unwrap();
-        let col = CString::new("role").unwrap();
-        let old_v = CString::new("member").unwrap();
-        let new_v = CString::new("owner").unwrap();
+        // Stage edit preserving leading zero on TEXT column `zip`
+        let pk_col = CString::new("id")?;
+        let pk_val = CString::new("1")?;
+        let col = CString::new("zip")?;
+        let old_v = CString::new("01234")?;
+        let new_v = CString::new("02138")?;
         let st = qb_session_stage_edit_json(
             h,
             pk_col.as_ptr(),
@@ -611,26 +1085,84 @@ mod tests {
         assert!(st_str.contains("\"pending_count\":1"));
         unsafe { qb_string_free(st) };
 
-        let empty = CString::new("").unwrap();
-        let tbl = CString::new("users").unwrap();
+        let tbl = CString::new("users")?;
+        let alert = CString::new("alert")?;
+        let prev = qb_session_preview_sql_json(h, empty.as_ptr(), tbl.as_ptr(), alert.as_ptr());
+        let prev_str = c_str_to_rust(prev);
+        assert!(
+            prev_str.contains("'02138'"),
+            "expected quoted zip '02138', got {prev_str}"
+        );
+        unsafe { qb_string_free(prev) };
+
+        // Stage insert + undo + redo
+        let tid = CString::new("tmp-1")?;
+        let ins_vals = CString::new(r#"{"id":"2","name":"Liam","zip":"09999","role":"admin"}"#)?;
+        let st_ins = qb_session_stage_insert_json(h, tid.as_ptr(), ins_vals.as_ptr());
+        assert!(c_str_to_rust(st_ins).contains("\"pending_count\":2"));
+        unsafe { qb_string_free(st_ins) };
+
+        let undo_p = qb_session_undo_json(h);
+        assert!(c_str_to_rust(undo_p).contains("\"pending_count\":1"));
+        unsafe { qb_string_free(undo_p) };
+
+        let redo_p = qb_session_redo_json(h);
+        assert!(c_str_to_rust(redo_p).contains("\"pending_count\":2"));
+        unsafe { qb_string_free(redo_p) };
+
+        // Commit both edit & insert atomically
         let commit_p = qb_session_commit_staged_json(h, empty.as_ptr(), tbl.as_ptr());
         let commit_str = c_str_to_rust(commit_p);
-        assert!(commit_str.contains("\"affected_rows\":1"));
+        assert!(commit_str.contains("\"affected_rows\":2"));
         unsafe { qb_string_free(commit_p) };
 
-        // Query & fetch viewport through window_abi.
-        let sel = CString::new("SELECT id, name, role FROM users").unwrap();
-        let q_p = qb_session_execute_query_json(h, sel.as_ptr(), 100);
-        let q_json: serde_json::Value = serde_json::from_str(&c_str_to_rust(q_p)).unwrap();
-        unsafe { qb_string_free(q_p) };
-        let rh = q_json["result_handle"].as_u64().unwrap();
+        // Stage delete & commit
+        let pk2 = CString::new("2")?;
+        let orig2 = CString::new(r#"{"id":"2","name":"Liam","zip":"09999","role":"admin"}"#)?;
+        let del_p = qb_session_stage_delete_json(h, pk_col.as_ptr(), pk2.as_ptr(), orig2.as_ptr());
+        assert!(c_str_to_rust(del_p).contains("\"pending_count\":1"));
+        unsafe { qb_string_free(del_p) };
 
-        let vp_p = qb_cursor_fetch_viewport_json(rh, 0, 50);
-        let vp_str = c_str_to_rust(vp_p);
-        assert!(vp_str.contains("owner"));
-        unsafe { qb_string_free(vp_p) };
+        let commit_del = qb_session_commit_staged_json(h, empty.as_ptr(), tbl.as_ptr());
+        assert!(c_str_to_rust(commit_del).contains("\"affected_rows\":1"));
+        unsafe { qb_string_free(commit_del) };
 
-        qb_cursor_free(rh);
+        // Build browse SQL via qb_session
+        let filters =
+            CString::new(r#"[{"column":"zip","op":"contains","value":"021","join_or":false}]"#)?;
+        let order_col = CString::new("id")?;
+        let browse_p = qb_session_build_browse_sql_json(
+            h,
+            empty.as_ptr(),
+            tbl.as_ptr(),
+            filters.as_ptr(),
+            empty.as_ptr(),
+            order_col.as_ptr(),
+            1,
+            50,
+            0,
+        );
+        let browse_str = c_str_to_rust(browse_p);
+        assert!(browse_str.contains("ORDER BY \\\"id\\\" DESC LIMIT 50 OFFSET 0"));
+        unsafe { qb_string_free(browse_p) };
+
+        // Verify qb_last_error captures bad open diagnostics
+        let bad_host = CString::new("127.0.0.1")?;
+        let bad_user = CString::new("nobody")?;
+        let bad_db = CString::new("missing")?;
+        let bad_h = qb_postgres_open(
+            bad_host.as_ptr(),
+            1,
+            bad_user.as_ptr(),
+            empty.as_ptr(),
+            bad_db.as_ptr(),
+        );
+        assert_eq!(bad_h, 0);
+        let err_p = qb_last_error();
+        assert!(!c_str_to_rust(err_p).is_empty());
+        unsafe { qb_string_free(err_p) };
+
         qb_session_close(h);
+        Ok(())
     }
 }

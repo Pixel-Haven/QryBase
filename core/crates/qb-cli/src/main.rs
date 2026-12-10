@@ -1,12 +1,15 @@
-//! `qrybase` CLI — headless database querying, SQL formatting, TablePlus import, and MCP stdio server.
+//! `qrybase` CLI — headless database querying (SQLite & PostgreSQL), schema introspection,
+//! SQL formatting, TablePlus import, and MCP stdio server.
 
 use qb_core::SafeModeLevel;
+use qb_driver_postgres::PostgresDriver;
 use qb_driver_sqlite::SqliteDriver;
 use qb_export::{ExportFormat, export_result_set};
-use qb_foreign_import::import_tableplus_plist_xml;
-use qb_mcp::{JsonRpcRequest, handle_mcp_request};
+use qb_foreign_import::{import_connection_url, import_tableplus_plist_xml};
+use qb_mcp::{JsonRpcError, JsonRpcRequest, JsonRpcResponse, handle_mcp_message};
 use qb_sql::{SqlDialect, StatementSafetyClass, beautify_sql, evaluate_safe_mode};
-use std::io::{self, BufRead, Write};
+use serde_json::Value;
+use std::io::{self, BufRead, Read, Write};
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -22,37 +25,10 @@ fn main() -> ExitCode {
             println!("qrybase {} (by PixelHaven)", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
         }
-        "beautify" => {
-            let sql = args.get(2).map(String::as_str).unwrap_or("");
-            println!("{}", beautify_sql(sql, SqlDialect::Postgres));
-            ExitCode::SUCCESS
-        }
-        "import-tableplus" => {
-            let Some(path) = args.get(2) else {
-                eprintln!("usage: qrybase import-tableplus <Connections.plist>");
-                return ExitCode::from(2);
-            };
-            match std::fs::read_to_string(path).map_err(|e| e.to_string()) {
-                Ok(xml) => match import_tableplus_plist_xml(&xml) {
-                    Ok(conns) => {
-                        println!(
-                            "{}",
-                            serde_json::to_string_pretty(&conns).unwrap_or_default()
-                        );
-                        ExitCode::SUCCESS
-                    }
-                    Err(e) => {
-                        eprintln!("import error: {e}");
-                        ExitCode::FAILURE
-                    }
-                },
-                Err(e) => {
-                    eprintln!("read error: {e}");
-                    ExitCode::FAILURE
-                }
-            }
-        }
-        "query" => run_sqlite_query(&args[2..]),
+        "beautify" => run_beautify(&args[2..]),
+        "import-tableplus" => run_import_tableplus(&args[2..]),
+        "introspect" => run_introspect(&args[2..]),
+        "query" => run_query(&args[2..]),
         "mcp" => run_mcp_stdio(&args[2..]),
         "-h" | "--help" | "help" => {
             print_usage();
@@ -66,12 +42,180 @@ fn main() -> ExitCode {
     }
 }
 
-fn run_sqlite_query(args: &[String]) -> ExitCode {
-    let (Some(db_path), Some(sql)) = (args.first(), args.get(1)) else {
+fn parse_dialect_flag(args: &[String]) -> SqlDialect {
+    let raw = args
+        .windows(2)
+        .find(|w| w[0] == "--dialect")
+        .map(|w| w[1].as_str())
+        .unwrap_or("postgres");
+    match raw.to_ascii_lowercase().as_str() {
+        "sqlite" => SqlDialect::Sqlite,
+        "mysql" => SqlDialect::Mysql,
+        "duckdb" => SqlDialect::Duckdb,
+        "mssql" => SqlDialect::Mssql,
+        "clickhouse" => SqlDialect::Clickhouse,
+        _ => SqlDialect::Postgres,
+    }
+}
+
+fn run_beautify(args: &[String]) -> ExitCode {
+    let dialect = parse_dialect_flag(args);
+    // Find first positional argument (skipping --dialect <val>)
+    let mut positional: Option<&str> = None;
+    let mut skip_next = false;
+    for a in args {
+        if skip_next {
+            skip_next = false;
+            continue;
+        }
+        if a == "--dialect" {
+            skip_next = true;
+            continue;
+        }
+        positional = Some(a.as_str());
+        break;
+    }
+
+    let sql = match positional {
+        Some(s) if s != "-" => s.to_owned(),
+        _ => {
+            let mut buf = String::new();
+            if let Err(e) = io::stdin().read_to_string(&mut buf) {
+                eprintln!("stdin read error: {e}");
+                return ExitCode::FAILURE;
+            }
+            buf
+        }
+    };
+    println!("{}", beautify_sql(&sql, dialect));
+    ExitCode::SUCCESS
+}
+
+fn run_import_tableplus(args: &[String]) -> ExitCode {
+    let Some(path) = args.first() else {
+        eprintln!("usage: qrybase import-tableplus <Connections.plist>");
+        return ExitCode::from(2);
+    };
+    match std::fs::read_to_string(path).map_err(|e| e.to_string()) {
+        Ok(xml) => match import_tableplus_plist_xml(&xml) {
+            Ok(conns) => {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&conns).unwrap_or_default()
+                );
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("import error: {e}");
+                ExitCode::FAILURE
+            }
+        },
+        Err(e) => {
+            eprintln!("read error: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn open_sqlite_target(target: &str) -> Result<SqliteDriver, String> {
+    if target == ":memory:" {
+        SqliteDriver::open_in_memory().map_err(|e| e.to_string())
+    } else {
+        SqliteDriver::open_file(Path::new(target)).map_err(|e| e.to_string())
+    }
+}
+
+fn parse_postgres_password(url: &str) -> Option<String> {
+    let rest = url.split_once("://")?.1;
+    let before_query = rest.split_once('?').map_or(rest, |(b, _)| b);
+    let authority = before_query
+        .split_once('/')
+        .map_or(before_query, |(a, _)| a);
+    let userinfo = authority.rsplit_once('@')?.0;
+    let (_, pw) = userinfo.split_once(':')?;
+    if pw.is_empty() {
+        None
+    } else {
+        Some(pw.to_owned())
+    }
+}
+
+fn run_introspect(args: &[String]) -> ExitCode {
+    let Some(target) = args.first() else {
+        eprintln!("usage: qrybase introspect <sqlite-file|postgres://...> [--schema public]");
+        return ExitCode::from(2);
+    };
+    let schema_name = args
+        .windows(2)
+        .find(|w| w[0] == "--schema")
+        .map(|w| w[1].as_str())
+        .unwrap_or("public");
+
+    if target.starts_with("postgres://") || target.starts_with("postgresql://") {
+        let Ok(cfg) = import_connection_url(target, None) else {
+            eprintln!("invalid PostgreSQL connection URL");
+            return ExitCode::from(2);
+        };
+        let pw = parse_postgres_password(target);
+        let Ok(rt) = tokio::runtime::Runtime::new() else {
+            eprintln!("failed to start async runtime");
+            return ExitCode::FAILURE;
+        };
+        let res = rt.block_on(async {
+            let drv = PostgresDriver::connect_tcp(
+                &cfg.host,
+                cfg.port,
+                cfg.username.as_deref().unwrap_or("postgres"),
+                pw.as_deref(),
+                cfg.database.as_deref().unwrap_or("postgres"),
+            )
+            .await?;
+            drv.introspect_schema(schema_name).await
+        });
+        match res {
+            Ok(schema) => {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&schema).unwrap_or_default()
+                );
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("introspect error: {e}");
+                ExitCode::FAILURE
+            }
+        }
+    } else {
+        match open_sqlite_target(target)
+            .and_then(|d| d.introspect_schema().map_err(|e| e.to_string()))
+        {
+            Ok(schema) => {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&schema).unwrap_or_default()
+                );
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("introspect error: {e}");
+                ExitCode::FAILURE
+            }
+        }
+    }
+}
+
+fn run_query(args: &[String]) -> ExitCode {
+    let (Some(target), Some(sql)) = (args.first(), args.get(1)) else {
         eprintln!(
-            "usage: qrybase query <sqlite-file> <sql> [--format csv|json|markdown|sql] [--safe-mode]"
+            "usage: qrybase query <sqlite-file|:memory:|postgres://...> <sql> [--format csv|tsv|json|jsonl|markdown|sql|html] [--safe-mode]"
         );
         return ExitCode::from(2);
+    };
+    let is_pg = target.starts_with("postgres://") || target.starts_with("postgresql://");
+    let dialect = if is_pg {
+        SqlDialect::Postgres
+    } else {
+        SqlDialect::Sqlite
     };
     let safe_mode = args.iter().any(|a| a == "--safe-mode");
     let format = args
@@ -81,25 +225,54 @@ fn run_sqlite_query(args: &[String]) -> ExitCode {
         .unwrap_or("markdown");
 
     if safe_mode {
-        let assess = evaluate_safe_mode(sql, SafeModeLevel::Guarded, SqlDialect::Sqlite);
+        let assess = evaluate_safe_mode(sql, SafeModeLevel::Guarded, dialect);
         if assess.safety_class != StatementSafetyClass::ReadOnly {
             eprintln!("Safe Mode blocked write query: {}", assess.reason);
             return ExitCode::from(3);
         }
     }
 
-    let drv = match SqliteDriver::open_file(Path::new(db_path)) {
-        Ok(d) => d,
-        Err(e) => {
-            eprintln!("open error: {e}");
+    let rs = if is_pg {
+        let Ok(cfg) = import_connection_url(target, None) else {
+            eprintln!("invalid PostgreSQL connection URL");
+            return ExitCode::from(2);
+        };
+        let pw = parse_postgres_password(target);
+        let Ok(rt) = tokio::runtime::Runtime::new() else {
+            eprintln!("failed to start async runtime");
             return ExitCode::FAILURE;
+        };
+        match rt.block_on(async {
+            let drv = PostgresDriver::connect_tcp(
+                &cfg.host,
+                cfg.port,
+                cfg.username.as_deref().unwrap_or("postgres"),
+                pw.as_deref(),
+                cfg.database.as_deref().unwrap_or("postgres"),
+            )
+            .await?;
+            drv.execute_query(sql, Some(1000)).await
+        }) {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("query error: {e}");
+                return ExitCode::FAILURE;
+            }
         }
-    };
-    let rs = match drv.execute_query(sql, Some(1000)) {
-        Ok(r) => r,
-        Err(e) => {
-            eprintln!("query error: {e}");
-            return ExitCode::FAILURE;
+    } else {
+        let drv = match open_sqlite_target(target) {
+            Ok(d) => d,
+            Err(e) => {
+                eprintln!("open error: {e}");
+                return ExitCode::FAILURE;
+            }
+        };
+        match drv.execute_query(sql, Some(1000)) {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("query error: {e}");
+                return ExitCode::FAILURE;
+            }
         }
     };
 
@@ -114,7 +287,14 @@ fn run_sqlite_query(args: &[String]) -> ExitCode {
     };
 
     let stdout = io::stdout();
-    if let Err(e) = export_result_set(&rs, fmt, "query_result", SqlDialect::Sqlite, stdout.lock()) {
+    if rs.columns.is_empty() && matches!(fmt, ExportFormat::Json | ExportFormat::Jsonl) {
+        println!(
+            "{}",
+            serde_json::json!({ "affected_rows": rs.affected_rows.unwrap_or(0) })
+        );
+        return ExitCode::SUCCESS;
+    }
+    if let Err(e) = export_result_set(&rs, fmt, "query_result", dialect, stdout.lock()) {
         eprintln!("export error: {e}");
         return ExitCode::FAILURE;
     }
@@ -123,10 +303,10 @@ fn run_sqlite_query(args: &[String]) -> ExitCode {
 
 fn run_mcp_stdio(args: &[String]) -> ExitCode {
     let Some(db_path) = args.first() else {
-        eprintln!("usage: qrybase mcp <sqlite-file>");
+        eprintln!("usage: qrybase mcp <sqlite-file|:memory:>");
         return ExitCode::from(2);
     };
-    let drv = match SqliteDriver::open_file(Path::new(db_path)) {
+    let drv = match open_sqlite_target(db_path) {
         Ok(d) => d,
         Err(e) => {
             eprintln!("open error: {e}");
@@ -139,11 +319,29 @@ fn run_mcp_stdio(args: &[String]) -> ExitCode {
         if line.trim().is_empty() {
             continue;
         }
-        if let Ok(req) = serde_json::from_str::<JsonRpcRequest>(&line) {
-            let resp = handle_mcp_request(&drv, &req);
-            if let Ok(out) = serde_json::to_string(&resp) {
-                let _ = writeln!(stdout, "{out}");
-                let _ = stdout.flush();
+        match serde_json::from_str::<JsonRpcRequest>(&line) {
+            Ok(req) => {
+                if let Some(resp) = handle_mcp_message(&drv, &req)
+                    && let Ok(out) = serde_json::to_string(&resp)
+                {
+                    let _ = writeln!(stdout, "{out}");
+                    let _ = stdout.flush();
+                }
+            }
+            Err(err) => {
+                let parse_err = JsonRpcResponse {
+                    jsonrpc: "2.0",
+                    id: Value::Null,
+                    result: None,
+                    error: Some(JsonRpcError {
+                        code: -32700,
+                        message: format!("parse error: {err}"),
+                    }),
+                };
+                if let Ok(out) = serde_json::to_string(&parse_err) {
+                    let _ = writeln!(stdout, "{out}");
+                    let _ = stdout.flush();
+                }
             }
         }
     }
@@ -153,9 +351,12 @@ fn run_mcp_stdio(args: &[String]) -> ExitCode {
 fn print_usage() {
     println!("QryBase CLI (by PixelHaven)");
     println!("Usage: qrybase <command>");
-    println!("  query <sqlite-file> <sql> [--format csv|json|markdown|sql] [--safe-mode]");
-    println!("  beautify <sql>");
+    println!(
+        "  query <sqlite-file|:memory:|postgres://...> <sql> [--format csv|tsv|json|jsonl|markdown|sql|html] [--safe-mode]"
+    );
+    println!("  introspect <sqlite-file|postgres://...> [--schema public]");
+    println!("  beautify <sql|-> [--dialect postgres|sqlite|mysql|duckdb|mssql|clickhouse]");
     println!("  import-tableplus <Connections.plist>");
-    println!("  mcp <sqlite-file>");
+    println!("  mcp <sqlite-file|:memory:>");
     println!("  version");
 }

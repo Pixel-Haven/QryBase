@@ -1,10 +1,12 @@
 (() => {
+  const formEl = document.getElementById("share-form");
   const originEl = document.getElementById("api-origin");
   const tokenEl = document.getElementById("share-token");
   const pwEl = document.getElementById("share-password");
   const statusEl = document.getElementById("status-line");
   const viewEl = document.getElementById("snapshot-view");
   const titleEl = document.getElementById("share-title");
+  const metaEl = document.getElementById("share-meta");
   const sqlEl = document.getElementById("share-sql");
   const tableEl = document.getElementById("result-table");
   const deepLinkEl = document.getElementById("deep-link-btn");
@@ -13,47 +15,91 @@
 
   let lastSnapshot = null;
 
-  // Support /s/<token> or ?token=<token>&origin=<origin>
+  // Smart default API origin: query param > share.qrybase.dev -> api.qrybase.dev > same-origin (self-hosted) > localhost dev
   const params = new URLSearchParams(window.location.search);
   const pathMatch = window.location.pathname.match(/\/s\/([0-9A-Za-z]{43})/);
   const initialToken = pathMatch ? pathMatch[1] : (params.get("token") || "");
-  if (params.get("origin")) originEl.value = params.get("origin");
+  if (params.get("origin")) {
+    originEl.value = params.get("origin");
+  } else if (window.location.hostname === "share.qrybase.dev") {
+    originEl.value = "https://api.qrybase.dev";
+  } else if (window.location.protocol === "http:" || window.location.protocol === "https:") {
+    originEl.value = window.location.origin;
+  } else {
+    originEl.value = "http://127.0.0.1:8080";
+  }
   if (initialToken) tokenEl.value = initialToken;
 
-  async function loadSnapshot() {
+  function setStatus(message, isError = false) {
+    statusEl.textContent = message;
+    statusEl.style.color = isError ? "var(--qb-prod-accent)" : "var(--qb-muted)";
+  }
+
+  async function safeParseJSON(resp) {
+    const text = await resp.text();
+    if (!text) return null;
+    try {
+      return JSON.parse(text);
+    } catch {
+      return { detail: text.slice(0, 200) };
+    }
+  }
+
+  async function loadSnapshot(event) {
+    if (event) event.preventDefault();
     const origin = originEl.value.trim().replace(/\/+$/, "");
     const token = tokenEl.value.trim();
     if (!token) {
-      statusEl.textContent = "Please provide a 43-character share token.";
+      setStatus("Please provide a 43-character share token.", true);
       return;
     }
     deepLinkEl.href = `qrybase://share?token=${encodeURIComponent(token)}`;
-    statusEl.textContent = "Fetching snapshot...";
+    setStatus("Fetching snapshot...");
 
     const headers = {};
     if (pwEl.value) headers["X-Share-Password"] = pwEl.value;
 
     try {
       const resp = await fetch(`${origin}/v2/shared/${encodeURIComponent(token)}`, { headers });
-      const data = await resp.json();
-      if (!resp.ok) {
+      const data = await safeParseJSON(resp);
+      if (!resp.ok || !data || !data.snapshot) {
         viewEl.style.display = "none";
-        statusEl.textContent = `${resp.status} ${data.code || "error"}: ${data.detail || resp.statusText}`;
+        lastSnapshot = null;
+        const code = (data && data.code) || "error";
+        const detail = (data && data.detail) || resp.statusText || "Unexpected server response";
+        if (resp.status === 401 && code === "share_password_required") {
+          setStatus("This shared snapshot is password-protected. Enter the password and submit.", true);
+          pwEl.focus();
+        } else if (resp.status === 410) {
+          setStatus("410 Gone: This share link has expired or been revoked.", true);
+        } else {
+          setStatus(`${resp.status} ${code}: ${detail}`, true);
+        }
         return;
       }
       lastSnapshot = data;
       renderSnapshot(data);
-      statusEl.textContent = `Loaded ${data.snapshot.rows.length} rows (${data.snapshot.columns.length} columns).`;
+      setStatus(`Loaded ${data.snapshot.rows.length} rows (${data.snapshot.columns.length} columns).`);
     } catch (err) {
-      statusEl.textContent = `Network error: ${err.message}`;
+      viewEl.style.display = "none";
+      setStatus(`Network error: ${err.message}`, true);
     }
   }
 
   function renderSnapshot(data) {
     viewEl.style.display = "block";
-    titleEl.textContent = data.title;
-    sqlEl.textContent = data.sql_text;
+    titleEl.textContent = data.title || "Untitled Share";
+    const metaParts = [
+      `${data.snapshot.rows.length} rows`,
+      `${data.snapshot.columns.length} columns`,
+    ];
+    if (data.created_at) metaParts.push(`Created ${new Date(data.created_at).toISOString()}`);
+    if (data.expires_at) metaParts.push(`Expires ${new Date(data.expires_at).toISOString()}`);
+    metaEl.textContent = metaParts.join(" · ");
+
+    sqlEl.textContent = data.sql_text || "";
     downloadBtn.style.display = data.allow_download ? "inline-flex" : "none";
+    reportBtn.disabled = false;
 
     const thead = tableEl.querySelector("thead");
     const tbody = tableEl.querySelector("tbody");
@@ -92,20 +138,28 @@
   }
 
   downloadBtn.addEventListener("click", () => {
-    if (!lastSnapshot) return;
+    if (!lastSnapshot || !lastSnapshot.allow_download) return;
     const esc = (v) => {
-      const s = v === null || v === undefined ? "" : String(v);
+      let s = v === null || v === undefined
+        ? ""
+        : (typeof v === "object" ? JSON.stringify(v) : String(v));
+      // Guard against CSV formula injection in spreadsheet tools
+      if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
       return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
     };
     const lines = [lastSnapshot.snapshot.columns.map((c) => esc(c.name)).join(",")];
     for (const r of lastSnapshot.snapshot.rows) {
       lines.push(r.map(esc).join(","));
     }
+    const safeName = (lastSnapshot.title || "qrybase-share")
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-|-$/g, "") || "qrybase-share";
     const blob = new Blob([lines.join("\n") + "\n"], { type: "text/csv;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = "qrybase-share.csv";
+    a.download = `${safeName}.csv`;
     a.click();
     URL.revokeObjectURL(url);
   });
@@ -114,14 +168,25 @@
     const origin = originEl.value.trim().replace(/\/+$/, "");
     const token = tokenEl.value.trim();
     if (!token) return;
-    const resp = await fetch(`${origin}/v2/shared/${encodeURIComponent(token)}/report`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ reason: "leaked_secret", details: "Reported via QryBase Share Viewer" }),
-    });
-    statusEl.textContent = resp.ok ? "Report submitted for review." : `Report failed (${resp.status}).`;
+    reportBtn.disabled = true;
+    try {
+      const resp = await fetch(`${origin}/v2/shared/${encodeURIComponent(token)}/report`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reason: "leaked_secret", details: "Reported via QryBase Share Viewer" }),
+      });
+      if (resp.ok) {
+        setStatus("Report submitted for review.");
+      } else {
+        setStatus(`Report failed (${resp.status}).`, true);
+        reportBtn.disabled = false;
+      }
+    } catch (err) {
+      setStatus(`Report failed: ${err.message}`, true);
+      reportBtn.disabled = false;
+    }
   });
 
-  document.getElementById("load-btn").addEventListener("click", loadSnapshot);
+  formEl.addEventListener("submit", loadSnapshot);
   if (initialToken) loadSnapshot();
 })();

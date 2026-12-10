@@ -5,70 +5,195 @@ import SwiftUI
 /// (`PRD.md` §4 & `DESIGN_SYSTEM.md` §2.4).
 public struct MobileRootView: View {
     @StateObject private var state = QryBaseAppState()
+    @State private var activeSection: MobileDetailMode = .data
+    @State private var showServerSheet: Bool = false
+    @State private var customOrigin: String = ""
+
+    private enum MobileDetailMode: String, CaseIterable {
+        case data = "Data"
+        case structure = "Structure"
+        case sql = "SQL"
+    }
+
+    private var t: QryBaseTheme { state.theme }
 
     public init() {}
 
     public var body: some View {
         NavigationSplitView {
-            List(state.connections) { conn in
-                Button {
-                    state.openConnection(conn)
-                } label: {
-                    HStack(spacing: 12) {
-                        RoundedRectangle(cornerRadius: 2)
-                            .fill(conn.environment.accent)
-                            .frame(width: 4, height: 34)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(conn.name)
-                                .font(.system(size: 14, weight: .semibold))
-                                .foregroundStyle(QryBasePalette.darkText)
-                            Text(conn.subtitle)
-                                .font(.system(size: 11, design: .monospaced))
-                                .foregroundStyle(QryBasePalette.darkMuted)
+            List {
+                Section("Connections") {
+                    ForEach(state.connections) { conn in
+                        Button {
+                            state.openConnection(conn)
+                        } label: {
+                            HStack(spacing: 12) {
+                                RoundedRectangle(cornerRadius: 2)
+                                    .fill(conn.environment.accent)
+                                    .frame(width: 4, height: 34)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(conn.name)
+                                        .font(.system(size: 14, weight: .semibold))
+                                        .foregroundStyle(t.text)
+                                    Text(conn.subtitle)
+                                        .font(.system(size: 11, design: .monospaced))
+                                        .foregroundStyle(t.muted)
+                                }
+                            }
+                        }
+                        .listRowBackground(t.panel)
+                    }
+                }
+
+                if let tables = state.schema?.tables, !tables.isEmpty {
+                    Section("Tables (\(tables.count))") {
+                        ForEach(tables) { tbl in
+                            Button {
+                                state.openTableTab(tbl.name)
+                                activeSection = .data
+                            } label: {
+                                HStack {
+                                    Image(systemName: "tablecells")
+                                        .foregroundStyle(state.activeTable == tbl.name ? QryBasePalette.brandEmerald : t.muted)
+                                    Text(tbl.name)
+                                        .font(.system(size: 13, design: .monospaced))
+                                        .foregroundStyle(t.text)
+                                    Spacer()
+                                    Text("\(tbl.columns.count) cols")
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(t.muted)
+                                }
+                            }
+                            .listRowBackground(t.panel)
                         }
                     }
                 }
-                .listRowBackground(QryBasePalette.darkPanel)
             }
             .navigationTitle("QryBase")
+            .toolbar {
+                ToolbarItem {
+                    Button {
+                        showServerSheet = true
+                    } label: {
+                        Image(systemName: "cloud")
+                    }
+                }
+                ToolbarItem {
+                    Button {
+                        state.isDarkMode.toggle()
+                    } label: {
+                        Image(systemName: state.isDarkMode ? "sun.max" : "moon")
+                    }
+                }
+            }
         } detail: {
-            if let tbl = state.activeTable {
+            if let conn = state.activeConnection {
                 VStack(spacing: 0) {
-                    Text("\(state.activeConnection?.environment.label ?? "LOCAL") · \(tbl)")
+                    Text("\(conn.environment.label) · \(conn.name) · \(state.activeTable ?? "SQL")")
                         .font(.system(size: 12, weight: .semibold, design: .monospaced))
                         .foregroundStyle(.white)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 8)
-                        .background(state.activeConnection?.environment.bannerBackground ?? QryBasePalette.brandEmerald)
+                        .background(conn.environment.bannerBackground)
 
-                    List(Array(state.currentRows.enumerated()), id: \.offset) { idx, row in
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("Row #\(idx + 1)")
-                                .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                                .foregroundStyle(QryBasePalette.darkMuted)
-                            ForEach(Array(state.currentColumns.enumerated()), id: \.offset) { cIdx, col in
-                                HStack {
-                                    Text(col.name)
-                                        .font(.system(size: 11.5, design: .monospaced))
-                                        .foregroundStyle(QryBasePalette.darkMuted)
-                                    Spacer()
-                                    Text(cIdx < row.count ? row[cIdx].text : "NULL")
-                                        .font(.system(size: 12, design: .monospaced))
-                                        .foregroundStyle(QryBasePalette.darkText)
+                    Picker("Mode", selection: $activeSection) {
+                        ForEach(MobileDetailMode.allCases, id: \.self) { m in
+                            Text(m.rawValue).tag(m)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .padding(10)
+
+                    switch activeSection {
+                    case .data:
+                        List(Array(state.currentRows.enumerated()), id: \.offset) { idx, row in
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("Row #\(idx + 1)")
+                                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                                    .foregroundStyle(t.muted)
+                                ForEach(Array(state.currentColumns.enumerated()), id: \.offset) { cIdx, col in
+                                    HStack {
+                                        Text(col.name)
+                                            .font(.system(size: 11.5, design: .monospaced))
+                                            .foregroundStyle(t.muted)
+                                        Spacer()
+                                        Text(cIdx < row.count ? row[cIdx].text : "NULL")
+                                            .font(.system(size: 12, design: .monospaced))
+                                            .foregroundStyle(t.text)
+                                    }
                                 }
                             }
+                            .listRowBackground(t.canvas)
                         }
-                        .listRowBackground(QryBasePalette.darkCanvas)
+                    case .structure:
+                        let cols = state.schema?.tables.first(where: { $0.name == state.activeTable })?.columns ?? []
+                        List(cols) { col in
+                            HStack {
+                                Text(col.name).font(.system(size: 12, design: .monospaced)).foregroundStyle(t.text)
+                                Spacer()
+                                Text(col.data_type).font(.system(size: 11, design: .monospaced)).foregroundStyle(t.muted)
+                                if col.is_primary_key {
+                                    Text("PK").font(.system(size: 10, weight: .bold)).foregroundStyle(Color(hex: 0xF59E0B))
+                                }
+                            }
+                            .listRowBackground(t.canvas)
+                        }
+                    case .sql:
+                        VStack(spacing: 8) {
+                            TextEditor(text: $state.sqlText)
+                                .font(.system(size: 13, design: .monospaced))
+                                .padding(8)
+                                .background(t.panel)
+                                .cornerRadius(8)
+                            HStack {
+                                Button("Beautify") { state.beautifyCurrentSQL() }
+                                Spacer()
+                                Button("Run SQL") { state.runCurrentSQL() }
+                                    .buttonStyle(.borderedProminent)
+                                    .tint(QryBasePalette.brandEmerald)
+                            }
+                            if !state.statusMessage.isEmpty {
+                                Text(state.statusMessage)
+                                    .font(.system(size: 11, design: .monospaced))
+                                    .foregroundStyle(state.isErrorStatus ? Color(hex: 0xE5484D) : t.muted)
+                            }
+                        }
+                        .padding(12)
                     }
                 }
-                .background(QryBasePalette.darkCanvas)
+                .background(t.canvas)
             } else {
                 Text("Select a database connection")
-                    .foregroundStyle(QryBasePalette.darkMuted)
+                    .foregroundStyle(t.muted)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(QryBasePalette.darkCanvas)
+                    .background(t.canvas)
             }
         }
-        .preferredColorScheme(.dark)
+        .preferredColorScheme(state.isDarkMode ? .dark : .light)
+        .sheet(isPresented: $showServerSheet) {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("QryBase Cloud / Self-Host").font(.headline)
+                TextField("https://qrybase.acme.internal", text: $customOrigin)
+                    .textFieldStyle(.roundedBorder)
+                HStack {
+                    Button("Use QryBase Cloud") {
+                        state.cloudOrigin = "https://api.qrybase.dev"
+                        state.isSelfHosted = false
+                        showServerSheet = false
+                    }
+                    Spacer()
+                    Button("Apply") {
+                        let trimmed = customOrigin.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !trimmed.isEmpty {
+                            state.cloudOrigin = trimmed
+                            state.isSelfHosted = true
+                        }
+                        showServerSheet = false
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
+            }
+            .padding(20)
+        }
     }
 }

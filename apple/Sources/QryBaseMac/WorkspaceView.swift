@@ -1,14 +1,21 @@
+import AppKit
 import QryBaseKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// Exact 5-Zone TablePlus Workspace (`docs/DESIGN_SYSTEM.md` §2.2 & §2.3).
-/// Pure neutral charcoal (`#191919`–`#232323`) with dynamic environment chrome.
+/// Pure neutral charcoal (`#191919`–`#232323`) & pure neutral light (`#FFFFFF`–`#DCDCDC`)
+/// with dynamic environment chrome (`PRODUCTION`, `STAGING`, `LOCAL`).
 struct WorkspaceView: View {
     @ObservedObject var state: QryBaseAppState
     @State private var itemSearch: String = ""
     @State private var fieldSearch: String = ""
     @State private var editingCell: StagedCellKey?
     @State private var editDraft: String = ""
+    @State private var showColumnsPopover: Bool = false
+    @State private var newQueryTitle: String = ""
+
+    private var t: QryBaseTheme { state.theme }
 
     private var env: ConnectionEnvironment {
         state.activeConnection?.environment ?? .local
@@ -18,54 +25,85 @@ struct WorkspaceView: View {
         state.tabs.first(where: { $0.id == state.activeTabID }) ?? state.tabs.first
     }
 
+    private var visibleColumnIndices: [Int] {
+        state.currentColumns.indices.filter { !state.hiddenColumns.contains(state.currentColumns[$0].name) }
+    }
+
     var body: some View {
         VStack(spacing: 0) {
-            // ZONE 1: Top Single-Row Toolbar (40px, #1D1D1D, full-width env banner)
+            // ZONE 1: Top Single-Row Toolbar (40px, full-width env banner)
             topToolbar
 
-            Rectangle().fill(QryBasePalette.darkBorder).frame(height: 1)
+            Rectangle().fill(t.border).frame(height: 1)
 
             HStack(spacing: 0) {
-                // ZONE 2: Far-Left Slim Vertical DB Rail (46px, #191919)
+                // ZONE 2: Far-Left Slim Vertical DB Rail (46px)
                 databaseRail
 
-                Rectangle().fill(QryBasePalette.darkBorder).frame(width: 1)
+                Rectangle().fill(t.border).frame(width: 1)
 
-                // ZONE 3: Left Object Sidebar (215px, #222222, Items | Queries | History)
+                // ZONE 3: Left Object Sidebar (220px, Items | Queries | History)
                 if state.showLeftSidebar {
                     leftSidebar
-                    Rectangle().fill(QryBasePalette.darkBorder).frame(width: 1)
+                    Rectangle().fill(t.border).frame(width: 1)
                 }
 
-                // ZONE 4: Center Canvas (#1E1E1E)
+                // ZONE 4: Center Canvas
                 centerCanvas
 
-                // ZONE 5: Right Inspector Sidebar (205px, #222222, Details | Assistant)
+                // ZONE 5: Right Inspector Sidebar (220px, Details | Assistant)
                 if state.showRightInspector {
-                    Rectangle().fill(QryBasePalette.darkBorder).frame(width: 1)
+                    Rectangle().fill(t.border).frame(width: 1)
                     rightInspector
                 }
             }
         }
-        .background(QryBasePalette.darkCanvas)
+        .background(t.canvas)
         .frame(minWidth: 1120, minHeight: 680)
     }
 
     // MARK: - Zone 1: Top Toolbar
     private var topToolbar: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 8) {
             // Traffic-light breathing space on hiddenTitleBar
             Spacer().frame(width: 66)
 
-            // Cluster 1: Sidebar & Safe Mode
-            toolbarIcon("sidebar.left") { state.showLeftSidebar.toggle() }
-            toolbarIcon("shield.lefthalf.filled") { state.openCommitPreview() }
+            // Cluster 1: Sidebar & Safe Mode Selector
+            toolbarIcon("sidebar.left", help: "Toggle Left Sidebar (⌘0)") {
+                state.showLeftSidebar.toggle()
+            }
 
-            // Cluster 2: Staged Actions (Discard / Preview SQL / Commit)
-            toolbarIcon("xmark.circle", disabled: state.pendingCount == 0) {
+            Menu {
+                ForEach(SafeModeChoice.allCases, id: \.self) { level in
+                    Button {
+                        state.setActiveSafeMode(level)
+                    } label: {
+                        HStack {
+                            Text("Safe Mode: \(level.label)")
+                            if state.activeConnection?.safeMode == level.rawValue {
+                                Image(systemName: "checkmark")
+                            }
+                        }
+                    }
+                }
+            } label: {
+                Image(systemName: "shield.lefthalf.filled")
+                    .font(.system(size: 13))
+                    .foregroundStyle(state.activeConnection?.safeMode == "off" ? t.muted : env.accent)
+                    .frame(width: 24, height: 24)
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .help("Safe Mode Level: \((state.activeConnection?.safeMode ?? "alert").uppercased())")
+
+            // Cluster 2: Staged Actions (Undo / Redo / Discard / Preview SQL / Commit)
+            toolbarIcon("arrow.uturn.backward", disabled: !state.canUndo, help: "Undo Staged Change (⌘Z)") {
+                state.undoStagedChange()
+            }
+            toolbarIcon("xmark.circle", disabled: state.pendingCount == 0, help: "Discard All Staged Changes (⇧⌘⌫)") {
                 state.discardStagedChanges()
             }
-            toolbarIcon("eye", disabled: state.pendingCount == 0) {
+            toolbarIcon("eye", disabled: state.pendingCount == 0, help: "Preview Staged SQL") {
                 state.openCommitPreview()
             }
             Button {
@@ -78,30 +116,36 @@ struct WorkspaceView: View {
                             .font(.system(size: 10, weight: .bold).monospacedDigit())
                     }
                 }
-                .foregroundStyle(state.pendingCount > 0 ? env.accent : QryBasePalette.darkMuted)
+                .foregroundStyle(state.pendingCount > 0 ? env.accent : t.muted)
                 .padding(.horizontal, 6)
                 .frame(height: 24)
             }
             .buttonStyle(.plain)
             .disabled(state.pendingCount == 0)
+            .help("Commit Staged Changes (⌘S)")
 
-            // Cluster 3: Connection / Open DB / New SQL
-            toolbarIcon("powerplug") { state.closeActiveSession() }
-            toolbarIcon("cylinder.split.1x2") { state.showOpenDatabaseModal = true }
+            // Cluster 3: Back to Connections / Open DB / New SQL
+            toolbarIcon("powerplug", help: "Connection Manager (⇧⌘K)") {
+                state.closeActiveSession()
+            }
+            toolbarIcon("cylinder.split.1x2", help: "Switch Database (⌘K)") {
+                state.showOpenDatabaseModal = true
+            }
             Button("SQL") { state.openSqlTab() }
                 .font(.system(size: 10.5, weight: .bold, design: .monospaced))
-                .foregroundStyle(QryBasePalette.darkText)
+                .foregroundStyle(t.text)
                 .padding(.horizontal, 7)
                 .frame(height: 22)
-                .background(QryBasePalette.darkHover)
-                .overlay(RoundedRectangle(cornerRadius: 4).stroke(QryBasePalette.darkBorder, lineWidth: 1))
+                .background(t.hover)
+                .overlay(RoundedRectangle(cornerRadius: 4).stroke(t.border, lineWidth: 1))
                 .cornerRadius(4)
                 .buttonStyle(.plain)
+                .help("New SQL Query Tab (⌘E)")
 
             // Center Wide Solid Environment Banner
             HStack {
                 Spacer(minLength: 4)
-                Text("\(env.label) | \(state.activeConnection?.engineBadge ?? "DB") : TLSv1.3 : \(state.activeConnection?.name ?? "QryBase") : \(state.activeDatabase) : \(activeTab?.title ?? "")")
+                Text("\(env.label) | \(state.activeConnection?.engineBadge ?? "DB") : \(state.activeConnection?.name ?? "QryBase") : \(state.activeDatabase) : \(activeTab?.title ?? "")")
                     .font(.system(size: 11.5, weight: .medium, design: .monospaced))
                     .foregroundStyle(.white)
                     .lineLimit(1)
@@ -114,65 +158,80 @@ struct WorkspaceView: View {
             .cornerRadius(6)
 
             // Far-Right Utility Cluster
-            toolbarIcon("arrow.clockwise") {
-                if let t = state.activeTable { state.loadTableData(t) }
+            toolbarIcon("arrow.clockwise", help: "Reload Schema & Table") {
+                state.refreshSchema()
+                if let tbl = state.activeTable { state.loadTableData(tbl) }
             }
-            toolbarIcon("command") { state.showOpenAnythingModal = true }
-            toolbarIcon("sidebar.right") { state.showRightInspector.toggle() }
+            toolbarIcon(state.isDarkMode ? "sun.max" : "moon", help: "Toggle Dark / Light Theme (⇧⌘L)") {
+                state.isDarkMode.toggle()
+            }
+            toolbarIcon("command", help: "Open Anything (⌘P)") {
+                state.showOpenAnythingModal = true
+            }
+            toolbarIcon("sidebar.right", help: "Toggle Right Inspector") {
+                state.showRightInspector.toggle()
+            }
         }
         .padding(.horizontal, 10)
         .frame(height: 40)
-        .background(QryBasePalette.darkToolbar)
+        .background(t.toolbar)
     }
 
-    private func toolbarIcon(_ systemName: String, disabled: Bool = false, action: @escaping () -> Void) -> some View {
+    private func toolbarIcon(_ systemName: String, disabled: Bool = false, help: String = "", action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: systemName)
                 .font(.system(size: 13))
-                .foregroundStyle(disabled ? QryBasePalette.darkNull : QryBasePalette.darkText.opacity(0.85))
+                .foregroundStyle(disabled ? t.nullText : t.text.opacity(0.88))
                 .frame(width: 24, height: 24)
         }
         .buttonStyle(.plain)
         .disabled(disabled)
+        .help(help)
     }
 
     // MARK: - Zone 2: Vertical DB Rail
     private var databaseRail: some View {
-        VStack(spacing: 14) {
-            ForEach(state.databases, id: \.self) { db in
-                Button {
-                    state.activeDatabase = db
-                } label: {
-                    VStack(spacing: 3) {
-                        Image(systemName: "cylinder.fill")
-                            .font(.system(size: 18))
-                            .foregroundStyle(db == state.activeDatabase ? env.accent : env.accent.opacity(0.45))
-                        Text(db)
-                            .font(.system(size: 9))
-                            .foregroundStyle(db == state.activeDatabase ? QryBasePalette.darkText : QryBasePalette.darkMuted)
-                            .lineLimit(1)
+        VStack(spacing: 12) {
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(spacing: 10) {
+                    ForEach(state.databases, id: \.self) { db in
+                        Button {
+                            state.switchDatabase(db)
+                        } label: {
+                            VStack(spacing: 3) {
+                                Image(systemName: "cylinder.fill")
+                                    .font(.system(size: 17))
+                                    .foregroundStyle(db == state.activeDatabase ? env.accent : env.accent.opacity(0.45))
+                                Text(db)
+                                    .font(.system(size: 8.5))
+                                    .foregroundStyle(db == state.activeDatabase ? t.text : t.muted)
+                                    .lineLimit(1)
+                            }
+                            .frame(width: 40, height: 42)
+                            .background(db == state.activeDatabase ? t.hover : Color.clear)
+                            .cornerRadius(6)
+                        }
+                        .buttonStyle(.plain)
+                        .help("Switch to database \(db)")
                     }
-                    .frame(width: 40, height: 42)
-                    .background(db == state.activeDatabase ? QryBasePalette.darkHover : Color.clear)
-                    .cornerRadius(6)
                 }
-                .buttonStyle(.plain)
             }
             Spacer()
             Button {
                 state.showSelfHostModal = true
             } label: {
-                Image(systemName: "line.3.horizontal.decrease")
-                    .font(.system(size: 12))
-                    .foregroundStyle(QryBasePalette.darkMuted)
+                Image(systemName: "cloud")
+                    .font(.system(size: 13))
+                    .foregroundStyle(state.isSelfHosted ? QryBasePalette.brandEmerald : t.muted)
             }
             .buttonStyle(.plain)
+            .help("QryBase Cloud / Self-Host Server")
             .padding(.bottom, 10)
         }
         .padding(.top, 10)
         .frame(width: 46)
         .frame(maxHeight: .infinity)
-        .background(QryBasePalette.darkRail)
+        .background(t.rail)
     }
 
     // MARK: - Zone 3: Left Sidebar (Items | Queries | History)
@@ -183,10 +242,10 @@ struct WorkspaceView: View {
                 ForEach(LeftSidebarTab.allCases, id: \.self) { tab in
                     Button(tab.rawValue) { state.leftTab = tab }
                         .font(.system(size: 11.5, weight: state.leftTab == tab ? .semibold : .regular))
-                        .foregroundStyle(state.leftTab == tab ? QryBasePalette.darkText : QryBasePalette.darkMuted)
+                        .foregroundStyle(state.leftTab == tab ? t.text : t.muted)
                         .frame(maxWidth: .infinity)
                         .frame(height: 22)
-                        .background(state.leftTab == tab ? QryBasePalette.darkBorder : Color.clear)
+                        .background(state.leftTab == tab ? t.border : Color.clear)
                         .cornerRadius(5)
                         .buttonStyle(.plain)
                 }
@@ -197,16 +256,16 @@ struct WorkspaceView: View {
             HStack(spacing: 6) {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 11))
-                    .foregroundStyle(QryBasePalette.darkMuted)
+                    .foregroundStyle(t.muted)
                 TextField("Search for item...", text: $itemSearch)
                     .textFieldStyle(.plain)
                     .font(.system(size: 11.5))
-                    .foregroundStyle(QryBasePalette.darkText)
+                    .foregroundStyle(t.text)
             }
             .padding(.horizontal, 8)
             .frame(height: 24)
-            .background(QryBasePalette.darkCanvas)
-            .overlay(RoundedRectangle(cornerRadius: 5).stroke(QryBasePalette.darkBorder, lineWidth: 1))
+            .background(t.canvas)
+            .overlay(RoundedRectangle(cornerRadius: 5).stroke(t.border, lineWidth: 1))
             .cornerRadius(5)
             .padding(.horizontal, 8)
             .padding(.bottom, 8)
@@ -217,39 +276,13 @@ struct WorkspaceView: View {
                 case .items:
                     itemsTree
                 case .queries:
-                    VStack(alignment: .leading, spacing: 6) {
-                        Button {
-                            state.openSqlTab()
-                        } label: {
-                            Label("Revenue by Customer", systemImage: "doc.text")
-                                .font(.system(size: 12))
-                                .foregroundStyle(QryBasePalette.darkText)
-                                .padding(.horizontal, 10)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    savedQueriesList
                 case .history:
-                    VStack(alignment: .leading, spacing: 6) {
-                        ForEach(Array(state.queryHistory.enumerated()), id: \.offset) { _, sql in
-                            Button {
-                                state.sqlText = sql
-                                state.openSqlTab()
-                            } label: {
-                                Text(sql)
-                                    .font(.system(size: 11, design: .monospaced))
-                                    .foregroundStyle(QryBasePalette.darkText)
-                                    .lineLimit(2)
-                                    .padding(.horizontal, 10)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    historyList
                 }
             }
 
-            Divider().overlay(QryBasePalette.darkBorder)
+            Rectangle().fill(t.border).frame(height: 1)
 
             // Bottom + footer
             HStack {
@@ -258,26 +291,113 @@ struct WorkspaceView: View {
                 } label: {
                     Image(systemName: "plus")
                         .font(.system(size: 12))
-                        .foregroundStyle(QryBasePalette.darkMuted)
+                        .foregroundStyle(t.muted)
                 }
                 .buttonStyle(.plain)
+                .help("New SQL Tab")
                 Spacer()
+                Text("\(state.schema?.tables.count ?? 0) tables")
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(t.muted)
             }
             .padding(.horizontal, 10)
             .frame(height: 28)
         }
-        .frame(width: 215)
-        .background(QryBasePalette.darkPanel)
+        .frame(width: 220)
+        .background(t.panel)
+    }
+
+    private var savedQueriesList: some View {
+        let filtered = state.savedQueries.filter {
+            itemSearch.isEmpty
+                || $0.title.localizedCaseInsensitiveContains(itemSearch)
+                || $0.sql.localizedCaseInsensitiveContains(itemSearch)
+        }
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 4) {
+                TextField("Save current SQL as...", text: $newQueryTitle)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 11))
+                    .padding(.horizontal, 6)
+                    .frame(height: 22)
+                    .background(t.canvas)
+                    .overlay(RoundedRectangle(cornerRadius: 4).stroke(t.border, lineWidth: 1))
+                    .cornerRadius(4)
+                Button("Save") {
+                    state.saveCurrentQuery(title: newQueryTitle)
+                    newQueryTitle = ""
+                }
+                .buttonStyle(NeutralOutlineButtonStyle(theme: t))
+                .disabled(newQueryTitle.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+            .padding(.horizontal, 8)
+
+            ForEach(filtered) { item in
+                Button {
+                    state.openSqlTab(withSQL: item.sql)
+                } label: {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Label(item.title, systemImage: "doc.text")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(t.text)
+                            .lineLimit(1)
+                        Text(item.sql.replacingOccurrences(of: "\n", with: " "))
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundStyle(t.muted)
+                            .lineLimit(1)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    private var historyList: some View {
+        let filtered = state.queryHistory.filter {
+            itemSearch.isEmpty || $0.localizedCaseInsensitiveContains(itemSearch)
+        }
+        return VStack(alignment: .leading, spacing: 6) {
+            if filtered.isEmpty {
+                Text("No executed queries yet")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(t.muted)
+                    .padding(.horizontal, 10)
+                    .padding(.top, 12)
+            }
+            ForEach(Array(filtered.enumerated()), id: \.offset) { _, sql in
+                Button {
+                    state.openSqlTab(withSQL: sql)
+                } label: {
+                    Text(sql)
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(t.text)
+                        .lineLimit(2)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .buttonStyle(.plain)
+            }
+        }
     }
 
     private var itemsTree: some View {
         let tables = (state.schema?.tables ?? []).filter {
             itemSearch.isEmpty || $0.name.localizedCaseInsensitiveContains(itemSearch)
         }
+        let views = (state.schema?.views ?? []).filter {
+            itemSearch.isEmpty || $0.name.localizedCaseInsensitiveContains(itemSearch)
+        }
+        let funcs = (state.schema?.functions ?? []).filter {
+            itemSearch.isEmpty || $0.name.localizedCaseInsensitiveContains(itemSearch)
+        }
         return LazyVStack(alignment: .leading, spacing: 2) {
-            Text("⌄ Tables")
+            Text("⌄ Tables (\(tables.count))")
                 .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(QryBasePalette.darkMuted)
+                .foregroundStyle(t.muted)
                 .padding(.horizontal, 10)
                 .padding(.vertical, 4)
 
@@ -295,7 +415,7 @@ struct WorkspaceView: View {
                     } label: {
                         Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
                             .font(.system(size: 9))
-                            .foregroundStyle(isSelected ? .white : QryBasePalette.darkMuted)
+                            .foregroundStyle(isSelected ? .white : t.muted)
                             .frame(width: 14)
                     }
                     .buttonStyle(.plain)
@@ -306,7 +426,7 @@ struct WorkspaceView: View {
 
                     Text(tbl.name)
                         .font(.system(size: 12, weight: isSelected ? .semibold : .regular))
-                        .foregroundStyle(isSelected ? .white : QryBasePalette.darkText)
+                        .foregroundStyle(isSelected ? .white : t.text)
                         .lineLimit(1)
 
                     Spacer()
@@ -321,7 +441,7 @@ struct WorkspaceView: View {
                     state.openTableTab(tbl.name)
                 }
 
-                // Signature TablePlus Inline Expandable Columns + Golden PK Key + Right-Aligned Types
+                // Inline Expandable Columns + Golden PK Key + Right-Aligned Types
                 if isExpanded {
                     ForEach(tbl.columns) { col in
                         HStack(spacing: 5) {
@@ -335,12 +455,12 @@ struct WorkspaceView: View {
                             }
                             Text(col.name)
                                 .font(.system(size: 11.5, design: .monospaced))
-                                .foregroundStyle(QryBasePalette.darkText.opacity(0.9))
+                                .foregroundStyle(t.text.opacity(0.9))
                                 .lineLimit(1)
                             Spacer()
                             Text(col.data_type)
                                 .font(.system(size: 10.5, design: .monospaced))
-                                .foregroundStyle(QryBasePalette.darkMuted)
+                                .foregroundStyle(t.muted)
                                 .lineLimit(1)
                         }
                         .padding(.leading, 26)
@@ -349,39 +469,101 @@ struct WorkspaceView: View {
                     }
                 }
             }
+
+            if !views.isEmpty {
+                Text("⌄ Views (\(views.count))")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(t.muted)
+                    .padding(.horizontal, 10)
+                    .padding(.top, 8)
+                    .padding(.bottom, 2)
+                ForEach(views) { v in
+                    let isSelected = state.activeTable == v.name
+                    HStack(spacing: 6) {
+                        Image(systemName: "eye")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(isSelected ? .white : QryBasePalette.brandEmerald)
+                        Text(v.name)
+                            .font(.system(size: 12))
+                            .foregroundStyle(isSelected ? .white : t.text)
+                            .lineLimit(1)
+                        Spacer()
+                    }
+                    .padding(.horizontal, 12)
+                    .frame(height: 24)
+                    .background(isSelected ? env.accent : Color.clear)
+                    .cornerRadius(5)
+                    .padding(.horizontal, 6)
+                    .contentShape(Rectangle())
+                    .onTapGesture { state.openTableTab(v.name) }
+                }
+            }
+
+            if !funcs.isEmpty {
+                Text("⌄ Functions (\(funcs.count))")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(t.muted)
+                    .padding(.horizontal, 10)
+                    .padding(.top, 8)
+                    .padding(.bottom, 2)
+                ForEach(funcs) { f in
+                    HStack(spacing: 6) {
+                        Image(systemName: "function")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(t.muted)
+                        Text("\(f.name)(\(f.arguments))")
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(t.text)
+                            .lineLimit(1)
+                        Spacer()
+                    }
+                    .padding(.horizontal, 12)
+                    .frame(height: 22)
+                }
+            }
         }
     }
 
     // MARK: - Zone 4: Center Canvas
     private var centerCanvas: some View {
         VStack(spacing: 0) {
-            // Tab Bar (30px)
-            HStack(spacing: 6) {
-                ForEach(state.tabs) { tab in
-                    let active = tab.id == activeTab?.id
-                    HStack(spacing: 6) {
-                        Text(tab.title)
-                            .font(.system(size: 11.5, weight: active ? .medium : .regular))
-                            .foregroundStyle(active ? QryBasePalette.darkText : QryBasePalette.darkMuted)
-                    }
-                    .padding(.horizontal, 14)
-                    .frame(height: 22)
-                    .background(active ? QryBasePalette.darkBorder : QryBasePalette.darkPanel)
-                    .cornerRadius(5)
-                    .onTapGesture {
-                        state.activeTabID = tab.id
-                        if case .tableData(let tbl) = tab.kind {
-                            state.openTableTab(tbl)
+            // Tab Bar (30px) with Close buttons
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(state.tabs) { tab in
+                        let active = tab.id == activeTab?.id
+                        HStack(spacing: 6) {
+                            Text(tab.title)
+                                .font(.system(size: 11.5, weight: active ? .medium : .regular))
+                                .foregroundStyle(active ? t.text : t.muted)
+                            Button {
+                                state.closeTab(tab.id)
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 8.5, weight: .semibold))
+                                    .foregroundStyle(t.muted)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .padding(.horizontal, 10)
+                        .frame(height: 22)
+                        .background(active ? t.border : t.panel)
+                        .cornerRadius(5)
+                        .onTapGesture {
+                            state.activeTabID = tab.id
+                            if case .tableData(let tbl) = tab.kind {
+                                state.openTableTab(tbl)
+                            }
                         }
                     }
+                    Spacer()
                 }
-                Spacer()
+                .padding(.horizontal, 10)
             }
-            .padding(.horizontal, 10)
             .frame(height: 30)
-            .background(QryBasePalette.darkToolbar)
+            .background(t.toolbar)
 
-            Rectangle().fill(QryBasePalette.darkBorder).frame(height: 1)
+            Rectangle().fill(t.border).frame(height: 1)
 
             if case .sqlEditor = activeTab?.kind {
                 sqlEditorSplitView
@@ -390,38 +572,64 @@ struct WorkspaceView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(QryBasePalette.darkCanvas)
+        .background(t.canvas)
     }
 
     private var tableWorkspaceView: some View {
         VStack(spacing: 0) {
             if state.showFilterBar {
                 HStack(spacing: 8) {
-                    TextField("Column", text: $state.filterColumn)
-                        .textFieldStyle(.plain)
-                        .frame(width: 120, height: 22)
-                        .padding(.horizontal, 6)
-                        .background(QryBasePalette.darkPanel)
-                        .cornerRadius(4)
-                    Text("CONTAINS")
-                        .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(QryBasePalette.darkMuted)
-                    TextField("Value...", text: $state.filterValue)
-                        .textFieldStyle(.plain)
-                        .frame(width: 180, height: 22)
-                        .padding(.horizontal, 6)
-                        .background(QryBasePalette.darkPanel)
-                        .cornerRadius(4)
-                    Button("Apply") {
-                        if let t = state.activeTable { state.loadTableData(t) }
+                    Picker("Column", selection: $state.filterColumn) {
+                        Text("Column…").tag("")
+                        ForEach(state.currentColumns) { col in
+                            Text(col.name).tag(col.name)
+                        }
                     }
-                    .buttonStyle(NeutralOutlineButtonStyle())
+                    .labelsHidden()
+                    .frame(width: 130)
+
+                    Picker("Operator", selection: $state.filterOp) {
+                        ForEach(FilterOperatorChoice.allCases, id: \.self) { op in
+                            Text(op.label).tag(op)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(width: 115)
+
+                    if state.filterOp.needsValue {
+                        TextField("Value...", text: $state.filterValue)
+                            .textFieldStyle(.plain)
+                            .frame(width: 170, height: 22)
+                            .padding(.horizontal, 6)
+                            .background(t.panel)
+                            .overlay(RoundedRectangle(cornerRadius: 4).stroke(t.border, lineWidth: 1))
+                            .cornerRadius(4)
+                            .onSubmit {
+                                state.pageOffset = 0
+                                if let tbl = state.activeTable { state.loadTableData(tbl) }
+                            }
+                    }
+
+                    Button("Apply") {
+                        state.pageOffset = 0
+                        if let tbl = state.activeTable { state.loadTableData(tbl) }
+                    }
+                    .buttonStyle(NeutralOutlineButtonStyle(theme: t))
+
+                    Button("Clear") {
+                        state.filterColumn = ""
+                        state.filterValue = ""
+                        state.pageOffset = 0
+                        if let tbl = state.activeTable { state.loadTableData(tbl) }
+                    }
+                    .buttonStyle(NeutralOutlineButtonStyle(theme: t))
+
                     Spacer()
                 }
                 .padding(.horizontal, 10)
-                .frame(height: 32)
-                .background(QryBasePalette.darkToolbar)
-                Rectangle().fill(QryBasePalette.darkBorder).frame(height: 1)
+                .frame(height: 34)
+                .background(t.toolbar)
+                Rectangle().fill(t.border).frame(height: 1)
             }
 
             switch state.bottomMode {
@@ -433,16 +641,16 @@ struct WorkspaceView: View {
                 indexGrid
             }
 
-            Rectangle().fill(QryBasePalette.darkBorder).frame(height: 1)
+            Rectangle().fill(t.border).frame(height: 1)
 
-            // Exact Bottom Footer Bar (32px, #191919): [ Data ] Structure  Index  + Row | rows | Filters Columns < >
+            // Exact Bottom Footer Bar (32px): [ Data ] Structure Index + Row - Row | status | Export Columns Filters < >
             HStack(spacing: 6) {
                 ForEach(BottomTableMode.allCases, id: \.self) { mode in
                     let active = state.bottomMode == mode
                     Button(mode.rawValue) { state.bottomMode = mode }
                         .font(.system(size: 11.5, weight: active ? .semibold : .regular))
-                        .foregroundStyle(active ? .white : QryBasePalette.darkMuted)
-                        .padding(.horizontal, 10)
+                        .foregroundStyle(active ? .white : t.muted)
+                        .padding(.horizontal, 9)
                         .frame(height: 22)
                         .background(active ? env.accent : Color.clear)
                         .cornerRadius(5)
@@ -450,143 +658,299 @@ struct WorkspaceView: View {
                 }
 
                 Button("+ Row") {
-                    state.statusMessage = "Use SQL Editor or inline edit to insert/modify rows"
+                    state.showInsertRowModal = true
                 }
-                .buttonStyle(NeutralOutlineButtonStyle())
+                .buttonStyle(NeutralOutlineButtonStyle(theme: t))
+                .disabled(state.activeTable == nil || state.activeConnection?.engine == .redis)
+
+                Button("- Row") {
+                    if let idx = state.selectedRowIndex {
+                        state.stageDeleteRow(rowIndex: idx)
+                    }
+                }
+                .buttonStyle(NeutralOutlineButtonStyle(theme: t))
+                .disabled(state.selectedRowIndex == nil || state.activeConnection?.engine == .redis)
 
                 Spacer()
 
-                Text(
-                    state.pendingCount > 0
-                        ? "\(state.pendingCount) pending changes · ⌘S to commit"
-                        : "1–\(state.currentRows.count) of \(state.currentRows.count) rows"
-                )
-                .font(.system(size: 11, design: .monospaced).monospacedDigit())
-                .foregroundStyle(state.pendingCount > 0 ? env.accent : QryBasePalette.darkMuted)
+                Text(footerCenterLabel)
+                    .font(.system(size: 11, design: .monospaced).monospacedDigit())
+                    .foregroundStyle(state.isErrorStatus ? Color(hex: 0xE5484D) : (state.pendingCount > 0 ? env.accent : t.muted))
+                    .lineLimit(1)
 
                 Spacer()
+
+                Menu("Export") {
+                    Button("Export CSV…") { saveExport(format: "csv", ext: "csv") }
+                    Button("Export JSON…") { saveExport(format: "json", ext: "json") }
+                    Button("Export SQL INSERT…") { saveExport(format: "sql", ext: "sql") }
+                    Button("Export Markdown…") { saveExport(format: "markdown", ext: "md") }
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .disabled(state.lastResultHandle == 0)
+
+                Button("Columns") {
+                    showColumnsPopover.toggle()
+                }
+                .buttonStyle(NeutralOutlineButtonStyle(theme: t))
+                .popover(isPresented: $showColumnsPopover) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Visible Columns")
+                            .font(.system(size: 12, weight: .semibold))
+                        ForEach(state.currentColumns) { col in
+                            Toggle(col.name, isOn: Binding(
+                                get: { !state.hiddenColumns.contains(col.name) },
+                                set: { show in
+                                    if show { state.hiddenColumns.remove(col.name) }
+                                    else { state.hiddenColumns.insert(col.name) }
+                                }
+                            ))
+                            .font(.system(size: 11.5, design: .monospaced))
+                        }
+                    }
+                    .padding(12)
+                    .frame(minWidth: 180)
+                }
 
                 Button {
                     state.showFilterBar.toggle()
+                    if state.showFilterBar, state.filterColumn.isEmpty, let first = state.currentColumns.first?.name {
+                        state.filterColumn = first
+                    }
                 } label: {
                     Label("Filters", systemImage: "magnifyingglass")
                 }
-                .buttonStyle(NeutralOutlineButtonStyle())
+                .buttonStyle(NeutralOutlineButtonStyle(theme: t))
+
+                HStack(spacing: 2) {
+                    Button {
+                        state.previousPage()
+                    } label: {
+                        Image(systemName: "chevron.left").frame(width: 20, height: 20)
+                    }
+                    .buttonStyle(NeutralOutlineButtonStyle(theme: t))
+                    .disabled(state.pageOffset == 0)
+
+                    Button {
+                        state.nextPage()
+                    } label: {
+                        Image(systemName: "chevron.right").frame(width: 20, height: 20)
+                    }
+                    .buttonStyle(NeutralOutlineButtonStyle(theme: t))
+                    .disabled(state.currentRows.count < state.pageSize)
+                }
             }
             .padding(.horizontal, 10)
             .frame(height: 32)
-            .background(QryBasePalette.darkRail)
+            .background(t.rail)
         }
+    }
+
+    private var footerCenterLabel: String {
+        if state.isErrorStatus {
+            return state.statusMessage
+        }
+        if state.pendingCount > 0 {
+            return "\(state.pendingCount) pending change(s) · ⌘S to commit"
+        }
+        if state.currentRows.isEmpty {
+            return "0 rows · \(state.lastExecutionMs) ms"
+        }
+        let start = state.pageOffset + 1
+        let end = state.pageOffset + state.currentRows.count
+        return "\(start)–\(end) rows · \(state.lastExecutionMs) ms"
     }
 
     private var denseZebraGrid: some View {
         ScrollView([.horizontal, .vertical]) {
             LazyVStack(alignment: .leading, spacing: 0) {
-                // Header row
+                // Header row (clickable to sort ASC/DESC)
                 HStack(spacing: 0) {
                     Text("#")
                         .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(QryBasePalette.darkMuted)
+                        .foregroundStyle(t.muted)
                         .frame(width: 38, height: 24)
-                    Rectangle().fill(QryBasePalette.darkBorder).frame(width: 1, height: 24)
-                    ForEach(state.currentColumns) { col in
-                        Text(col.name)
-                            .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(QryBasePalette.darkText)
-                            .frame(width: 156, height: 24, alignment: .leading)
-                            .padding(.horizontal, 8)
-                        Rectangle().fill(QryBasePalette.darkBorder).frame(width: 1, height: 24)
-                    }
-                }
-                .background(QryBasePalette.darkToolbar)
-                Rectangle().fill(QryBasePalette.darkBorder).frame(height: 1)
-
-                // Ultra-dense 24px zebra rows
-                ForEach(Array(state.currentRows.enumerated()), id: \.offset) { rowIdx, row in
-                    let isSelected = state.selectedRowIndex == rowIdx
-                    let rowBg = isSelected
-                        ? QryBasePalette.darkHover
-                        : (rowIdx.isMultiple(of: 2) ? QryBasePalette.darkCanvas : QryBasePalette.darkZebra)
-
-                    HStack(spacing: 0) {
-                        Text("\(rowIdx + 1)")
-                            .font(.system(size: 11, design: .monospaced).monospacedDigit())
-                            .foregroundStyle(QryBasePalette.darkMuted)
-                            .frame(width: 38, height: 24)
-                        Rectangle().fill(QryBasePalette.darkBorder).frame(width: 1, height: 24)
-
-                        ForEach(Array(row.enumerated()), id: \.offset) { colIdx, cell in
-                            let colName = colIdx < state.currentColumns.count ? state.currentColumns[colIdx].name : ""
-                            let key = StagedCellKey(rowIndex: rowIdx, colName: colName)
-                            let stagedVal = state.stagedCells[key]
-                            let cellBg = stagedVal != nil ? QryBasePalette.diffEditBg : Color.clear
-
-                            Group {
-                                if editingCell == key {
-                                    TextField("", text: $editDraft, onCommit: {
-                                        state.stageCellEdit(rowIndex: rowIdx, colIndex: colIdx, newValue: editDraft)
-                                        editingCell = nil
-                                    })
-                                    .textFieldStyle(.plain)
-                                    .font(.system(size: 12, design: .monospaced))
-                                    .foregroundStyle(QryBasePalette.darkText)
-                                } else {
-                                    Text(stagedVal ?? cell.text)
-                                        .font(.system(size: 12, design: .monospaced).monospacedDigit())
-                                        .foregroundStyle(
-                                            (stagedVal == nil && cell.null)
-                                                ? QryBasePalette.darkNull
-                                                : QryBasePalette.darkText
-                                        )
-                                        .lineLimit(1)
+                    Rectangle().fill(t.border).frame(width: 1, height: 24)
+                    ForEach(visibleColumnIndices, id: \.self) { colIdx in
+                        let col = state.currentColumns[colIdx]
+                        Button {
+                            state.toggleSort(column: col.name)
+                        } label: {
+                            HStack(spacing: 4) {
+                                Text(col.name)
+                                    .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                                    .foregroundStyle(t.text)
+                                    .lineLimit(1)
+                                Spacer()
+                                if state.sortColumn == col.name {
+                                    Image(systemName: state.sortDescending ? "chevron.down" : "chevron.up")
+                                        .font(.system(size: 9, weight: .bold))
+                                        .foregroundStyle(env.accent)
                                 }
                             }
                             .frame(width: 156, height: 24, alignment: .leading)
                             .padding(.horizontal, 8)
-                            .background(cellBg)
-                            .contentShape(Rectangle())
-                            .onTapGesture(count: 2) {
-                                editDraft = stagedVal ?? cell.text
-                                editingCell = key
-                            }
-                            .onTapGesture(count: 1) {
-                                state.selectedRowIndex = rowIdx
-                            }
-
-                            Rectangle().fill(QryBasePalette.darkBorder).frame(width: 1, height: 24)
                         }
+                        .buttonStyle(.plain)
+                        Rectangle().fill(t.border).frame(width: 1, height: 24)
                     }
-                    .background(rowBg)
+                }
+                .background(t.toolbar)
+                Rectangle().fill(t.border).frame(height: 1)
+
+                // Ultra-dense 24px zebra rows
+                ForEach(state.currentRows.indices, id: \.self) { rowIdx in
+                    gridRowView(rowIdx: rowIdx, row: state.currentRows[rowIdx])
+                }
+
+                // Staged emerald INSERT rows (+ Row)
+                ForEach(state.stagedInsertedRows) { ins in
+                    stagedInsertRowView(ins: ins)
                 }
             }
         }
+    }
+
+    @ViewBuilder
+    private func gridRowView(rowIdx: Int, row: [CoreViewportCell]) -> some View {
+        let isSelected = state.selectedRowIndex == rowIdx
+        let isDeleted = state.deletedRowIndices.contains(rowIdx)
+        let rowBg: Color = isDeleted
+            ? QryBasePalette.diffDeleteBg
+            : (isSelected ? t.hover : (rowIdx.isMultiple(of: 2) ? t.canvas : t.zebra))
+        let rowNum = state.pageOffset + rowIdx + 1
+
+        HStack(spacing: 0) {
+            Text("\(rowNum)")
+                .font(.system(size: 11, design: .monospaced).monospacedDigit())
+                .foregroundStyle(isDeleted ? Color(hex: 0xE5484D) : t.muted)
+                .frame(width: 38, height: 24)
+            Rectangle().fill(t.border).frame(width: 1, height: 24)
+
+            ForEach(visibleColumnIndices, id: \.self) { colIdx in
+                gridCellView(rowIdx: rowIdx, colIdx: colIdx, row: row, isDeleted: isDeleted)
+                Rectangle().fill(t.border).frame(width: 1, height: 24)
+            }
+        }
+        .background(rowBg)
+        .contextMenu {
+            Button("Stage Delete Row", role: .destructive) {
+                state.stageDeleteRow(rowIndex: rowIdx)
+            }
+            if state.pendingCount > 0 {
+                Button("Preview Staged SQL (⌘S)") { state.openCommitPreview() }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func gridCellView(rowIdx: Int, colIdx: Int, row: [CoreViewportCell], isDeleted: Bool) -> some View {
+        let colName = state.currentColumns[colIdx].name
+        let cell = colIdx < row.count ? row[colIdx] : CoreViewportCell(null: true, text: "NULL")
+        let key = StagedCellKey(rowIndex: rowIdx, colName: colName)
+        let stagedVal = state.stagedCells[key]
+        let cellBg = (!isDeleted && stagedVal != nil) ? QryBasePalette.diffEditBg : Color.clear
+
+        Group {
+            if editingCell == key {
+                TextField("", text: $editDraft, onCommit: {
+                    state.stageCellEdit(rowIndex: rowIdx, colIndex: colIdx, newValue: editDraft)
+                    editingCell = nil
+                })
+                .textFieldStyle(.plain)
+                .font(.system(size: 12, design: .monospaced))
+                .foregroundStyle(t.text)
+            } else {
+                Text(stagedVal ?? cell.text)
+                    .font(.system(size: 12, design: .monospaced).monospacedDigit())
+                    .strikethrough(isDeleted)
+                    .foregroundStyle((stagedVal == nil && cell.null) ? t.nullText : t.text)
+                    .lineLimit(1)
+            }
+        }
+        .frame(width: 156, height: 24, alignment: .leading)
+        .padding(.horizontal, 8)
+        .background(cellBg)
+        .contentShape(Rectangle())
+        .onTapGesture(count: 2) {
+            guard !isDeleted else { return }
+            editDraft = stagedVal ?? (cell.null ? "NULL" : cell.text)
+            editingCell = key
+        }
+        .onTapGesture(count: 1) {
+            state.selectedRowIndex = rowIdx
+        }
+    }
+
+    private func stagedInsertRowView(ins: CoreStagedInsertEntry) -> some View {
+        HStack(spacing: 0) {
+            Text("+")
+                .font(.system(size: 11, weight: .bold, design: .monospaced))
+                .foregroundStyle(QryBasePalette.brandEmerald)
+                .frame(width: 38, height: 24)
+            Rectangle().fill(t.border).frame(width: 1, height: 24)
+            ForEach(visibleColumnIndices, id: \.self) { colIdx in
+                let colName = state.currentColumns[colIdx].name
+                let val = ins.values[colName] ?? "DEFAULT"
+                Text(val)
+                    .font(.system(size: 12, design: .monospaced))
+                    .foregroundStyle(ins.values[colName] == nil ? t.nullText : t.text)
+                    .lineLimit(1)
+                    .frame(width: 156, height: 24, alignment: .leading)
+                    .padding(.horizontal, 8)
+                Rectangle().fill(t.border).frame(width: 1, height: 24)
+            }
+        }
+        .background(QryBasePalette.diffInsertBg)
     }
 
     private var structureGrid: some View {
         let cols = state.schema?.tables.first(where: { $0.name == state.activeTable })?.columns ?? []
         return List(cols) { col in
             HStack {
-                Text(col.name).font(.system(size: 12, design: .monospaced)).frame(width: 160, alignment: .leading)
-                Text(col.data_type).font(.system(size: 12, design: .monospaced)).foregroundStyle(QryBasePalette.darkMuted).frame(width: 140, alignment: .leading)
-                Text(col.nullable ? "NULL" : "NOT NULL").font(.system(size: 11, design: .monospaced)).frame(width: 90, alignment: .leading)
+                Text(col.name).font(.system(size: 12, design: .monospaced)).foregroundStyle(t.text).frame(width: 160, alignment: .leading)
+                Text(col.data_type).font(.system(size: 12, design: .monospaced)).foregroundStyle(t.muted).frame(width: 140, alignment: .leading)
+                Text(col.nullable ? "NULL" : "NOT NULL").font(.system(size: 11, design: .monospaced)).foregroundStyle(t.text).frame(width: 90, alignment: .leading)
+                Text(col.default_expr ?? "").font(.system(size: 11, design: .monospaced)).foregroundStyle(t.muted).frame(width: 120, alignment: .leading)
                 Text(col.is_primary_key ? "PK" : "").font(.system(size: 11, weight: .bold)).foregroundStyle(Color(hex: 0xF59E0B))
                 Spacer()
             }
-            .listRowBackground(QryBasePalette.darkCanvas)
+            .listRowBackground(t.canvas)
         }
         .scrollContentBackground(.hidden)
     }
 
     private var indexGrid: some View {
-        let idxs = state.schema?.tables.first(where: { $0.name == state.activeTable })?.indexes ?? []
-        return List(idxs) { idx in
-            HStack {
-                Text(idx.name).font(.system(size: 12, design: .monospaced)).frame(width: 200, alignment: .leading)
-                Text(idx.columns.joined(separator: ", ")).font(.system(size: 12, design: .monospaced))
-                Spacer()
-                Text(idx.is_unique ? "UNIQUE" : idx.index_type).font(.system(size: 11, design: .monospaced)).foregroundStyle(QryBasePalette.darkMuted)
+        let tbl = state.schema?.tables.first(where: { $0.name == state.activeTable })
+        let idxs = tbl?.indexes ?? []
+        let fks = tbl?.foreign_keys ?? []
+        return List {
+            Section("Indexes (\(idxs.count))") {
+                ForEach(idxs) { idx in
+                    HStack {
+                        Text(idx.name).font(.system(size: 12, design: .monospaced)).foregroundStyle(t.text).frame(width: 200, alignment: .leading)
+                        Text(idx.columns.joined(separator: ", ")).font(.system(size: 12, design: .monospaced)).foregroundStyle(t.text)
+                        Spacer()
+                        Text(idx.is_unique ? "UNIQUE" : idx.index_type).font(.system(size: 11, design: .monospaced)).foregroundStyle(t.muted)
+                    }
+                    .listRowBackground(t.canvas)
+                }
             }
-            .listRowBackground(QryBasePalette.darkCanvas)
+            if !fks.isEmpty {
+                Section("Foreign Keys (\(fks.count))") {
+                    ForEach(fks) { fk in
+                        HStack {
+                            Text(fk.name).font(.system(size: 12, design: .monospaced)).foregroundStyle(t.text).frame(width: 180, alignment: .leading)
+                            Text("\(fk.column) → \(fk.ref_table).\(fk.ref_column)")
+                                .font(.system(size: 12, design: .monospaced))
+                                .foregroundStyle(t.muted)
+                            Spacer()
+                        }
+                        .listRowBackground(t.canvas)
+                    }
+                }
+            }
         }
         .scrollContentBackground(.hidden)
     }
@@ -597,27 +961,47 @@ struct WorkspaceView: View {
             TextEditor(text: $state.sqlText)
                 .font(.system(size: 12.5, design: .monospaced))
                 .scrollContentBackground(.hidden)
-                .background(QryBasePalette.darkCanvas)
-                .foregroundStyle(QryBasePalette.darkText)
+                .background(t.canvas)
+                .foregroundStyle(t.text)
                 .padding(10)
                 .frame(minHeight: 190)
 
-            // Exact TablePlus Middle Action Divider (30px, #1D1D1D)
+            // Exact TablePlus Middle Action Divider (32px): status | Limit | Export | Beautify ⌘I | Run Current ⌘↩
             HStack(spacing: 8) {
                 Text(state.statusMessage.isEmpty ? "Ready" : state.statusMessage)
                     .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(QryBasePalette.darkMuted)
+                    .foregroundStyle(state.isErrorStatus ? Color(hex: 0xE5484D) : t.muted)
+                    .lineLimit(1)
                 Spacer()
+
+                Picker("Limit", selection: $state.sqlRowLimit) {
+                    Text("No limit").tag(0)
+                    Text("Limit 100").tag(100)
+                    Text("Limit 500").tag(500)
+                    Text("Limit 5000").tag(5000)
+                }
+                .labelsHidden()
+                .frame(width: 96)
+
+                Menu("Export") {
+                    Button("CSV…") { saveExport(format: "csv", ext: "csv") }
+                    Button("JSON…") { saveExport(format: "json", ext: "json") }
+                    Button("Markdown…") { saveExport(format: "markdown", ext: "md") }
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .disabled(state.lastResultHandle == 0)
+
                 Button("Beautify ⌘I") { state.beautifyCurrentSQL() }
-                    .buttonStyle(NeutralOutlineButtonStyle())
+                    .buttonStyle(NeutralOutlineButtonStyle(theme: t))
                 Button("Run Current ⌘↩") { state.runCurrentSQL() }
-                    .buttonStyle(NeutralOutlineButtonStyle())
+                    .buttonStyle(NeutralOutlineButtonStyle(theme: t))
             }
             .padding(.horizontal, 10)
             .frame(height: 32)
-            .background(QryBasePalette.darkToolbar)
-            .overlay(Rectangle().fill(QryBasePalette.darkBorder).frame(height: 1), alignment: .top)
-            .overlay(Rectangle().fill(QryBasePalette.darkBorder).frame(height: 1), alignment: .bottom)
+            .background(t.toolbar)
+            .overlay(Rectangle().fill(t.border).frame(height: 1), alignment: .top)
+            .overlay(Rectangle().fill(t.border).frame(height: 1), alignment: .bottom)
 
             denseZebraGrid
         }
@@ -630,32 +1014,34 @@ struct WorkspaceView: View {
                 ForEach(RightInspectorTab.allCases, id: \.self) { tab in
                     Button(tab.rawValue) { state.rightTab = tab }
                         .font(.system(size: 11.5, weight: state.rightTab == tab ? .semibold : .regular))
-                        .foregroundStyle(state.rightTab == tab ? QryBasePalette.darkText : QryBasePalette.darkMuted)
+                        .foregroundStyle(state.rightTab == tab ? t.text : t.muted)
                         .frame(maxWidth: .infinity)
                         .frame(height: 22)
-                        .background(state.rightTab == tab ? QryBasePalette.darkBorder : Color.clear)
+                        .background(state.rightTab == tab ? t.border : Color.clear)
                         .cornerRadius(5)
                         .buttonStyle(.plain)
                 }
             }
             .padding(6)
 
-            HStack(spacing: 6) {
-                Image(systemName: "magnifyingglass")
-                    .font(.system(size: 11))
-                    .foregroundStyle(QryBasePalette.darkMuted)
-                TextField("Search for field...", text: $fieldSearch)
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(QryBasePalette.darkText)
+            if state.rightTab == .details {
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 11))
+                        .foregroundStyle(t.muted)
+                    TextField("Search for field...", text: $fieldSearch)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(t.text)
+                }
+                .padding(.horizontal, 8)
+                .frame(height: 24)
+                .background(t.canvas)
+                .overlay(RoundedRectangle(cornerRadius: 5).stroke(t.border, lineWidth: 1))
+                .cornerRadius(5)
+                .padding(.horizontal, 8)
+                .padding(.bottom, 8)
             }
-            .padding(.horizontal, 8)
-            .frame(height: 24)
-            .background(QryBasePalette.darkCanvas)
-            .overlay(RoundedRectangle(cornerRadius: 5).stroke(QryBasePalette.darkBorder, lineWidth: 1))
-            .cornerRadius(5)
-            .padding(.horizontal, 8)
-            .padding(.bottom, 8)
 
             ScrollView {
                 if state.rightTab == .details {
@@ -665,30 +1051,40 @@ struct WorkspaceView: View {
                 }
             }
         }
-        .frame(width: 210)
-        .background(QryBasePalette.darkPanel)
+        .frame(width: 220)
+        .background(t.panel)
     }
 
     private var detailsInspectorBody: some View {
         VStack(alignment: .leading, spacing: 10) {
             if let rowIdx = state.selectedRowIndex, rowIdx < state.currentRows.count {
-                ForEach(Array(state.currentColumns.enumerated()), id: \.offset) { colIdx, col in
+                ForEach(state.currentColumns.indices, id: \.self) { colIdx in
+                    let col = state.currentColumns[colIdx]
                     if fieldSearch.isEmpty || col.name.localizedCaseInsensitiveContains(fieldSearch) {
+                        let key = StagedCellKey(rowIndex: rowIdx, colName: col.name)
+                        let stagedVal = state.stagedCells[key]
+                        let cell = colIdx < state.currentRows[rowIdx].count
+                            ? state.currentRows[rowIdx][colIdx]
+                            : CoreViewportCell(null: true, text: "NULL")
                         inspectorField(
-                            label: col.name,
-                            value: colIdx < state.currentRows[rowIdx].count ? state.currentRows[rowIdx][colIdx].text : "NULL"
+                            label: stagedVal != nil ? "\(col.name) (staged)" : col.name,
+                            value: stagedVal ?? cell.text,
+                            muted: stagedVal == nil && cell.null,
+                            staged: stagedVal != nil
                         )
                     }
                 }
             } else if let tbl = state.schema?.tables.first(where: { $0.name == state.activeTable }), let st = tbl.stats {
+                inspectorField(label: "table", value: tbl.name)
+                inspectorField(label: "columns", value: "\(tbl.columns.count)")
                 inspectorField(label: "data_size", value: ByteCountFormatter.string(fromByteCount: Int64(st.data_size_bytes), countStyle: .file))
                 inspectorField(label: "index_size", value: ByteCountFormatter.string(fromByteCount: Int64(st.index_size_bytes), countStyle: .file))
                 inspectorField(label: "total_size", value: ByteCountFormatter.string(fromByteCount: Int64(st.total_size_bytes), countStyle: .file))
                 inspectorField(label: "comment", value: st.comment ?? "EMPTY", muted: st.comment == nil)
             } else {
-                Text("No row selected")
+                Text("Select a row to inspect fields")
                     .font(.system(size: 12))
-                    .foregroundStyle(QryBasePalette.darkMuted)
+                    .foregroundStyle(t.muted)
                     .frame(maxWidth: .infinity, alignment: .center)
                     .padding(.top, 40)
             }
@@ -696,18 +1092,19 @@ struct WorkspaceView: View {
         .padding(.horizontal, 10)
     }
 
-    private func inspectorField(label: String, value: String, muted: Bool = false) -> some View {
+    private func inspectorField(label: String, value: String, muted: Bool = false, staged: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(label)
                 .font(.system(size: 11, design: .monospaced))
-                .foregroundStyle(QryBasePalette.darkMuted)
+                .foregroundStyle(staged ? Color(hex: 0xD97706) : t.muted)
             Text(value)
                 .font(.system(size: 12, design: .monospaced))
-                .foregroundStyle(muted ? QryBasePalette.darkNull : QryBasePalette.darkText)
+                .foregroundStyle(muted ? t.nullText : t.text)
+                .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(6)
-                .background(QryBasePalette.darkCanvas)
-                .overlay(RoundedRectangle(cornerRadius: 4).stroke(QryBasePalette.darkBorder, lineWidth: 1))
+                .background(staged ? QryBasePalette.diffEditBg : t.canvas)
+                .overlay(RoundedRectangle(cornerRadius: 4).stroke(t.border, lineWidth: 1))
                 .cornerRadius(4)
         }
     }
@@ -716,15 +1113,75 @@ struct WorkspaceView: View {
         VStack(alignment: .leading, spacing: 10) {
             Text("QryBase Assistant (BYOK)")
                 .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(QryBasePalette.darkText)
-            Text("Schema-only context · Zero row data sent without explicit consent.")
-                .font(.system(size: 11))
-                .foregroundStyle(QryBasePalette.darkMuted)
-            Button("Insert Sample Revenue SQL") {
-                state.openSqlTab()
+                .foregroundStyle(t.text)
+
+            Picker("Provider", selection: $state.aiProvider) {
+                ForEach(AiProviderChoice.allCases, id: \.self) { p in
+                    Text(p.rawValue).tag(p)
+                }
             }
-            .buttonStyle(NeutralOutlineButtonStyle())
+            .labelsHidden()
+
+            HStack {
+                Text("Privacy:")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(t.muted)
+                Picker("Privacy", selection: $state.aiPrivacy) {
+                    ForEach(AiPrivacyChoice.allCases, id: \.self) { p in
+                        Text(p.rawValue).tag(p)
+                    }
+                }
+                .labelsHidden()
+            }
+
+            TextField("Ask for SQL (e.g. count users by role)", text: $state.aiPrompt, axis: .vertical)
+                .textFieldStyle(.plain)
+                .font(.system(size: 11.5))
+                .padding(6)
+                .frame(minHeight: 54, alignment: .topLeading)
+                .background(t.canvas)
+                .overlay(RoundedRectangle(cornerRadius: 5).stroke(t.border, lineWidth: 1))
+                .cornerRadius(5)
+
+            Button("Generate SQL") {
+                state.generateAssistantResponse()
+            }
+            .buttonStyle(NeutralOutlineButtonStyle(theme: t))
+            .disabled(state.aiPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+            if !state.aiResponse.isEmpty {
+                Text(state.aiResponse)
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(t.text)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(8)
+                    .background(t.canvas)
+                    .overlay(RoundedRectangle(cornerRadius: 5).stroke(t.border, lineWidth: 1))
+                    .cornerRadius(5)
+
+                Button("Open in SQL Editor") {
+                    state.openSqlTab(withSQL: state.aiResponse)
+                }
+                .buttonStyle(NeutralOutlineButtonStyle(theme: t))
+            }
         }
         .padding(10)
+    }
+
+    private func saveExport(format: String, ext: String) {
+        guard let output = state.exportCurrentResult(format: format) else { return }
+        let panel = NSSavePanel()
+        panel.title = "Export Result as \(format.uppercased())"
+        panel.nameFieldStringValue = "\(state.activeTable ?? "query_result").\(ext)"
+        panel.allowedContentTypes = [.plainText]
+        if panel.runModal() == .OK, let url = panel.url {
+            do {
+                try output.write(to: url, atomically: true, encoding: .utf8)
+                state.setStatus("Exported \(format.uppercased()) to \(url.lastPathComponent)")
+            } catch {
+                state.setError("Export failed: \(error.localizedDescription)")
+            }
+        }
     }
 }

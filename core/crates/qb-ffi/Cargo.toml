@@ -17,6 +17,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 qb-compare.workspace = true
 qb-core.workspace = true
 qb-driver-postgres.workspace = true
+qb-driver-redis.workspace = true
 qb-driver-sqlite.workspace = true
 qb-export.workspace = true
 qb-foreign-import.workspace = true

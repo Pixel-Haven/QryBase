@@ -1,4 +1,5 @@
 use crate::lexer::{SqlDialect, SqlTokenKind, tokenize};
+use crate::splitter::split_statements;
 use qb_core::SafeModeLevel;
 use serde::{Deserialize, Serialize};
 
@@ -30,31 +31,84 @@ pub struct SafeModeAssessment {
     pub reason: String,
 }
 
-/// Classify a SQL statement and evaluate it against [`SafeModeLevel`].
+fn class_rank(c: StatementSafetyClass) -> u8 {
+    match c {
+        StatementSafetyClass::ReadOnly => 0,
+        StatementSafetyClass::MutatingWithWhere => 1,
+        StatementSafetyClass::Ddl => 2,
+        StatementSafetyClass::MutatingWithoutWhere => 3,
+        StatementSafetyClass::Destructive => 4,
+    }
+}
+
+/// Classify a SQL statement (or multi-statement script) and evaluate it against [`SafeModeLevel`].
+/// Always returns the strictest risk assessment across all statements in `sql` so a compound
+/// script such as `SELECT 1; DROP TABLE users;` can never bypass Safe Mode.
 #[must_use]
 pub fn evaluate_safe_mode(
     sql: &str,
     level: SafeModeLevel,
     dialect: SqlDialect,
 ) -> SafeModeAssessment {
+    let stmts = split_statements(sql, dialect);
+    if stmts.is_empty() {
+        return evaluate_single_statement(sql, level, dialect);
+    }
+
+    let mut strictest = evaluate_single_statement(&stmts[0].text, level, dialect);
+    for stmt in stmts.iter().skip(1) {
+        let candidate = evaluate_single_statement(&stmt.text, level, dialect);
+        if class_rank(candidate.safety_class) > class_rank(strictest.safety_class) {
+            strictest = candidate;
+        }
+    }
+    strictest
+}
+
+fn evaluate_single_statement(
+    sql: &str,
+    level: SafeModeLevel,
+    dialect: SqlDialect,
+) -> SafeModeAssessment {
     let tokens = tokenize(sql, dialect);
-    let words: Vec<String> = tokens
+    let non_ws: Vec<_> = tokens
         .iter()
         .filter(|t| !matches!(t.kind, SqlTokenKind::Whitespace | SqlTokenKind::Comment))
+        .collect();
+    let words: Vec<String> = non_ws
+        .iter()
         .map(|t| t.slice(sql).to_ascii_uppercase())
         .collect();
 
     let first = words.first().map(String::as_str).unwrap_or("");
-    let has_where = words.iter().any(|w| w == "WHERE");
+    let has_where = non_ws
+        .iter()
+        .any(|t| t.kind == SqlTokenKind::Keyword && t.slice(sql).eq_ignore_ascii_case("WHERE"));
+    let has_assignment = non_ws
+        .iter()
+        .any(|t| t.kind == SqlTokenKind::Operator && t.slice(sql) == "=");
 
     let (safety_class, reason) = match first {
-        "" | "SELECT" | "SHOW" | "EXPLAIN" | "DESCRIBE" | "DESC" | "PRAGMA" | "VALUES" => {
+        "" | "SELECT" | "SHOW" | "EXPLAIN" | "DESCRIBE" | "DESC" | "VALUES" => {
             (StatementSafetyClass::ReadOnly, "Read-only query".to_owned())
         }
-        "WITH" => classify_cte(&words),
-        "INSERT" => (
+        "PRAGMA" => {
+            if has_assignment {
+                (
+                    StatementSafetyClass::Ddl,
+                    "PRAGMA assignment modifies database session or schema settings".to_owned(),
+                )
+            } else {
+                (
+                    StatementSafetyClass::ReadOnly,
+                    "Read-only PRAGMA query".to_owned(),
+                )
+            }
+        }
+        "WITH" => classify_cte(sql, &non_ws, has_where),
+        "INSERT" | "REPLACE" => (
             StatementSafetyClass::MutatingWithWhere,
-            "INSERT statement modifies table data".to_owned(),
+            format!("{first} statement modifies table data"),
         ),
         "UPDATE" => {
             if has_where {
@@ -86,7 +140,7 @@ pub fn evaluate_safe_mode(
             StatementSafetyClass::Destructive,
             format!("{first} permanently destroys data or schema objects"),
         ),
-        "ALTER" | "CREATE" | "GRANT" | "REVOKE" | "RENAME" => (
+        "ALTER" | "CREATE" | "GRANT" | "REVOKE" | "RENAME" | "ATTACH" | "DETACH" | "VACUUM" => (
             StatementSafetyClass::Ddl,
             format!("{first} modifies database schema or permissions"),
         ),
@@ -109,10 +163,16 @@ pub fn evaluate_safe_mode(
     }
 }
 
-fn classify_cte(words: &[String]) -> (StatementSafetyClass, String) {
-    let has_where = words.iter().any(|w| w == "WHERE");
-    for w in words {
-        match w.as_str() {
+fn classify_cte(
+    sql: &str,
+    non_ws: &[&crate::lexer::SqlToken],
+    has_where: bool,
+) -> (StatementSafetyClass, String) {
+    for tok in non_ws {
+        if tok.kind != SqlTokenKind::Keyword {
+            continue;
+        }
+        match tok.slice(sql).to_ascii_uppercase().as_str() {
             "DELETE" => {
                 return if has_where {
                     (
@@ -183,5 +243,31 @@ mod tests {
         );
         assert_eq!(upd.safety_class, StatementSafetyClass::MutatingWithWhere);
         assert_eq!(upd.action, SafeModeAction::Confirm);
+    }
+
+    #[test]
+    fn safe_mode_blocks_multi_statement_piggybacked_drop_and_pragma_writes() {
+        let piggy = evaluate_safe_mode(
+            "SELECT 1; DROP TABLE users;",
+            SafeModeLevel::Guarded,
+            SqlDialect::Sqlite,
+        );
+        assert_eq!(piggy.safety_class, StatementSafetyClass::Destructive);
+        assert_eq!(piggy.action, SafeModeAction::RequireBiometric);
+
+        let pragma_read = evaluate_safe_mode(
+            "PRAGMA table_info(users);",
+            SafeModeLevel::Guarded,
+            SqlDialect::Sqlite,
+        );
+        assert_eq!(pragma_read.safety_class, StatementSafetyClass::ReadOnly);
+
+        let pragma_write = evaluate_safe_mode(
+            "PRAGMA writable_schema = ON;",
+            SafeModeLevel::Guarded,
+            SqlDialect::Sqlite,
+        );
+        assert_eq!(pragma_write.safety_class, StatementSafetyClass::Ddl);
+        assert_eq!(pragma_write.action, SafeModeAction::RequireBiometric);
     }
 }

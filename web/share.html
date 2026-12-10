@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>QryBase Share Viewer — share.qrybase.dev</title>
-  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="styles.css?v=2">
 </head>
 <body>
   <header class="topbar">
@@ -18,21 +18,24 @@
   </header>
 
   <main class="container" style="padding-top:28px;">
-    <div class="card" style="margin-bottom:18px;">
+    <form id="share-form" class="card" style="margin-bottom:18px;">
       <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;">
-        <input id="api-origin" class="input mono" style="flex:1;min-width:220px;" value="http://127.0.0.1:8080" placeholder="https://api.qrybase.dev or self-hosted origin">
-        <input id="share-token" class="input mono" style="flex:1;min-width:260px;" placeholder="43-char base62 share token">
-        <input id="share-password" type="password" class="input" style="width:180px;" placeholder="Password (optional)">
-        <button id="load-btn" class="btn btn-primary" type="button">Load Snapshot</button>
+        <input id="api-origin" class="input mono" style="flex:1;min-width:220px;" value="https://api.qrybase.dev" placeholder="https://api.qrybase.dev or self-hosted origin" aria-label="QryBase API Origin">
+        <input id="share-token" class="input mono" style="flex:1;min-width:260px;" placeholder="43-char base62 share token" aria-label="Share Token">
+        <input id="share-password" type="password" class="input" style="width:180px;" placeholder="Password (optional)" aria-label="Share Password">
+        <button id="load-btn" class="btn btn-primary" type="submit">Load Snapshot</button>
       </div>
       <p id="status-line" class="mono" style="margin:10px 0 0;color:var(--qb-muted);font-size:12px;">
         Enter a share token or open /s/&lt;token&gt; to view SQL and result rows safely (never auto-executes).
       </p>
-    </div>
+    </form>
 
     <section id="snapshot-view" style="display:none;">
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
-        <h2 id="share-title" style="margin:0;font-size:20px;"></h2>
+      <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;margin-bottom:12px;">
+        <div>
+          <h2 id="share-title" style="margin:0;font-size:20px;"></h2>
+          <div id="share-meta" class="mono" style="margin-top:4px;font-size:11.5px;color:var(--qb-muted);"></div>
+        </div>
         <div style="display:flex;gap:8px;">
           <button id="download-csv-btn" class="btn" type="button">Export CSV</button>
           <button id="report-btn" class="btn" type="button" style="color:var(--qb-prod-accent);">Report Leak</button>

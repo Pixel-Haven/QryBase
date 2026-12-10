@@ -47,6 +47,7 @@ qb-account = { path = "core/crates/qb-account" }
 qb-mcp = { path = "core/crates/qb-mcp" }
 qb-driver-sqlite = { path = "core/crates/drivers/sqlite" }
 qb-driver-postgres = { path = "core/crates/drivers/postgres" }
+qb-driver-redis = { path = "core/crates/drivers/redis" }
 aws-lc-rs = "1.13"
 base64 = "0.22"
 reqwest = { version = "0.12", default-features = false, features = ["json", "http2", "charset", "rustls-tls-native-roots-no-provider"] }
