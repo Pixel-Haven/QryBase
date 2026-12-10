@@ -15,36 +15,6 @@
 
   let lastSnapshot = null;
 
-  // Smart default API origin: query param > share.qrybase.dev -> api.qrybase.dev > same-origin (self-hosted) > localhost dev
-  const params = new URLSearchParams(window.location.search);
-  const pathMatch = window.location.pathname.match(/\/s\/([0-9A-Za-z]{43})/);
-  const initialToken = pathMatch ? pathMatch[1] : (params.get("token") || "");
-  if (params.get("origin")) {
-    originEl.value = params.get("origin");
-  } else if (window.location.hostname === "share.qrybase.dev") {
-    originEl.value = "https://api.qrybase.dev";
-  } else if (window.location.protocol === "http:" || window.location.protocol === "https:") {
-    originEl.value = window.location.origin;
-  } else {
-    originEl.value = "http://127.0.0.1:8080";
-  }
-  if (initialToken) tokenEl.value = initialToken;
-
-  function setStatus(message, isError = false) {
-    statusEl.textContent = message;
-    statusEl.style.color = isError ? "var(--qb-prod-accent)" : "var(--qb-muted)";
-  }
-
-  async function safeParseJSON(resp) {
-    const text = await resp.text();
-    if (!text) return null;
-    try {
-      return JSON.parse(text);
-    } catch {
-      return { detail: text.slice(0, 200) };
-    }
-  }
-
   function validateOrigin(raw) {
     const trimmed = (raw || "").trim().replace(/\/+$/, "");
     let u;
@@ -62,6 +32,62 @@
       return null;
     }
     return u.origin;
+  }
+
+  function defaultOriginForHost() {
+    const host = window.location.hostname.toLowerCase();
+    if (host === "share.qrybase.dev" || host === "qrybase.dev") {
+      return "https://api.qrybase.dev";
+    }
+    if (window.location.protocol === "http:" || window.location.protocol === "https:") {
+      return window.location.origin;
+    }
+    return "http://127.0.0.1:8080";
+  }
+
+  // Extract token from /s/<token>, ?token=, or #token= and scrub sensitive query/hash params from URL
+  const params = new URLSearchParams(window.location.search);
+  const hashParams = new URLSearchParams((window.location.hash || "").replace(/^#/, ""));
+  const pathMatch = window.location.pathname.match(/\/s\/([0-9A-Za-z]{43})/);
+  const initialToken = (pathMatch ? pathMatch[1] : (params.get("token") || hashParams.get("token") || "")).trim();
+  const rawQueryOrigin = params.get("origin");
+  const queryOrigin = rawQueryOrigin ? validateOrigin(rawQueryOrigin) : null;
+  const defaultOrigin = defaultOriginForHost();
+
+  // Scrub ?token= / #token= from address bar immediately so tokens do not persist in browser history
+  if (params.has("token") || hashParams.has("token")) {
+    const cleanParams = new URLSearchParams(window.location.search);
+    cleanParams.delete("token");
+    const qs = cleanParams.toString();
+    const cleanUrl = `${window.location.pathname}${qs ? `?${qs}` : ""}`;
+    window.history.replaceState({}, document.title, cleanUrl);
+  }
+
+  const requiresOriginConfirmation = Boolean(queryOrigin && queryOrigin !== defaultOrigin);
+  if (queryOrigin) {
+    originEl.value = queryOrigin;
+  } else {
+    originEl.value = defaultOrigin;
+  }
+  if (initialToken) tokenEl.value = initialToken;
+
+  function setStatus(message, isError = false) {
+    statusEl.textContent = message;
+    statusEl.style.color = isError ? "var(--qb-prod-accent)" : "var(--qb-muted)";
+  }
+
+  // Clear password whenever user switches token or API origin to prevent accidental credential reuse
+  originEl.addEventListener("input", () => { pwEl.value = ""; });
+  tokenEl.addEventListener("input", () => { pwEl.value = ""; });
+
+  async function safeParseJSON(resp) {
+    const text = await resp.text();
+    if (!text) return null;
+    try {
+      return JSON.parse(text);
+    } catch {
+      return { detail: text.slice(0, 200) };
+    }
   }
 
   async function loadSnapshot(event) {
@@ -104,6 +130,7 @@
         return;
       }
       lastSnapshot = data;
+      pwEl.value = "";
       renderSnapshot(data);
       setStatus(`Loaded ${data.snapshot.rows.length} rows (${data.snapshot.columns.length} columns).`);
     } catch (err) {
@@ -187,7 +214,7 @@
     a.href = url;
     a.download = `${safeName}.csv`;
     a.click();
-    URL.revokeObjectURL(url);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   });
 
   reportBtn.addEventListener("click", async () => {
@@ -217,5 +244,11 @@
   });
 
   formEl.addEventListener("submit", loadSnapshot);
-  if (initialToken) loadSnapshot();
+  if (rawQueryOrigin && !queryOrigin) {
+    setStatus("Ignored invalid ?origin= parameter; using default server origin.", true);
+  } else if (requiresOriginConfirmation) {
+    setStatus(`Link requests external server origin ${queryOrigin}. Verify it above and click "Load Snapshot" to confirm.`);
+  } else if (initialToken) {
+    loadSnapshot();
+  }
 })();

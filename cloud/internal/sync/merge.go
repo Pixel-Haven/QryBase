@@ -39,6 +39,8 @@ var forbiddenSecretSubstrings = []string{
 	"passphrase",
 	"private_key",
 	"privatekey",
+	"ssh_key",
+	"sshkey",
 	"secret",
 	"access_token",
 	"refresh_token",
@@ -46,6 +48,9 @@ var forbiddenSecretSubstrings = []string{
 	"api_key",
 	"apikey",
 	"token",
+	"bearer",
+	"signing_key",
+	"recovery_key",
 }
 
 // ContainsSecretKey recursively checks whether any JSON object key looks like a plaintext credential.
@@ -75,7 +80,7 @@ func ContainsSecretKey(val any) (string, bool) {
 }
 
 func isForbiddenSecretKey(key string) bool {
-	norm := strings.ToLower(strings.TrimSpace(key))
+	norm := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(key), "-", "_"))
 	// Allow explicit non-secret envelope reference identifiers (`secret_envelope_id`).
 	if norm == "secret_envelope_id" || norm == "has_password" || norm == "password_sync" || norm == "password_sync_enabled" {
 		return false

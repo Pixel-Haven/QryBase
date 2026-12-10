@@ -75,9 +75,24 @@ pub fn build_schema_only_prompt(
         ConsentDecision::Allowed => {}
     }
 
+    let trimmed_q = question.trim();
+    if trimmed_q.is_empty() {
+        return Err(QbError::new(
+            ErrorCode::InvalidArgument,
+            "AI question must not be empty",
+        ));
+    }
+
+    const MAX_PROMPT_BYTES: usize = 64 * 1024;
+    let clean_ident = |s: &str| -> String {
+        s.chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .collect()
+    };
+
     let mut prompt = format!(
         "You are QryBase Assistant. Generate clean SQL for schema `{}`.\nTables:\n",
-        schema.name
+        clean_ident(&schema.name)
     );
     for t in &schema.tables {
         let cols: Vec<String> = t
@@ -85,13 +100,23 @@ pub fn build_schema_only_prompt(
             .iter()
             .map(|c| {
                 let pk = if c.is_primary_key { " PK" } else { "" };
-                format!("{} {}{}", c.name, c.data_type, pk)
+                format!(
+                    "{} {}{}",
+                    clean_ident(&c.name),
+                    clean_ident(&c.data_type),
+                    pk
+                )
             })
             .collect();
-        prompt.push_str(&format!("- {} ({})\n", t.name, cols.join(", ")));
+        let line = format!("- {} ({})\n", clean_ident(&t.name), cols.join(", "));
+        if prompt.len().saturating_add(line.len()) + trimmed_q.len() + 64 > MAX_PROMPT_BYTES {
+            prompt.push_str("- ... (schema truncated to 64 KiB budget)\n");
+            break;
+        }
+        prompt.push_str(&line);
     }
     prompt.push_str("\nUser request: ");
-    prompt.push_str(question.trim());
+    prompt.push_str(trimmed_q);
     Ok(prompt)
 }
 

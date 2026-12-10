@@ -6,13 +6,33 @@
 
 use qb_core::SafeModeLevel;
 use qb_driver_sqlite::SqliteDriver;
-use qb_sql::{SqlDialect, StatementSafetyClass, evaluate_safe_mode};
-use serde::{Deserialize, Serialize};
+use qb_sql::{SqlDialect, StatementSafetyClass, evaluate_safe_mode, split_statements};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
+use std::collections::HashSet;
+use std::sync::mpsc;
+use std::time::Duration;
+
+/// Maximum serialized JSON payload returned by a single MCP query tool call (2 MiB).
+pub const MAX_MCP_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
+/// Maximum wall-clock duration allowed for a single read-only MCP SQL query before interruption.
+pub const MAX_MCP_QUERY_TIMEOUT: Duration = Duration::from_secs(5);
+/// Maximum number of rows permitted per MCP `run_read_query` call.
+pub const MAX_MCP_ROWS: usize = 1000;
+
+fn deserialize_explicit_id<'de, D>(deserializer: D) -> Result<Option<Value>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Value::deserialize(deserializer).map(Some)
+}
 
 #[derive(Debug, Deserialize)]
 pub struct JsonRpcRequest {
     pub jsonrpc: String,
+    /// `None` when `"id"` is omitted (JSON-RPC notification).
+    /// `Some(Value::Null)` when `"id": null` is explicitly present (request).
+    #[serde(default, deserialize_with = "deserialize_explicit_id")]
     pub id: Option<Value>,
     pub method: String,
     #[serde(default)]
@@ -35,11 +55,128 @@ pub struct JsonRpcError {
     pub message: String,
 }
 
+fn is_valid_jsonrpc_id(id: &Value) -> bool {
+    matches!(id, Value::Null | Value::String(_) | Value::Number(_))
+}
+
+fn is_valid_params_shape(params: &Value) -> bool {
+    matches!(params, Value::Null | Value::Object(_) | Value::Array(_))
+}
+
+/// Handle a raw parsed JSON-RPC 2.0 JSON value (single object or batch array) cleanly,
+/// returning `-32600 Invalid Request` for schema-invalid requests instead of `-32700 Parse error`.
+#[must_use]
+pub fn handle_mcp_json_value(driver: &SqliteDriver, raw: &Value) -> Option<Value> {
+    match raw {
+        Value::Object(_) => {
+            let resp = dispatch_single_value(driver, raw)?;
+            serde_json::to_value(resp).ok()
+        }
+        Value::Array(items) => {
+            if items.is_empty() {
+                return serde_json::to_value(rpc_err(
+                    Value::Null,
+                    -32600,
+                    "invalid request: empty JSON-RPC batch".to_owned(),
+                ))
+                .ok();
+            }
+            let mut responses = Vec::new();
+            for item in items {
+                if let Some(resp) = dispatch_single_value(driver, item)
+                    && let Ok(v) = serde_json::to_value(resp)
+                {
+                    responses.push(v);
+                }
+            }
+            if responses.is_empty() {
+                None
+            } else {
+                Some(Value::Array(responses))
+            }
+        }
+        _ => serde_json::to_value(rpc_err(
+            Value::Null,
+            -32600,
+            "invalid request: expected JSON object or batch array".to_owned(),
+        ))
+        .ok(),
+    }
+}
+
+fn dispatch_single_value(driver: &SqliteDriver, item: &Value) -> Option<JsonRpcResponse> {
+    let Some(obj) = item.as_object() else {
+        return Some(rpc_err(
+            Value::Null,
+            -32600,
+            "invalid request: expected JSON object".to_owned(),
+        ));
+    };
+    let raw_id = obj.get("id");
+    let response_id = raw_id
+        .filter(|v| is_valid_jsonrpc_id(v))
+        .cloned()
+        .unwrap_or(Value::Null);
+    if let Some(id_val) = raw_id
+        && !is_valid_jsonrpc_id(id_val)
+    {
+        return Some(rpc_err(
+            Value::Null,
+            -32600,
+            "invalid request: id must be string, number, or null".to_owned(),
+        ));
+    }
+    let req: JsonRpcRequest = match serde_json::from_value(item.clone()) {
+        Ok(r) => r,
+        Err(e) => {
+            return Some(rpc_err(
+                response_id,
+                -32600,
+                format!("invalid request: {e}"),
+            ));
+        }
+    };
+    handle_mcp_message(driver, &req)
+}
+
 /// Handle a single MCP JSON-RPC 2.0 message against an active database session.
 /// Returns `None` for JSON-RPC notifications (messages without an `id`, such as
 /// `notifications/initialized`) in accordance with the JSON-RPC 2.0 & MCP specifications.
 #[must_use]
 pub fn handle_mcp_message(driver: &SqliteDriver, req: &JsonRpcRequest) -> Option<JsonRpcResponse> {
+    if req.jsonrpc != "2.0" {
+        let id = req
+            .id
+            .as_ref()
+            .filter(|v| is_valid_jsonrpc_id(v))
+            .cloned()
+            .unwrap_or(Value::Null);
+        return Some(rpc_err(
+            id,
+            -32600,
+            format!(
+                "invalid request: unsupported jsonrpc version '{}'",
+                req.jsonrpc
+            ),
+        ));
+    }
+    if let Some(id_val) = &req.id
+        && !is_valid_jsonrpc_id(id_val)
+    {
+        return Some(rpc_err(
+            Value::Null,
+            -32600,
+            "invalid request: id must be string, number, or null".to_owned(),
+        ));
+    }
+    if !is_valid_params_shape(&req.params) {
+        let id = req.id.clone().unwrap_or(Value::Null);
+        return Some(rpc_err(
+            id,
+            -32600,
+            "invalid request: params must be an object or array".to_owned(),
+        ));
+    }
     // Per JSON-RPC 2.0 §4.1, any message omitting `id` is a notification and MUST receive no response.
     req.id.as_ref()?;
     Some(handle_mcp_request(driver, req))
@@ -48,7 +185,32 @@ pub fn handle_mcp_message(driver: &SqliteDriver, req: &JsonRpcRequest) -> Option
 /// Handle a single MCP JSON-RPC 2.0 request against an active database session.
 #[must_use]
 pub fn handle_mcp_request(driver: &SqliteDriver, req: &JsonRpcRequest) -> JsonRpcResponse {
-    let id = req.id.clone().unwrap_or(Value::Null);
+    let raw_id = req.id.clone().unwrap_or(Value::Null);
+    if !is_valid_jsonrpc_id(&raw_id) {
+        return rpc_err(
+            Value::Null,
+            -32600,
+            "invalid request: id must be string, number, or null".to_owned(),
+        );
+    }
+    if req.jsonrpc != "2.0" {
+        return rpc_err(
+            raw_id,
+            -32600,
+            format!(
+                "invalid request: unsupported jsonrpc version '{}'",
+                req.jsonrpc
+            ),
+        );
+    }
+    if !is_valid_params_shape(&req.params) {
+        return rpc_err(
+            raw_id,
+            -32600,
+            "invalid request: params must be an object or array".to_owned(),
+        );
+    }
+    let id = raw_id;
     match req.method.as_str() {
         "initialize" => JsonRpcResponse {
             jsonrpc: "2.0",
@@ -82,18 +244,18 @@ pub fn handle_mcp_request(driver: &SqliteDriver, req: &JsonRpcRequest) -> JsonRp
                         "inputSchema": {
                             "type": "object",
                             "required": ["table"],
-                            "properties": { "table": { "type": "string" } }
+                            "properties": { "table": { "type": "string", "minLength": 1 } }
                         }
                     },
                     {
                         "name": "run_read_query",
-                        "description": "Execute a read-only SQL query. Mutating/DDL statements are blocked by Safe Mode.",
+                        "description": "Execute a single read-only SQL query. Mutating/DDL statements are blocked by Safe Mode.",
                         "inputSchema": {
                             "type": "object",
                             "required": ["sql"],
                             "properties": {
-                                "sql": { "type": "string" },
-                                "max_rows": { "type": "integer", "default": 100 }
+                                "sql": { "type": "string", "minLength": 1 },
+                                "max_rows": { "type": "integer", "minimum": 1, "maximum": 1000, "default": 100 }
                             }
                         }
                     }
@@ -115,11 +277,27 @@ pub fn handle_mcp_request(driver: &SqliteDriver, req: &JsonRpcRequest) -> JsonRp
 }
 
 fn handle_tool_call(driver: &SqliteDriver, id: Value, params: &Value) -> JsonRpcResponse {
-    let name = params.get("name").and_then(Value::as_str).unwrap_or("");
-    let args = params
-        .get("arguments")
-        .cloned()
-        .unwrap_or_else(|| json!({}));
+    let Some(params_obj) = params.as_object() else {
+        return rpc_err(id, -32602, "params must be an object".to_owned());
+    };
+    let Some(name) = params_obj.get("name").and_then(Value::as_str) else {
+        return rpc_err(
+            id,
+            -32602,
+            "missing or non-string required parameter 'name'".to_owned(),
+        );
+    };
+    let args = match params_obj.get("arguments") {
+        None | Some(Value::Null) => serde_json::Map::new(),
+        Some(Value::Object(map)) => map.clone(),
+        Some(_) => {
+            return rpc_err(
+                id,
+                -32602,
+                "parameter 'arguments' must be a JSON object".to_owned(),
+            );
+        }
+    };
 
     match name {
         "list_tables" => match driver.introspect_schema() {
@@ -140,43 +318,109 @@ fn handle_tool_call(driver: &SqliteDriver, id: Value, params: &Value) -> JsonRpc
             Err(e) => rpc_err(id, -32000, e.to_string()),
         },
         "describe_table" => {
-            let tbl = args.get("table").and_then(Value::as_str).unwrap_or("");
-            let normalized = tbl.strip_suffix(" (view)").unwrap_or(tbl);
+            let Some(tbl) = args.get("table").and_then(Value::as_str) else {
+                return rpc_err(
+                    id,
+                    -32602,
+                    "missing or non-string required argument 'table'".to_owned(),
+                );
+            };
+            if tbl.trim().is_empty() {
+                return rpc_err(id, -32602, "argument 'table' must not be empty".to_owned());
+            }
             match driver.introspect_schema() {
                 Ok(schema) => {
-                    if let Some(info) = schema.tables.into_iter().find(|t| t.name == normalized) {
-                        JsonRpcResponse {
+                    // Exact match on tables/views first so a real table ending with " (view)" still resolves.
+                    if let Some(info) = schema.tables.iter().find(|t| t.name == tbl) {
+                        return JsonRpcResponse {
                             jsonrpc: "2.0",
                             id,
                             result: Some(json!({
-                                "content": [{ "type": "text", "text": serde_json::to_string_pretty(&info).unwrap_or_default() }]
+                                "content": [{ "type": "text", "text": serde_json::to_string_pretty(info).unwrap_or_default() }]
                             })),
                             error: None,
-                        }
-                    } else if let Some(view) =
-                        schema.views.into_iter().find(|v| v.name == normalized)
-                    {
-                        JsonRpcResponse {
-                            jsonrpc: "2.0",
-                            id,
-                            result: Some(json!({
-                                "content": [{ "type": "text", "text": serde_json::to_string_pretty(&view).unwrap_or_default() }]
-                            })),
-                            error: None,
-                        }
-                    } else {
-                        rpc_err(id, -32004, format!("table or view not found: {tbl}"))
+                        };
                     }
+                    if let Some(view) = schema.views.iter().find(|v| v.name == tbl) {
+                        return JsonRpcResponse {
+                            jsonrpc: "2.0",
+                            id,
+                            result: Some(json!({
+                                "content": [{ "type": "text", "text": serde_json::to_string_pretty(view).unwrap_or_default() }]
+                            })),
+                            error: None,
+                        };
+                    }
+                    if let Some(stripped) = tbl.strip_suffix(" (view)") {
+                        if let Some(view) = schema.views.iter().find(|v| v.name == stripped) {
+                            return JsonRpcResponse {
+                                jsonrpc: "2.0",
+                                id,
+                                result: Some(json!({
+                                    "content": [{ "type": "text", "text": serde_json::to_string_pretty(view).unwrap_or_default() }]
+                                })),
+                                error: None,
+                            };
+                        }
+                        if let Some(info) = schema.tables.iter().find(|t| t.name == stripped) {
+                            return JsonRpcResponse {
+                                jsonrpc: "2.0",
+                                id,
+                                result: Some(json!({
+                                    "content": [{ "type": "text", "text": serde_json::to_string_pretty(info).unwrap_or_default() }]
+                                })),
+                                error: None,
+                            };
+                        }
+                    }
+                    rpc_err(id, -32004, format!("table or view not found: {tbl}"))
                 }
                 Err(e) => rpc_err(id, -32000, e.to_string()),
             }
         }
         "run_read_query" => {
-            let sql = args.get("sql").and_then(Value::as_str).unwrap_or("");
-            let max_rows = args
-                .get("max_rows")
-                .and_then(Value::as_u64)
-                .map_or(100, |v| usize::try_from(v).unwrap_or(1000).clamp(1, 1000));
+            let Some(sql) = args.get("sql").and_then(Value::as_str) else {
+                return rpc_err(
+                    id,
+                    -32602,
+                    "missing or non-string required argument 'sql'".to_owned(),
+                );
+            };
+            if sql.trim().is_empty() {
+                return rpc_err(id, -32602, "argument 'sql' must not be empty".to_owned());
+            }
+            let max_rows = match args.get("max_rows") {
+                None | Some(Value::Null) => 100usize,
+                Some(v) => match v.as_u64() {
+                    Some(n) if n >= 1 => {
+                        usize::try_from(n).unwrap_or(MAX_MCP_ROWS).min(MAX_MCP_ROWS)
+                    }
+                    _ => {
+                        return rpc_err(
+                            id,
+                            -32602,
+                            "argument 'max_rows' must be a positive integer".to_owned(),
+                        );
+                    }
+                },
+            };
+
+            let stmts = split_statements(sql, SqlDialect::Sqlite);
+            if stmts.is_empty() {
+                return rpc_err(
+                    id,
+                    -32602,
+                    "argument 'sql' contains no executable statement".to_owned(),
+                );
+            }
+            if stmts.len() > 1 {
+                return rpc_err(
+                    id,
+                    -32003,
+                    "Safe Mode blocked multi-statement MCP query: only a single read-only statement is allowed".to_owned(),
+                );
+            }
+
             let assessment = evaluate_safe_mode(sql, SafeModeLevel::Guarded, SqlDialect::Sqlite);
             if assessment.safety_class != StatementSafetyClass::ReadOnly {
                 return rpc_err(
@@ -188,10 +432,26 @@ fn handle_tool_call(driver: &SqliteDriver, id: Value, params: &Value) -> JsonRpc
                     ),
                 );
             }
-            match driver.execute_query(sql, Some(max_rows)) {
+
+            // Guard against runaway recursive CTEs / cross-joins with a bounded SQLite interrupt timer.
+            let interrupt = driver.interrupt_handle();
+            let (done_tx, done_rx) = mpsc::channel::<()>();
+            let watchdog = std::thread::spawn(move || {
+                if done_rx.recv_timeout(MAX_MCP_QUERY_TIMEOUT)
+                    == Err(mpsc::RecvTimeoutError::Timeout)
+                {
+                    interrupt.interrupt();
+                }
+            });
+            let exec_res = driver.execute_query(&stmts[0].text, Some(max_rows));
+            let _ = done_tx.send(());
+            let _ = watchdog.join();
+
+            match exec_res {
                 Ok(rs) => {
                     let unique_keys = unique_mcp_column_keys(&rs.columns);
                     let mut rows_json = Vec::with_capacity(rs.row_count);
+                    let mut approx_bytes = 2usize;
                     for r in 0..rs.row_count {
                         let mut obj = serde_json::Map::new();
                         for (c, key) in unique_keys.iter().enumerate() {
@@ -202,15 +462,40 @@ fn handle_tool_call(driver: &SqliteDriver, id: Value, params: &Value) -> JsonRpc
                                     Value::String(v.display_text())
                                 }
                             });
+                            approx_bytes = approx_bytes
+                                .saturating_add(key.len() + 6)
+                                .saturating_add(match &val {
+                                    Value::String(s) => s.len(),
+                                    _ => 4,
+                                });
+                            if approx_bytes > MAX_MCP_RESPONSE_BYTES {
+                                return rpc_err(
+                                    id,
+                                    -32000,
+                                    format!(
+                                        "MCP query response exceeds {MAX_MCP_RESPONSE_BYTES} byte safety limit; narrow your SELECT or lower max_rows"
+                                    ),
+                                );
+                            }
                             obj.insert(key.clone(), val);
                         }
                         rows_json.push(Value::Object(obj));
+                    }
+                    let serialized = serde_json::to_string_pretty(&rows_json).unwrap_or_default();
+                    if serialized.len() > MAX_MCP_RESPONSE_BYTES {
+                        return rpc_err(
+                            id,
+                            -32000,
+                            format!(
+                                "MCP query response exceeds {MAX_MCP_RESPONSE_BYTES} byte safety limit; narrow your SELECT or lower max_rows"
+                            ),
+                        );
                     }
                     JsonRpcResponse {
                         jsonrpc: "2.0",
                         id,
                         result: Some(json!({
-                            "content": [{ "type": "text", "text": serde_json::to_string_pretty(&rows_json).unwrap_or_default() }]
+                            "content": [{ "type": "text", "text": serialized }]
                         })),
                         error: None,
                     }
@@ -223,16 +508,19 @@ fn handle_tool_call(driver: &SqliteDriver, id: Value, params: &Value) -> JsonRpc
 }
 
 fn unique_mcp_column_keys(columns: &[qb_core::ColumnMeta]) -> Vec<String> {
-    let mut seen = std::collections::HashSet::with_capacity(columns.len());
+    // Reserve every explicit column name first so disambiguating duplicates never collides with
+    // a later column that is genuinely named `<col>_2`.
+    let reserved: HashSet<&str> = columns.iter().map(|c| c.name.as_str()).collect();
+    let mut used: HashSet<String> = HashSet::with_capacity(columns.len());
     let mut out = Vec::with_capacity(columns.len());
     for col in columns {
-        if seen.insert(col.name.clone()) {
+        if used.insert(col.name.clone()) {
             out.push(col.name.clone());
         } else {
             let mut n = 2usize;
             loop {
                 let candidate = format!("{}_{n}", col.name);
-                if seen.insert(candidate.clone()) {
+                if !reserved.contains(candidate.as_str()) && used.insert(candidate.clone()) {
                     out.push(candidate);
                     break;
                 }
@@ -295,25 +583,44 @@ mod tests {
         let piggy_blocked = handle_mcp_request(&drv, &piggy_req);
         assert_eq!(piggy_blocked.error.unwrap().code, -32003);
 
-        // MCP notifications (no id) must produce NO response.
-        let notif = JsonRpcRequest {
+        // PRAGMA write via function-call syntax must be blocked!
+        let pragma_req = JsonRpcRequest {
             jsonrpc: "2.0".to_owned(),
-            id: None,
-            method: "notifications/initialized".to_owned(),
-            params: json!({}),
+            id: Some(json!(30)),
+            method: "tools/call".to_owned(),
+            params: json!({ "name": "run_read_query", "arguments": { "sql": "PRAGMA journal_mode(wal);" } }),
         };
+        assert_eq!(
+            handle_mcp_request(&drv, &pragma_req).error.unwrap().code,
+            -32003
+        );
+
+        // MCP notifications (omitted id) must produce NO response.
+        let notif: JsonRpcRequest = serde_json::from_value(
+            json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+        )
+        .unwrap();
         assert!(handle_mcp_message(&drv, &notif).is_none());
 
-        // MCP ping returns empty object result.
-        let ping = JsonRpcRequest {
-            jsonrpc: "2.0".to_owned(),
-            id: Some(json!(4)),
-            method: "ping".to_owned(),
-            params: json!({}),
-        };
-        assert!(handle_mcp_request(&drv, &ping).error.is_none());
+        // Explicit `"id": null` is NOT a notification per JSON-RPC 2.0.
+        let null_id_val = json!({"jsonrpc": "2.0", "id": null, "method": "ping"});
+        let null_id_resp = handle_mcp_json_value(&drv, &null_id_val).unwrap();
+        assert_eq!(null_id_resp["id"], Value::Null);
+        assert!(null_id_resp.get("error").is_none());
 
-        // describe_table must also support views listed by list_tables.
+        // Bad jsonrpc version or invalid id type returns -32600.
+        let bad_ver = json!({"jsonrpc": "1.0", "id": 1, "method": "ping"});
+        assert_eq!(
+            handle_mcp_json_value(&drv, &bad_ver).unwrap()["error"]["code"],
+            -32600
+        );
+        let bad_id = json!({"jsonrpc": "2.0", "id": [1, 2], "method": "ping"});
+        assert_eq!(
+            handle_mcp_json_value(&drv, &bad_id).unwrap()["error"]["code"],
+            -32600
+        );
+
+        // describe_table must support views listed by list_tables.
         let desc_view = JsonRpcRequest {
             jsonrpc: "2.0".to_owned(),
             id: Some(json!(5)),
@@ -330,31 +637,28 @@ mod tests {
                 .contains("active_users")
         );
 
-        // max_rows: 0 must clamp safely to 1 (never returning 0 rows unexpectedly).
-        let read_zero = JsonRpcRequest {
-            jsonrpc: "2.0".to_owned(),
-            id: Some(json!(6)),
-            method: "tools/call".to_owned(),
-            params: json!({ "name": "run_read_query", "arguments": { "sql": "SELECT * FROM users;", "max_rows": 0 } }),
-        };
-        let read_res = handle_mcp_request(&drv, &read_zero);
-        assert!(read_res.error.is_none());
-        assert!(
-            read_res
-                .result
-                .unwrap()
-                .to_string()
-                .contains("maya@pixelhaven.dev")
-        );
+        // Invalid max_rows (0, negative, non-integer) returns -32602.
+        for bad_max in [json!(0), json!(-5), json!("ten")] {
+            let bad_req = JsonRpcRequest {
+                jsonrpc: "2.0".to_owned(),
+                id: Some(json!(6)),
+                method: "tools/call".to_owned(),
+                params: json!({ "name": "run_read_query", "arguments": { "sql": "SELECT * FROM users;", "max_rows": bad_max } }),
+            };
+            assert_eq!(
+                handle_mcp_request(&drv, &bad_req).error.unwrap().code,
+                -32602
+            );
+        }
 
-        // Duplicate JOIN column names must be disambiguated instead of silently overwritten.
+        // Duplicate JOIN column names must be disambiguated without colliding with explicit `id_2`.
         let dup_req = JsonRpcRequest {
             jsonrpc: "2.0".to_owned(),
             id: Some(json!(7)),
             method: "tools/call".to_owned(),
             params: json!({
                 "name": "run_read_query",
-                "arguments": { "sql": "SELECT u1.id, u2.id FROM users u1 JOIN users u2 ON u1.id = u2.id;" }
+                "arguments": { "sql": "SELECT u1.id AS id, u2.id AS id, 99 AS id_2 FROM users u1 JOIN users u2 ON u1.id = u2.id;" }
             }),
         };
         let dup_res = handle_mcp_request(&drv, &dup_req);
@@ -363,7 +667,17 @@ mod tests {
             .as_str()
             .unwrap()
             .to_owned();
-        assert!(dup_text.contains("\"id\""));
-        assert!(dup_text.contains("\"id_2\""));
+        let parsed: Vec<serde_json::Map<String, Value>> = serde_json::from_str(&dup_text).unwrap();
+        assert_eq!(parsed[0].get("id_2").and_then(Value::as_str), Some("99"));
+        assert_eq!(parsed[0].get("id_3").and_then(Value::as_str), Some("1"));
+
+        // JSON-RPC batch array returns array of responses (skipping notifications).
+        let batch = json!([
+            {"jsonrpc": "2.0", "method": "notifications/initialized"},
+            {"jsonrpc": "2.0", "id": 11, "method": "ping"}
+        ]);
+        let batch_out = handle_mcp_json_value(&drv, &batch).unwrap();
+        assert_eq!(batch_out.as_array().unwrap().len(), 1);
+        assert_eq!(batch_out[0]["id"], json!(11));
     }
 }

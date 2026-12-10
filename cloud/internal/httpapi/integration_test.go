@@ -62,7 +62,8 @@ func setupPostgresEnv(t *testing.T, profile config.Profile, rateLimit int) *test
 	}
 
 	if _, err := pool.Exec(ctx, `
-		TRUNCATE accounts, account_identities, bootstrap_claims, oauth_auth_codes, oauth_refresh_tokens,
+		TRUNCATE accounts, account_identities, bootstrap_claims, oauth_auth_codes,
+		         oauth_refresh_families, oauth_refresh_tokens,
 		         devices, teams, team_members, team_invitations, sync_scopes, sync_records,
 		         sync_stopped_devices, idempotency_keys, dpop_replay_nonces, shares, share_reports, audit_events
 		RESTART IDENTITY CASCADE
@@ -639,12 +640,23 @@ func TestEndToEndSelfHostedFlow(t *testing.T) {
 		t.Fatalf("expected 400 for invalid role, got %d %s", res.Status, string(res.Body))
 	}
 
-	res = env.doJSON(http.MethodPut, "/v2/sync/scopes/"+team.TeamId.String()+"/stopped", bearer, nil, api.SetScopeStoppedRequest{
+	stoppedPath := "/v2/sync/scopes/" + team.TeamId.String() + "/stopped"
+	// PUT stopped without DPoP MUST fail with 401 Unauthorized.
+	unauthStopped := env.doJSON(http.MethodPut, stoppedPath, bearer, nil, api.SetScopeStoppedRequest{
+		Reason:      "teammate_key_changed",
+		KeyDeviceId: &keyDevID,
+	})
+	if unauthStopped.Status != http.StatusUnauthorized {
+		t.Fatalf("expected 401 on PUT stopped without DPoP, got %d", unauthStopped.Status)
+	}
+	res = env.doJSON(http.MethodPut, stoppedPath, bearer, map[string]string{
+		"DPoP": makeDPoP(http.MethodPut, stoppedPath),
+	}, api.SetScopeStoppedRequest{
 		Reason:      "teammate_key_changed",
 		KeyDeviceId: &keyDevID,
 	})
 	if res.Status != http.StatusOK {
-		t.Fatalf("PUT stopped failed: %d", res.Status)
+		t.Fatalf("PUT stopped failed: %d %s", res.Status, string(res.Body))
 	}
 	// Stopped device MUST be blocked from pushing to that team scope until cleared!
 	stoppedPushRes := env.doJSON(http.MethodPost, teamPushPath, bearer, map[string]string{
@@ -657,9 +669,26 @@ func TestEndToEndSelfHostedFlow(t *testing.T) {
 	if stoppedPushRes.Status != http.StatusForbidden {
 		t.Fatalf("expected 403 for stopped device pushing to team scope, got %d %s", stoppedPushRes.Status, string(stoppedPushRes.Body))
 	}
-	res = env.doJSON(http.MethodDelete, "/v2/sync/scopes/"+team.TeamId.String()+"/stopped", bearer, nil, nil)
+	res = env.doJSON(http.MethodDelete, stoppedPath, bearer, map[string]string{
+		"DPoP": makeDPoP(http.MethodDelete, stoppedPath),
+	}, nil)
 	if res.Status != http.StatusNoContent {
-		t.Fatalf("DELETE stopped failed: %d", res.Status)
+		t.Fatalf("DELETE stopped failed: %d %s", res.Status, string(res.Body))
+	}
+
+	// Non-member accessing team MUST get 404 (no cross-tenant UUID oracle).
+	outsiderTok, _ := env.signInPKCE("outsider@pixelhaven.dev")
+	outsiderRes := env.doJSON(http.MethodGet, "/v2/teams/"+team.TeamId.String(), outsiderTok.AccessToken, nil, nil)
+	if outsiderRes.Status != http.StatusNotFound {
+		t.Fatalf("expected 404 for non-member team lookup, got %d", outsiderRes.Status)
+	}
+
+	// Unknown JSON fields must be rejected with 400 Bad Request.
+	unknownFieldRes := env.doJSON(http.MethodPost, "/v2/teams", bearer, nil, map[string]any{
+		"name": "Extra", "slug": "extra-team", "evil_unknown": true,
+	})
+	if unknownFieldRes.Status != http.StatusBadRequest {
+		t.Fatalf("expected 400 on unknown JSON field, got %d", unknownFieldRes.Status)
 	}
 
 	// 7. Hosted Share Links (password, public fetch, report, revoke -> 410 Gone)
@@ -728,6 +757,7 @@ func TestSaasDeviceCapAndRateLimiting(t *testing.T) {
 	env := setupPostgresEnv(t, config.ProfileSaas, 100)
 	tok, _ := env.signInPKCE("pro@pixelhaven.dev")
 
+	var firstSaasDev api.Device
 	for i := range 4 {
 		res := env.doJSON(http.MethodPost, "/v2/devices", tok.AccessToken, nil, api.RegisterDeviceRequest{
 			MachineIdHash: "hmac-machine-saas-cap-000000000000" + string(rune('a'+i)),
@@ -737,12 +767,32 @@ func TestSaasDeviceCapAndRateLimiting(t *testing.T) {
 			AppVersion:    "1.0.0",
 			OsVersion:     "macOS 15",
 		})
+		if i == 0 && res.Status == http.StatusCreated {
+			_ = json.Unmarshal(res.Body, &firstSaasDev)
+		}
 		if i < 3 && res.Status != http.StatusCreated {
 			t.Fatalf("expected device %d to register, got %d", i+1, res.Status)
 		}
 		if i == 3 && res.Status != http.StatusForbidden {
 			t.Fatalf("expected 403 device_limit_reached on 4th device in saas mode, got %d", res.Status)
 		}
+	}
+
+	// SaaS unpaid account entitlement MUST fail closed to 0 paid features and <= 14-day lease.
+	offline := true
+	saasEntRes := env.doJSON(http.MethodPost, "/v2/devices/"+firstSaasDev.DeviceId.String()+"/entitlement", tok.AccessToken, nil, api.IssueEntitlementRequest{
+		OfflineRequested: &offline,
+	})
+	if saasEntRes.Status != http.StatusOK {
+		t.Fatalf("saas entitlement issue failed: %d %s", saasEntRes.Status, string(saasEntRes.Body))
+	}
+	var saasEnt api.EntitlementResponse
+	_ = json.Unmarshal(saasEntRes.Body, &saasEnt)
+	if len(saasEnt.Features) != 0 {
+		t.Fatalf("expected unpaid saas account to fail closed with 0 features, got %d", len(saasEnt.Features))
+	}
+	if saasEnt.ExpiresAt.Sub(saasEnt.IssuedAt) > entitlements.MaxOnlineLease+time.Minute {
+		t.Fatalf("expected unpaid saas account lease capped at 14 days, got %v", saasEnt.ExpiresAt.Sub(saasEnt.IssuedAt))
 	}
 
 	// Bootstrap endpoint must NOT be mounted in PROFILE=saas.

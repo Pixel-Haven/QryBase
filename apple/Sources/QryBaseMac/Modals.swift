@@ -1,6 +1,23 @@
 import AppKit
+import LocalAuthentication
 import QryBaseKit
 import SwiftUI
+
+private func requestBiometricOrDeviceAuth(reason: String, completion: @escaping @MainActor (Bool, String?) -> Void) {
+    let ctx = LAContext()
+    var authError: NSError?
+    if ctx.canEvaluatePolicy(.deviceOwnerAuthentication, error: &authError) {
+        ctx.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason) { success, err in
+            Task { @MainActor in
+                completion(success, err?.localizedDescription)
+            }
+        }
+    } else {
+        Task { @MainActor in
+            completion(false, authError?.localizedDescription ?? "Biometric/device authentication unavailable; type CONFIRM below.")
+        }
+    }
+}
 
 struct SelfHostServerSheet: View {
     @ObservedObject var state: QryBaseAppState
@@ -202,8 +219,14 @@ struct ImportConnectionsSheet: View {
 
 struct CommitPreviewSheet: View {
     @ObservedObject var state: QryBaseAppState
+    @State private var typedConfirm: String = ""
+    @State private var authFeedback: String = ""
 
     private var t: QryBaseTheme { state.theme }
+
+    private var requiresBiometric: Bool {
+        state.previewPlan?.strictest_safe_mode.action == "require_biometric"
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -214,7 +237,7 @@ struct CommitPreviewSheet: View {
             if let plan = state.previewPlan {
                 HStack(spacing: 8) {
                     Image(systemName: "shield.lefthalf.filled")
-                        .foregroundStyle(plan.strictest_safe_mode.action == "allow" ? QryBasePalette.brandEmerald : Color(hex: 0xD97706))
+                        .foregroundStyle(plan.strictest_safe_mode.action == "allow" ? t.emerald : Color(hex: 0xD97706))
                     Text("Safe Mode: \(plan.strictest_safe_mode.action.uppercased()) — \(plan.strictest_safe_mode.reason)")
                         .font(.system(size: 11.5))
                         .foregroundStyle(t.muted)
@@ -233,6 +256,18 @@ struct CommitPreviewSheet: View {
                 .cornerRadius(6)
             }
 
+            if requiresBiometric {
+                TextField("Type CONFIRM to authorize (or click Authenticate & Commit for Touch ID)", text: $typedConfirm)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(size: 12, design: .monospaced))
+            }
+
+            if !authFeedback.isEmpty {
+                Text(authFeedback)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(Color(hex: 0xE5484D))
+            }
+
             HStack {
                 Button("Discard All") {
                     state.discardStagedChanges()
@@ -240,9 +275,27 @@ struct CommitPreviewSheet: View {
                 }
                 Spacer()
                 Button("Cancel") { state.showCommitPreviewModal = false }
-                Button("Commit Transaction") { state.confirmCommitStaged() }
+                if requiresBiometric {
+                    Button(typedConfirm.trimmingCharacters(in: .whitespaces) == "CONFIRM" ? "Commit (Confirmed)" : "Authenticate & Commit") {
+                        if typedConfirm.trimmingCharacters(in: .whitespaces) == "CONFIRM" {
+                            state.confirmCommitStaged(biometricVerified: true)
+                        } else {
+                            requestBiometricOrDeviceAuth(reason: "Authorize QryBase Guarded Safe Mode commit") { ok, errMsg in
+                                if ok {
+                                    state.confirmCommitStaged(biometricVerified: true)
+                                } else {
+                                    authFeedback = errMsg ?? "Authentication cancelled."
+                                }
+                            }
+                        }
+                    }
                     .buttonStyle(.borderedProminent)
-                    .tint(state.activeConnection?.environment.accent ?? QryBasePalette.brandEmerald)
+                    .tint(Color(hex: 0xE5484D))
+                } else {
+                    Button("Commit Transaction") { state.confirmCommitStaged(biometricVerified: false) }
+                        .buttonStyle(.borderedProminent)
+                        .tint(state.activeConnection?.environment.accent ?? t.emerald)
+                }
             }
         }
         .padding(20)
@@ -253,8 +306,14 @@ struct CommitPreviewSheet: View {
 
 struct RawSQLSafeModeSheet: View {
     @ObservedObject var state: QryBaseAppState
+    @State private var typedConfirm: String = ""
+    @State private var authFeedback: String = ""
 
     private var t: QryBaseTheme { state.theme }
+
+    private var requiresBiometric: Bool {
+        state.pendingRawSafeMode?.action == "require_biometric"
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -285,6 +344,18 @@ struct RawSQLSafeModeSheet: View {
             .overlay(RoundedRectangle(cornerRadius: 6).stroke(t.border, lineWidth: 1))
             .cornerRadius(6)
 
+            if requiresBiometric {
+                TextField("Type CONFIRM to authorize (or click Authenticate & Execute for Touch ID)", text: $typedConfirm)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(size: 12, design: .monospaced))
+            }
+
+            if !authFeedback.isEmpty {
+                Text(authFeedback)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(Color(hex: 0xE5484D))
+            }
+
             HStack {
                 Spacer()
                 Button("Cancel") {
@@ -292,15 +363,84 @@ struct RawSQLSafeModeSheet: View {
                     state.pendingRawSQL = ""
                     state.pendingRawSafeMode = nil
                 }
-                Button("Approve & Execute") {
-                    state.confirmPendingRawSQL()
+                if requiresBiometric {
+                    Button(typedConfirm.trimmingCharacters(in: .whitespaces) == "CONFIRM" ? "Execute (Confirmed)" : "Authenticate & Execute") {
+                        if typedConfirm.trimmingCharacters(in: .whitespaces) == "CONFIRM" {
+                            state.confirmPendingRawSQL()
+                        } else {
+                            requestBiometricOrDeviceAuth(reason: "Authorize QryBase Guarded Safe Mode SQL execution") { ok, errMsg in
+                                if ok {
+                                    state.confirmPendingRawSQL()
+                                } else {
+                                    authFeedback = errMsg ?? "Authentication cancelled."
+                                }
+                            }
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(Color(hex: 0xE5484D))
+                } else {
+                    Button("Approve & Execute") {
+                        state.confirmPendingRawSQL()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(Color(hex: 0xE5484D))
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(Color(hex: 0xE5484D))
             }
         }
         .padding(20)
         .frame(width: 520)
+        .background(t.panel)
+    }
+}
+
+struct DeepLinkApprovalSheet: View {
+    @ObservedObject var state: QryBaseAppState
+
+    private var t: QryBaseTheme { state.theme }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                Image(systemName: "link.badge.plus")
+                    .font(.system(size: 18))
+                    .foregroundStyle(t.emerald)
+                Text("Approve External QryBase Link")
+                    .font(.headline)
+                    .foregroundStyle(t.text)
+            }
+
+            switch state.pendingDeepLink {
+            case .share(let token, let origin):
+                Text("An external link wants to open shared snapshot \(token.prefix(12))…")
+                    .font(.system(size: 12))
+                    .foregroundStyle(t.text)
+                if let origin {
+                    Text("This link also requests switching your QryBase Cloud server origin to:\n\(origin)")
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .foregroundStyle(Color(hex: 0xD97706))
+                }
+            case .connect(_, let preview):
+                Text("An external link wants to add a database connection:")
+                    .font(.system(size: 12))
+                    .foregroundStyle(t.text)
+                Text("\(preview.name) · \(preview.engine.displayName) · \(preview.subtitle)")
+                    .font(.system(size: 11.5, design: .monospaced))
+                    .foregroundStyle(t.muted)
+            case nil:
+                EmptyView()
+            }
+
+            HStack {
+                Spacer()
+                Button("Decline") { state.dismissPendingDeepLink() }
+                Button("Approve") { state.approvePendingDeepLink() }
+                    .buttonStyle(.borderedProminent)
+                    .tint(t.emerald)
+            }
+        }
+        .padding(20)
+        .frame(width: 460)
         .background(t.panel)
     }
 }
@@ -423,12 +563,15 @@ struct OpenDatabaseSheet: View {
                             .foregroundStyle(QryBasePalette.brandEmerald)
                     }
                 }
+                .listRowBackground(t.panel)
                 .contentShape(Rectangle())
                 .onTapGesture {
                     state.switchDatabase(db)
                     state.showOpenDatabaseModal = false
                 }
             }
+            .scrollContentBackground(.hidden)
+            .background(t.canvas)
             .frame(height: 180)
             HStack {
                 Button("Cancel") { state.showOpenDatabaseModal = false }
@@ -468,6 +611,7 @@ struct OpenAnythingSheet: View {
                         Spacer()
                         Text("\(tbl.columns.count) cols").font(.system(size: 11)).foregroundStyle(t.muted)
                     }
+                    .listRowBackground(t.panel)
                     .contentShape(Rectangle())
                     .onTapGesture {
                         state.openTableTab(tbl.name)
@@ -481,6 +625,7 @@ struct OpenAnythingSheet: View {
                         Spacer()
                         Text("VIEW").font(.system(size: 10)).foregroundStyle(t.muted)
                     }
+                    .listRowBackground(t.panel)
                     .contentShape(Rectangle())
                     .onTapGesture {
                         state.openTableTab(v.name)
@@ -488,6 +633,8 @@ struct OpenAnythingSheet: View {
                     }
                 }
             }
+            .scrollContentBackground(.hidden)
+            .background(t.canvas)
             .frame(height: 220)
             HStack {
                 Button("New SQL Tab") {
@@ -515,6 +662,7 @@ struct CreateConnectionSheet: View {
     @State private var database = "postgres"
     @State private var sqlitePath = ":memory:"
     @State private var env: ConnectionEnvironment = .local
+    @State private var tlsMode = "prefer"
     @State private var testFeedback: String = ""
     @State private var testFailed: Bool = false
 
@@ -542,7 +690,8 @@ struct CreateConnectionSheet: View {
             username: trimmedUser,
             database: engine == .redis ? "db0" : trimmedDB,
             sqlitePath: engine == .sqlite ? (trimmedSQLite.isEmpty ? ":memory:" : trimmedSQLite) : nil,
-            safeMode: env == .production ? "guarded" : (env == .staging ? "alert" : "off")
+            safeMode: env == .production ? "guarded" : (env == .staging ? "alert" : "off"),
+            tlsMode: engine == .sqlite ? "disable" : tlsMode
         )
     }
 
@@ -598,6 +747,13 @@ struct CreateConnectionSheet: View {
                 }
                 SecureField("Password (kept in memory / E2EE vault, never plaintext)", text: $password)
                     .textFieldStyle(.roundedBorder)
+                Picker("TLS Mode", selection: $tlsMode) {
+                    Text("Prefer").tag("prefer")
+                    Text("Require").tag("require")
+                    Text("Verify Full").tag("verify_full")
+                    Text("Disable").tag("disable")
+                }
+                .pickerStyle(.segmented)
             }
 
             Picker("Environment", selection: $env) {

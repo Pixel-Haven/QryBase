@@ -1,0 +1,49 @@
+name: CI — Web, Design Tokens & Deploy Manifests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-web-deploy-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  web-and-deploy:
+    name: JS syntax, Pure-Neutral token audit, Compose & Helm lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Syntax-check web JavaScript assets
+        run: |
+          node --check web/portal.js
+          node --check web/share.js
+          node --check web/site.js
+
+      - name: Enforce pure-neutral charcoal contract (forbid blue-grey muted tint)
+        run: |
+          if grep -rn -i "8E8E9[3]" . --exclude-dir=.git --exclude-dir=target; then
+            echo "Found forbidden blue-grey muted token; use pure-neutral #8E8E8E."
+            exit 1
+          fi
+
+      - name: Validate Docker Compose manifest
+        working-directory: cloud/deploy
+        env:
+          POSTGRES_PASSWORD: ci_dummy_password_for_validation
+          SIGNING_ED25519_SEED_B64: dGVzdC1jaS1zZWVkLTAxMjM0NTY3ODlhYmNkZWZnaGk
+        run: docker compose config --quiet
+
+      - name: Install Helm & lint chart
+        uses: azure/setup-helm@v4
+
+      - name: Helm lint & template check
+        run: |
+          helm lint cloud/deploy/helm/qrybase-cloud
+          helm template qrybase cloud/deploy/helm/qrybase-cloud >/dev/null

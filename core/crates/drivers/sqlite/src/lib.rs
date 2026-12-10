@@ -5,8 +5,8 @@ use qb_core::{
     DriverCapabilities, ErrorCode, ForeignKeyInfo, IndexInfo, QbError, QbResult, SchemaInfo,
     TableInfo, TableStats, ViewInfo,
 };
-use rusqlite::Connection;
 use rusqlite::types::ValueRef;
+use rusqlite::{Connection, OpenFlags};
 use std::path::Path;
 use std::time::Instant;
 
@@ -38,6 +38,22 @@ impl SqliteDriver {
         Ok(Self { conn, db_name })
     }
 
+    /// Open a SQLite database file strictly read-only (`SQLITE_OPEN_READ_ONLY` + `PRAGMA query_only = ON`)
+    /// without creating a new file on typos (used by `qb-mcp` and read-only CLI inspection).
+    pub fn open_file_read_only(path: &Path) -> QbResult<Self> {
+        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let conn = Connection::open_with_flags(path, flags).map_err(|e| {
+            QbError::new(ErrorCode::TransportFailed, format!("open sqlite ro: {e}"))
+        })?;
+        let _ = conn.execute_batch("PRAGMA busy_timeout = 5000; PRAGMA query_only = ON;");
+        let db_name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("main")
+            .to_owned();
+        Ok(Self { conn, db_name })
+    }
+
     /// Open an in-memory SQLite database.
     pub fn open_in_memory() -> QbResult<Self> {
         let conn = Connection::open_in_memory().map_err(|e| {
@@ -51,6 +67,12 @@ impl SqliteDriver {
             conn,
             db_name: "main".to_owned(),
         })
+    }
+
+    /// Return a thread-safe SQLite interrupt handle for query cancellation & timeouts.
+    #[must_use]
+    pub fn interrupt_handle(&self) -> rusqlite::InterruptHandle {
+        self.conn.get_interrupt_handle()
     }
 
     #[must_use]
@@ -141,9 +163,10 @@ impl SqliteDriver {
 
     fn introspect_columns(&self, table: &str) -> QbResult<Vec<ColumnInfo>> {
         let escaped = table.replace('"', "\"\"");
+        // Use `table_xinfo` so generated columns (`hidden = 2` virtual, `hidden = 3` stored) are included.
         let mut stmt = self
             .conn
-            .prepare(&format!("PRAGMA table_info(\"{escaped}\")"))
+            .prepare(&format!("PRAGMA table_xinfo(\"{escaped}\")"))
             .map_err(|e| QbError::new(ErrorCode::StorageFailed, e.to_string()))?;
         let rows = stmt
             .query_map([], |r| {
@@ -152,25 +175,37 @@ impl SqliteDriver {
                 let not_null: i32 = r.get(3)?;
                 let dflt: Option<String> = r.get(4)?;
                 let pk: i32 = r.get(5)?;
-                Ok(ColumnInfo {
-                    name,
-                    data_type: if data_type.is_empty() {
-                        "TEXT".to_owned()
-                    } else {
-                        data_type
-                    },
-                    nullable: not_null == 0,
-                    default_expr: dflt,
-                    is_primary_key: pk > 0,
-                    extra: None,
-                    comment: None,
-                })
+                let hidden: i32 = r.get(6)?;
+                Ok((name, data_type, not_null, dflt, pk, hidden))
             })
             .map_err(|e| QbError::new(ErrorCode::StorageFailed, e.to_string()))?;
 
         let mut out = Vec::new();
         for r in rows {
-            out.push(r.map_err(|e| QbError::new(ErrorCode::StorageFailed, e.to_string()))?);
+            let (name, data_type, not_null, dflt, pk, hidden) =
+                r.map_err(|e| QbError::new(ErrorCode::StorageFailed, e.to_string()))?;
+            if hidden == 1 {
+                // Internal SQLite hidden virtual-table column.
+                continue;
+            }
+            let extra = match hidden {
+                2 => Some("GENERATED VIRTUAL".to_owned()),
+                3 => Some("GENERATED STORED".to_owned()),
+                _ => None,
+            };
+            out.push(ColumnInfo {
+                name,
+                data_type: if data_type.is_empty() {
+                    "TEXT".to_owned()
+                } else {
+                    data_type
+                },
+                nullable: not_null == 0,
+                default_expr: dflt,
+                is_primary_key: pk > 0,
+                extra,
+                comment: None,
+            });
         }
         Ok(out)
     }
@@ -201,10 +236,13 @@ impl SqliteDriver {
                 .prepare(&format!("PRAGMA index_info(\"{esc_idx}\")"))
                 .map_err(|e| QbError::new(ErrorCode::StorageFailed, e.to_string()))?;
             let cols: Vec<String> = col_stmt
-                .query_map([], |r| r.get::<_, Option<String>>(2))
+                .query_map([], |r| {
+                    let cname: Option<String> = r.get(2)?;
+                    Ok(cname.unwrap_or_else(|| "<expr>".to_owned()))
+                })
                 .map_err(|e| QbError::new(ErrorCode::StorageFailed, e.to_string()))?
-                .filter_map(|r| r.ok().flatten())
-                .collect();
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| QbError::new(ErrorCode::StorageFailed, e.to_string()))?;
             out.push(IndexInfo {
                 name: idx_name,
                 columns: cols,
@@ -225,26 +263,47 @@ impl SqliteDriver {
         let rows = stmt
             .query_map([], |r| {
                 let id: i64 = r.get(0)?;
+                let seq: usize = r.get::<_, i64>(1).unwrap_or(0).max(0) as usize;
                 let ref_table: String = r.get(2)?;
                 let column: String = r.get(3)?;
-                let ref_column: String = r.get::<_, Option<String>>(4)?.unwrap_or_default();
+                let ref_column: Option<String> = r.get(4)?;
                 let on_update: Option<String> = r.get(5)?;
                 let on_delete: Option<String> = r.get(6)?;
-                Ok(ForeignKeyInfo {
-                    name: format!("fk_{table}_{id}"),
-                    column,
-                    ref_schema: "main".to_owned(),
-                    ref_table,
-                    ref_column,
-                    on_delete,
-                    on_update,
-                })
+                Ok((id, seq, ref_table, column, ref_column, on_update, on_delete))
             })
             .map_err(|e| QbError::new(ErrorCode::StorageFailed, e.to_string()))?;
 
         let mut out = Vec::new();
         for r in rows {
-            out.push(r.map_err(|e| QbError::new(ErrorCode::StorageFailed, e.to_string()))?);
+            let (id, seq, ref_table, column, ref_col_opt, on_update, on_delete) =
+                r.map_err(|e| QbError::new(ErrorCode::StorageFailed, e.to_string()))?;
+            let ref_column = match ref_col_opt {
+                Some(c) if !c.is_empty() => c,
+                _ => {
+                    // SQLite shorthand `REFERENCES parent_table` targets the parent's PK column(s) by seq.
+                    let parent_pks: Vec<String> = self
+                        .introspect_columns(&ref_table)
+                        .unwrap_or_default()
+                        .into_iter()
+                        .filter(|c| c.is_primary_key)
+                        .map(|c| c.name)
+                        .collect();
+                    parent_pks
+                        .get(seq)
+                        .or_else(|| parent_pks.first())
+                        .cloned()
+                        .unwrap_or_default()
+                }
+            };
+            out.push(ForeignKeyInfo {
+                name: format!("fk_{table}_{id}"),
+                column,
+                ref_schema: "main".to_owned(),
+                ref_table,
+                ref_column,
+                on_delete,
+                on_update,
+            });
         }
         Ok(out)
     }
@@ -326,18 +385,48 @@ impl SqliteDriver {
         Ok(rs)
     }
 
-    /// Execute staged commit statements inside a single atomic SQLite transaction.
+    /// Execute staged commit statements inside a single atomic SQLite transaction
+    /// (supporting `RETURNING` clauses and reporting statement index instead of raw SQL literals).
     pub fn execute_transaction(&mut self, statements: &[String]) -> QbResult<u64> {
         let tx = self
             .conn
             .transaction()
             .map_err(|e| QbError::new(ErrorCode::StorageFailed, e.to_string()))?;
         let mut total_affected = 0u64;
-        for sql in statements {
-            let n = tx.execute(sql, []).map_err(|e| {
-                QbError::new(ErrorCode::InvalidArgument, format!("{e} (SQL: {sql})"))
+        for (idx, sql) in statements.iter().enumerate() {
+            let mut stmt = tx.prepare(sql).map_err(|e| {
+                QbError::new(
+                    ErrorCode::InvalidArgument,
+                    format!("statement #{} prepare failed: {e}", idx + 1),
+                )
             })?;
-            total_affected += n as u64;
+            if stmt.column_count() == 0 {
+                let n = stmt.execute([]).map_err(|e| {
+                    QbError::new(
+                        ErrorCode::InvalidArgument,
+                        format!("statement #{} failed: {e}", idx + 1),
+                    )
+                })?;
+                total_affected += n as u64;
+            } else {
+                let mut rows = stmt.query([]).map_err(|e| {
+                    QbError::new(
+                        ErrorCode::InvalidArgument,
+                        format!("statement #{} failed: {e}", idx + 1),
+                    )
+                })?;
+                while rows
+                    .next()
+                    .map_err(|e| {
+                        QbError::new(
+                            ErrorCode::InvalidArgument,
+                            format!("statement #{} failed: {e}", idx + 1),
+                        )
+                    })?
+                    .is_some()
+                {}
+                total_affected += tx.changes();
+            }
         }
         tx.commit()
             .map_err(|e| QbError::new(ErrorCode::StorageFailed, e.to_string()))?;
@@ -346,20 +435,54 @@ impl SqliteDriver {
 }
 
 fn map_sqlite_type(decl: &str) -> ColumnType {
-    let up = decl.to_ascii_uppercase();
-    if up.contains("INT") {
+    // Strip parenthesized precision/scale (`NUMERIC(10,2)` -> `NUMERIC`) and split words so
+    // non-matching types like `POINT`, `INTERVAL`, or `ENUM` never hit `INT`/`NUM` substrings.
+    let base = decl.split('(').next().unwrap_or(decl).to_ascii_uppercase();
+    let words: Vec<&str> = base.split_whitespace().collect();
+    if words.iter().any(|w| {
+        matches!(
+            *w,
+            "INT"
+                | "INT2"
+                | "INT4"
+                | "INT8"
+                | "INTEGER"
+                | "TINYINT"
+                | "SMALLINT"
+                | "MEDIUMINT"
+                | "BIGINT"
+                | "UNSIGNED"
+                | "SERIAL"
+                | "BIGSERIAL"
+                | "SMALLSERIAL"
+        )
+    }) {
         ColumnType::Int64
-    } else if up.contains("DEC") || up.contains("NUM") {
+    } else if words
+        .iter()
+        .any(|w| matches!(*w, "DECIMAL" | "DEC" | "NUMERIC" | "MONEY"))
+    {
         ColumnType::Decimal
-    } else if up.contains("REAL") || up.contains("FLOA") || up.contains("DOUB") {
+    } else if words
+        .iter()
+        .any(|w| matches!(*w, "REAL" | "FLOAT" | "FLOAT4" | "FLOAT8" | "DOUBLE"))
+    {
         ColumnType::Float64
-    } else if up.contains("BOOL") {
+    } else if words.iter().any(|w| matches!(*w, "BOOL" | "BOOLEAN")) {
         ColumnType::Bool
-    } else if up.contains("BLOB") {
+    } else if words
+        .iter()
+        .any(|w| matches!(*w, "BLOB" | "BINARY" | "VARBINARY" | "BYTEA"))
+    {
         ColumnType::Binary
-    } else if up.contains("JSON") {
+    } else if words.iter().any(|w| matches!(*w, "JSON" | "JSONB")) {
         ColumnType::Json
-    } else if up.contains("DATE") || up.contains("TIME") {
+    } else if words.iter().any(|w| {
+        matches!(
+            *w,
+            "DATE" | "TIME" | "DATETIME" | "TIMESTAMP" | "TIMESTAMPTZ"
+        )
+    }) {
         ColumnType::Timestamp
     } else {
         ColumnType::Text

@@ -176,6 +176,18 @@ public struct CoreFilterRule: Codable, Sendable {
     }
 }
 
+public struct CorePkColumnInput: Codable, Sendable {
+    public let col: String
+    public let val: String?
+    public let is_null: Bool
+
+    public init(col: String, val: String?, isNull: Bool) {
+        self.col = col
+        self.val = val
+        self.is_null = isNull
+    }
+}
+
 public struct CoreImportedConnection: Codable, Identifiable, Sendable {
     public let id: String
     public let name: String
@@ -186,6 +198,10 @@ public struct CoreImportedConnection: Codable, Identifiable, Sendable {
     public let database: String?
     public let username: String?
     public let file_path: String?
+    public let tls_mode: String?
+    public let safe_mode: String?
+    public let ai_policy: String?
+    public let read_only: Bool?
 }
 
 /// Thin Swift bridge directly calling Rust `libqb_ffi` (`qrybase-core`).
@@ -216,8 +232,8 @@ public enum QryBaseCore {
         takeString(qb_last_error())
     }
 
-    public static func openSQLite(path: String) throws -> UInt64 {
-        let h = path.withCString { qb_sqlite_open($0) }
+    public static func openSQLite(path: String, readOnly: Bool = false) throws -> UInt64 {
+        let h = path.withCString { readOnly ? qb_sqlite_open_read_only($0) : qb_sqlite_open($0) }
         guard h != 0 else {
             let detail = lastError()
             throw CoreError(message: detail.isEmpty ? "Failed to open SQLite database at \(path)" : detail)
@@ -225,12 +241,24 @@ public enum QryBaseCore {
         return h
     }
 
-    public static func openPostgres(host: String, port: UInt16, user: String, password: String, database: String) throws -> UInt64 {
+    public static func openPostgres(
+        host: String,
+        port: UInt16,
+        user: String,
+        password: String,
+        database: String,
+        tlsMode: String = "prefer",
+        caPemPath: String = ""
+    ) throws -> UInt64 {
         let h = host.withCString { hPtr in
             user.withCString { uPtr in
                 password.withCString { pPtr in
                     database.withCString { dPtr in
-                        qb_postgres_open(hPtr, port, uPtr, pPtr, dPtr)
+                        tlsMode.withCString { tPtr in
+                            caPemPath.withCString { cPtr in
+                                qb_postgres_open_tls(hPtr, port, uPtr, pPtr, dPtr, tPtr, cPtr)
+                            }
+                        }
                     }
                 }
             }
@@ -242,10 +270,23 @@ public enum QryBaseCore {
         return h
     }
 
-    public static func openRedis(host: String, port: UInt16, password: String) throws -> UInt64 {
+    public static func openRedis(
+        host: String,
+        port: UInt16,
+        username: String = "",
+        password: String,
+        tlsMode: String = "disable",
+        caPemPath: String = ""
+    ) throws -> UInt64 {
         let h = host.withCString { hPtr in
-            password.withCString { pPtr in
-                qb_redis_open(hPtr, port, pPtr)
+            username.withCString { uPtr in
+                password.withCString { pPtr in
+                    tlsMode.withCString { tPtr in
+                        caPemPath.withCString { cPtr in
+                            qb_redis_open_tls(hPtr, port, uPtr, pPtr, tPtr, cPtr)
+                        }
+                    }
+                }
             }
         }
         guard h != 0 else {
@@ -263,13 +304,18 @@ public enum QryBaseCore {
         try decodeJSON(takeString(qb_session_list_databases_json(handle)))
     }
 
+    public static func listSchemas(handle: UInt64) throws -> [String] {
+        try decodeJSON(takeString(qb_session_list_schemas_json(handle)))
+    }
+
     public static func introspectSchema(handle: UInt64, schema: String = "public") throws -> CoreSchemaInfo {
         let raw = schema.withCString { takeString(qb_session_introspect_schema_json(handle, $0)) }
         return try decodeJSON(raw)
     }
 
     public static func executeQuery(handle: UInt64, sql: String, maxRows: Int = 500) throws -> CoreExecuteResult {
-        let raw = sql.withCString { takeString(qb_session_execute_query_json(handle, $0, maxRows)) }
+        let safeMax = max(0, maxRows)
+        let raw = sql.withCString { takeString(qb_session_execute_query_json(handle, $0, safeMax)) }
         return try decodeJSON(raw)
     }
 
@@ -287,13 +333,15 @@ public enum QryBaseCore {
         struct Res: Codable { let sql: String }
         let filtersData = try JSONEncoder().encode(filters)
         let filtersJSON = String(data: filtersData, encoding: .utf8) ?? "[]"
+        let safeLimit = max(0, limit)
+        let safeOffset = max(0, offset)
         let raw = schema.withCString { sc in
             table.withCString { tbl in
                 filtersJSON.withCString { fj in
                     rawWhere.withCString { rw in
                         orderCol.withCString { oc in
                             takeString(qb_session_build_browse_sql_json(
-                                handle, sc, tbl, fj, rw, oc, orderDesc ? 1 : 0, limit, offset
+                                handle, sc, tbl, fj, rw, oc, orderDesc ? 1 : 0, safeLimit, safeOffset
                             ))
                         }
                     }
@@ -305,7 +353,7 @@ public enum QryBaseCore {
     }
 
     public static func fetchViewport(resultHandle: UInt64, rowStart: Int, rowCount: Int) throws -> CoreViewportPage {
-        try decodeJSON(takeString(qb_cursor_fetch_viewport_json(resultHandle, rowStart, rowCount)))
+        try decodeJSON(takeString(qb_cursor_fetch_viewport_json(resultHandle, max(0, rowStart), max(0, rowCount))))
     }
 
     public static func freeCursor(_ resultHandle: UInt64) {
@@ -329,6 +377,15 @@ public enum QryBaseCore {
         return try decodeJSON(raw)
     }
 
+    public static func statementAtCursor(_ sql: String, cursorByte: Int, dialect: String = "postgres") throws -> CoreStatementSpan? {
+        let raw = sql.withCString { sPtr in
+            dialect.withCString { dPtr in
+                takeString(qb_sql_statement_at_cursor_json(sPtr, max(0, cursorByte), dPtr))
+            }
+        }
+        return try decodeJSON(raw)
+    }
+
     public static func highlightTokens(_ sql: String, dialect: String = "postgres") throws -> [CoreSqlToken] {
         let raw = sql.withCString { sPtr in
             dialect.withCString { dPtr in
@@ -344,6 +401,15 @@ public enum QryBaseCore {
                 dialect.withCString { dPtr in
                     takeString(qb_sql_evaluate_safe_mode_json(sPtr, lPtr, dPtr))
                 }
+            }
+        }
+        return try decodeJSON(raw)
+    }
+
+    public static func evaluateRedisSafeMode(command: String, level: String) throws -> CoreSafeModeAssessment {
+        let raw = command.withCString { cPtr in
+            level.withCString { lPtr in
+                takeString(qb_sql_evaluate_redis_safe_mode_json(cPtr, lPtr))
             }
         }
         return try decodeJSON(raw)
@@ -371,6 +437,37 @@ public enum QryBaseCore {
         return try decodeJSON(raw)
     }
 
+    public static func stageEditPK(
+        handle: UInt64,
+        schema: String,
+        table: String,
+        pkColumns: [CorePkColumnInput],
+        col: String,
+        oldVal: String,
+        oldIsNull: Bool,
+        newVal: String,
+        newIsNull: Bool
+    ) throws -> CoreStagedSnapshot {
+        let pkData = try JSONEncoder().encode(pkColumns)
+        let pkJSON = String(data: pkData, encoding: .utf8) ?? "[]"
+        let raw = schema.withCString { sc in
+            table.withCString { tbl in
+                pkJSON.withCString { pj in
+                    col.withCString { c in
+                        oldVal.withCString { ov in
+                            newVal.withCString { nv in
+                                takeString(qb_session_stage_edit_pk_json(
+                                    handle, sc, tbl, pj, c, ov, oldIsNull ? 1 : 0, nv, newIsNull ? 1 : 0
+                                ))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return try decodeJSON(raw)
+    }
+
     public static func stageInsert(
         handle: UInt64,
         tempId: String,
@@ -381,6 +478,27 @@ public enum QryBaseCore {
         let raw = tempId.withCString { tid in
             json.withCString { vj in
                 takeString(qb_session_stage_insert_json(handle, tid, vj))
+            }
+        }
+        return try decodeJSON(raw)
+    }
+
+    public static func stageInsertTable(
+        handle: UInt64,
+        schema: String,
+        table: String,
+        tempId: String,
+        values: [String: String?]
+    ) throws -> CoreStagedSnapshot {
+        let data = try JSONEncoder().encode(values)
+        let json = String(data: data, encoding: .utf8) ?? "{}"
+        let raw = schema.withCString { sc in
+            table.withCString { tbl in
+                tempId.withCString { tid in
+                    json.withCString { vj in
+                        takeString(qb_session_stage_insert_table_json(handle, sc, tbl, tid, vj))
+                    }
+                }
             }
         }
         return try decodeJSON(raw)
@@ -404,16 +522,66 @@ public enum QryBaseCore {
         return try decodeJSON(raw)
     }
 
+    public static func stageDeletePK(
+        handle: UInt64,
+        schema: String,
+        table: String,
+        pkColumns: [CorePkColumnInput],
+        originalRow: [String: String?]
+    ) throws -> CoreStagedSnapshot {
+        let pkData = try JSONEncoder().encode(pkColumns)
+        let pkJSON = String(data: pkData, encoding: .utf8) ?? "[]"
+        let rowData = try JSONEncoder().encode(originalRow)
+        let rowJSON = String(data: rowData, encoding: .utf8) ?? "{}"
+        let raw = schema.withCString { sc in
+            table.withCString { tbl in
+                pkJSON.withCString { pj in
+                    rowJSON.withCString { oj in
+                        takeString(qb_session_stage_delete_pk_json(handle, sc, tbl, pj, oj))
+                    }
+                }
+            }
+        }
+        return try decodeJSON(raw)
+    }
+
     public static func undoStaged(handle: UInt64) throws -> CoreStagedSnapshot {
         try decodeJSON(takeString(qb_session_undo_json(handle)))
+    }
+
+    public static func undoStagedTable(handle: UInt64, schema: String, table: String) throws -> CoreStagedSnapshot {
+        let raw = schema.withCString { sc in
+            table.withCString { tbl in
+                takeString(qb_session_undo_table_json(handle, sc, tbl))
+            }
+        }
+        return try decodeJSON(raw)
     }
 
     public static func redoStaged(handle: UInt64) throws -> CoreStagedSnapshot {
         try decodeJSON(takeString(qb_session_redo_json(handle)))
     }
 
+    public static func redoStagedTable(handle: UInt64, schema: String, table: String) throws -> CoreStagedSnapshot {
+        let raw = schema.withCString { sc in
+            table.withCString { tbl in
+                takeString(qb_session_redo_table_json(handle, sc, tbl))
+            }
+        }
+        return try decodeJSON(raw)
+    }
+
     public static func stagedSnapshot(handle: UInt64) throws -> CoreStagedSnapshot {
         try decodeJSON(takeString(qb_session_staged_snapshot_json(handle)))
+    }
+
+    public static func stagedSnapshotTable(handle: UInt64, schema: String, table: String) throws -> CoreStagedSnapshot {
+        let raw = schema.withCString { sc in
+            table.withCString { tbl in
+                takeString(qb_session_staged_snapshot_table_json(handle, sc, tbl))
+            }
+        }
+        return try decodeJSON(raw)
     }
 
     public static func previewStagedSQL(handle: UInt64, schema: String, table: String, safeMode: String) throws -> CoreCommitPlan {
@@ -438,18 +606,56 @@ public enum QryBaseCore {
         return Int(res.affected_rows)
     }
 
+    public static func commitStagedChecked(
+        handle: UInt64,
+        schema: String,
+        table: String,
+        safeMode: String,
+        confirmed: Bool,
+        biometricVerified: Bool
+    ) throws -> Int {
+        struct Res: Codable { let committed_statements: Int; let affected_rows: UInt64 }
+        let raw = schema.withCString { sc in
+            table.withCString { tbl in
+                safeMode.withCString { sm in
+                    takeString(qb_session_commit_staged_checked_json(
+                        handle, sc, tbl, sm, confirmed ? 1 : 0, biometricVerified ? 1 : 0
+                    ))
+                }
+            }
+        }
+        let res: Res = try decodeJSON(raw)
+        return Int(res.affected_rows)
+    }
+
     public static func discardStaged(handle: UInt64) {
         qb_session_discard_staged(handle)
     }
 
-    public static func exportResult(resultHandle: UInt64, format: String, table: String, dialect: String) -> String {
-        format.withCString { fPtr in
+    public static func discardStagedTable(handle: UInt64, schema: String, table: String) {
+        schema.withCString { sc in
+            table.withCString { tbl in
+                qb_session_discard_staged_table(handle, sc, tbl)
+            }
+        }
+    }
+
+    public static func exportResult(resultHandle: UInt64, format: String, table: String, dialect: String) throws -> String {
+        let raw = format.withCString { fPtr in
             table.withCString { tPtr in
                 dialect.withCString { dPtr in
                     takeString(qb_export_result(resultHandle, fPtr, tPtr, dPtr))
                 }
             }
         }
+        if raw.hasPrefix("{\"error\":"),
+           let data = raw.data(using: .utf8),
+           let errObj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let err = errObj["error"] as? [String: Any],
+           let msg = err["message"] as? String {
+            throw CoreError(message: msg)
+        }
+        return raw
     }
 
     public static func importTablePlusPlist(_ xml: String) throws -> [CoreImportedConnection] {

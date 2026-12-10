@@ -11,7 +11,7 @@
   --qb-border-hi:    #444444;
   --qb-text:         #E5E5E5;
   --qb-text-strong:  #F5F5F5;
-  --qb-muted:        #8E8E93;
+  --qb-muted:        #8E8E8E;
   --qb-null:         #555555;
 
   /* Brand & Dynamic Environment Chrome */
@@ -85,14 +85,16 @@ a { color: var(--qb-emerald); }
   position: sticky;
   top: 0;
   z-index: 40;
-  height: 58px;
+  min-height: 58px;
+  height: auto;
   background: var(--qb-toolbar);
   border-bottom: 1px solid var(--qb-border);
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  padding: 0 24px;
-  gap: 16px;
+  padding: 8px 24px;
+  gap: 12px 16px;
 }
 
 .brand {
@@ -532,7 +534,7 @@ a { color: var(--qb-emerald); }
 
 .grid-2 {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(340px, 100%), 1fr));
   gap: 16px;
 }
 

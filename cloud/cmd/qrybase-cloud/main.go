@@ -20,6 +20,7 @@ import (
 
 	"github.com/pixelhaven/qrybase/cloud/internal/audit"
 	"github.com/pixelhaven/qrybase/cloud/internal/config"
+	qbcrypto "github.com/pixelhaven/qrybase/cloud/internal/crypto"
 	"github.com/pixelhaven/qrybase/cloud/internal/httpapi"
 	"github.com/pixelhaven/qrybase/cloud/internal/identity"
 	"github.com/pixelhaven/qrybase/cloud/internal/version"
@@ -71,6 +72,7 @@ func runServe(logger *slog.Logger) error {
 	if err != nil {
 		return fmt.Errorf("config validation failed: %w", err)
 	}
+	defer qbcrypto.ZeroBytes(cfg.SigningPrivateKey)
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -81,7 +83,9 @@ func runServe(logger *slog.Logger) error {
 	}
 	defer pool.Close()
 
-	if err := pool.Ping(ctx); err != nil {
+	pingCtx, pingCancel := context.WithTimeout(ctx, 10*time.Second)
+	defer pingCancel()
+	if err := pool.Ping(pingCtx); err != nil {
 		return fmt.Errorf("ping PostgreSQL: %w", err)
 	}
 
@@ -152,6 +156,7 @@ func runBootstrap(logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	defer qbcrypto.ZeroBytes(cfg.SigningPrivateKey)
 	if cfg.Profile != config.ProfileSelfhosted {
 		return errors.New("bootstrap is only supported when PROFILE=selfhosted")
 	}
@@ -164,7 +169,7 @@ func runBootstrap(logger *slog.Logger) error {
 	}
 	defer pool.Close()
 
-	idSvc := identity.New(pool, cfg, audit.New(pool))
+	idSvc := identity.New(pool, cfg, audit.New(pool, logger))
 	code, expiresAt, err := idSvc.CreateBootstrapClaim(ctx, 30*time.Minute)
 	if err != nil {
 		return err
@@ -181,10 +186,13 @@ func runHealthcheck() error {
 	}
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil {
-		port = "8080"
+		return fmt.Errorf("invalid LISTEN_ADDR %q: %w", addr, err)
 	}
-	if host == "" || host == "0.0.0.0" || host == "::" {
+	switch host {
+	case "", "0.0.0.0":
 		host = "127.0.0.1"
+	case "::":
+		host = "::1"
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -194,7 +202,13 @@ func runHealthcheck() error {
 	if err != nil {
 		return err
 	}
-	resp, err := http.DefaultClient.Do(req)
+	client := &http.Client{
+		Timeout: 3 * time.Second,
+		Transport: &http.Transport{
+			Proxy: nil,
+		},
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return err
 	}

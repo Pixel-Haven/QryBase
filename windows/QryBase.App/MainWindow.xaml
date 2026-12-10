@@ -5,7 +5,7 @@
     Title="QryBase">
 
     <!-- Exact 5-Zone TablePlus Spatial Layout (Pure Neutral Charcoal) -->
-    <Grid Background="#1E1E1E">
+    <Grid x:Name="RootGrid" Background="{StaticResource QbDarkCanvasBrush}">
         <Grid.RowDefinitions>
             <RowDefinition Height="40" />
             <RowDefinition Height="*" />
@@ -13,7 +13,7 @@
         </Grid.RowDefinitions>
 
         <!-- ZONE 1: Single-Row Toolbar + Wide Environment Banner -->
-        <Grid Grid.Row="0" Background="#1D1D1D" BorderBrush="#333333" BorderThickness="0,0,0,1" Padding="10,0">
+        <Grid Grid.Row="0" Background="{StaticResource QbDarkToolbarBrush}" BorderBrush="{StaticResource QbDarkBorderBrush}" BorderThickness="0,0,0,1" Padding="10,0">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="*" />
@@ -34,7 +34,7 @@
                 </Button>
             </StackPanel>
 
-            <Border Grid.Column="1" Margin="16,6" CornerRadius="6" Background="#134E2A" BorderBrush="#22C55E" BorderThickness="1">
+            <Border Grid.Column="1" Margin="16,6" CornerRadius="6" Background="{StaticResource QbEnvLocalBannerBrush}" BorderBrush="{StaticResource QbEnvLocalAccentBrush}" BorderThickness="1">
                 <TextBlock x:Name="EnvironmentBanner"
                            Text="LOCAL | SQLite : QryBase Windows : main : users"
                            FontFamily="Cascadia Mono, Consolas"
@@ -68,24 +68,24 @@
             </Grid.ColumnDefinitions>
 
             <!-- ZONE 2: Vertical DB Rail -->
-            <StackPanel Grid.Column="0" Background="#191919" BorderBrush="#333333" BorderThickness="0,0,1,0" Padding="4,10" Spacing="10">
-                <TextBlock Text="main" FontSize="10" Foreground="#22C55E" HorizontalAlignment="Center" />
+            <StackPanel Grid.Column="0" Background="{StaticResource QbDarkRailBrush}" BorderBrush="{StaticResource QbDarkBorderBrush}" BorderThickness="0,0,1,0" Padding="4,10" Spacing="10">
+                <TextBlock Text="main" FontSize="10" Foreground="{StaticResource QbBrandEmeraldBrush}" HorizontalAlignment="Center" />
             </StackPanel>
 
             <!-- ZONE 3: Left Sidebar (Items | Queries | History) -->
-            <Grid Grid.Column="1" Background="#222222" BorderBrush="#333333" BorderThickness="0,0,1,0" Padding="8">
+            <Grid Grid.Column="1" Background="{StaticResource QbDarkPanelBrush}" BorderBrush="{StaticResource QbDarkBorderBrush}" BorderThickness="0,0,1,0" Padding="8">
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="*" />
                 </Grid.RowDefinitions>
-                <TextBlock Grid.Row="0" Text="Items | Queries | History" FontSize="12" Foreground="#E5E5E5" Margin="0,0,0,6" />
+                <TextBlock Grid.Row="0" Text="Items | Queries | History" FontSize="12" Foreground="{StaticResource QbDarkTextBrush}" Margin="0,0,0,6" />
                 <TextBox x:Name="ItemSearchBox" Grid.Row="1" PlaceholderText="Search for item..." TextChanged="OnItemSearchChanged" Margin="0,0,0,8" />
                 <ListView x:Name="TablesList" Grid.Row="2" SelectionChanged="OnTableSelectionChanged" />
             </Grid>
 
             <!-- ZONE 4: Center SQL / Data Grid Canvas -->
-            <Grid Grid.Column="2" Background="#1E1E1E" Padding="10">
+            <Grid Grid.Column="2" Background="{StaticResource QbDarkCanvasBrush}" Padding="10">
                 <Grid.RowDefinitions>
                     <RowDefinition Height="2*" />
                     <RowDefinition Height="3*" />
@@ -112,19 +112,19 @@
             </Grid>
 
             <!-- ZONE 5: Right Inspector (Details | Assistant) -->
-            <StackPanel Grid.Column="3" Background="#222222" BorderBrush="#333333" BorderThickness="1,0,0,0" Padding="10" Spacing="8">
-                <TextBlock Text="Details | Assistant" FontSize="12" Foreground="#E5E5E5" />
+            <StackPanel Grid.Column="3" Background="{StaticResource QbDarkPanelBrush}" BorderBrush="{StaticResource QbDarkBorderBrush}" BorderThickness="1,0,0,0" Padding="10" Spacing="8">
+                <TextBlock Text="Details | Assistant" FontSize="12" Foreground="{StaticResource QbDarkTextBrush}" />
                 <TextBlock x:Name="InspectorDetails"
                            Text="Loading table metadata..."
                            FontFamily="Cascadia Mono, Consolas"
                            FontSize="11.5"
-                           Foreground="#8E8E93"
+                           Foreground="{StaticResource QbDarkMutedBrush}"
                            TextWrapping="Wrap" />
             </StackPanel>
         </Grid>
 
         <!-- Bottom Footer Bar -->
-        <Grid Grid.Row="2" Background="#191919" BorderBrush="#333333" BorderThickness="0,1,0,0" Padding="10,0">
+        <Grid Grid.Row="2" Background="{StaticResource QbDarkRailBrush}" BorderBrush="{StaticResource QbDarkBorderBrush}" BorderThickness="0,1,0,0" Padding="10,0">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="*" />
@@ -133,14 +133,14 @@
                 <Button Content="Data" Click="OnDataModeClick" Padding="8,2" FontSize="11" />
                 <Button Content="Structure" Click="OnStructureModeClick" Padding="8,2" FontSize="11" />
                 <Button Content="Index" Click="OnIndexModeClick" Padding="8,2" FontSize="11" />
-                <Button Content="+ Row" Click="OnStageInsertClick" Padding="8,2" FontSize="11" />
+                <Button x:Name="AddRowButton" Content="+ Row" Click="OnStageInsertClick" Padding="8,2" FontSize="11" />
             </StackPanel>
             <TextBlock x:Name="FooterStatus"
                        Grid.Column="1"
                        Text="Ready"
                        FontFamily="Cascadia Mono, Consolas"
                        FontSize="11.5"
-                       Foreground="#8E8E93"
+                       Foreground="{StaticResource QbDarkMutedBrush}"
                        HorizontalAlignment="Right"
                        VerticalAlignment="Center" />
         </Grid>

@@ -27,26 +27,51 @@ pub struct KeyBytes32 {
 }
 
 impl KeyBytes32 {
-    /// Wrap a 32-byte key buffer in a zeroizing secret container.
+    /// Wrap a 32-byte key buffer in a zeroizing secret container, zeroizing the caller's slice in place.
     #[must_use]
-    pub fn new(mut raw: [u8; 32]) -> Self {
+    pub fn from_mut(raw: &mut [u8; 32]) -> Self {
         let secret = SecretBox::init_with_mut(|dst: &mut [u8; 32]| {
-            dst.copy_from_slice(&raw);
+            dst.copy_from_slice(raw);
         });
         raw.zeroize();
         Self { inner: secret }
     }
 
+    /// Wrap a 32-byte key buffer in a zeroizing secret container.
+    #[must_use]
+    pub fn new(mut raw: [u8; 32]) -> Self {
+        Self::from_mut(&mut raw)
+    }
+
+    /// Initialize a 32-byte key directly inside heap-allocated zeroizing storage without
+    /// leaving an unzeroized copy on the caller's stack.
+    pub fn try_init_with<F>(fill: F) -> QbResult<Self>
+    where
+        F: FnOnce(&mut [u8; 32]) -> QbResult<()>,
+    {
+        let mut init_err: Option<QbError> = None;
+        let secret = SecretBox::init_with_mut(|dst: &mut [u8; 32]| {
+            if let Err(e) = fill(dst) {
+                dst.zeroize();
+                init_err = Some(e);
+            }
+        });
+        if let Some(err) = init_err {
+            return Err(err);
+        }
+        Ok(Self { inner: secret })
+    }
+
     /// Generate 32 cryptographically random bytes via `aws-lc-rs`.
     pub fn random() -> QbResult<Self> {
-        let mut buf = [0u8; 32];
-        aws_lc_rs::rand::fill(&mut buf).map_err(|_| {
-            QbError::new(
-                ErrorCode::CryptoFailed,
-                "CSPRNG failure generating 32-byte key",
-            )
-        })?;
-        Ok(Self::new(buf))
+        Self::try_init_with(|dst| {
+            aws_lc_rs::rand::fill(dst).map_err(|_| {
+                QbError::new(
+                    ErrorCode::CryptoFailed,
+                    "CSPRNG failure generating 32-byte key",
+                )
+            })
+        })
     }
 
     /// Borrow the raw 32-byte key material inside tightly scoped cryptographic operations.
@@ -102,10 +127,10 @@ pub fn hkdf_sha256_32(salt: &[u8], ikm: &[u8], info: &[u8]) -> QbResult<KeyBytes
     let okm = prk
         .expand(&info_slices, aws_lc_rs::hkdf::HKDF_SHA256)
         .map_err(|_| QbError::new(ErrorCode::CryptoFailed, "HKDF expand failed"))?;
-    let mut out = [0u8; 32];
-    okm.fill(&mut out)
-        .map_err(|_| QbError::new(ErrorCode::CryptoFailed, "HKDF output fill failed"))?;
-    Ok(KeyBytes32::new(out))
+    KeyBytes32::try_init_with(|dst| {
+        okm.fill(dst)
+            .map_err(|_| QbError::new(ErrorCode::CryptoFailed, "HKDF output fill failed"))
+    })
 }
 
 #[cfg(test)]

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	qbcrypto "github.com/pixelhaven/qrybase/cloud/internal/crypto"
@@ -19,6 +20,12 @@ import (
 
 // AccessTokenTyp is the JWS typ header for issued Bearer access tokens.
 const AccessTokenTyp = "at+jwt"
+
+// Sentinel errors returned by device DPoP verification.
+var (
+	ErrDPoPInvalid = errors.New("invalid DPoP proof")
+	ErrDPoPReplay  = errors.New("DPoP proof replay detected")
+)
 
 // AccessClaims are the signed JWT claims carried in OAuth2 Bearer access tokens.
 type AccessClaims struct {
@@ -47,6 +54,16 @@ type Principal struct {
 	KeyDeviceID *uuid.UUID
 }
 
+// HasScope reports whether the principal's granted OAuth scope includes target.
+func (p Principal) HasScope(target string) bool {
+	for _, s := range strings.Fields(p.Scope) {
+		if s == target {
+			return true
+		}
+	}
+	return false
+}
+
 type principalCtxKey struct{}
 
 // WithPrincipal attaches an authenticated Principal to ctx.
@@ -71,8 +88,11 @@ type TokenService struct {
 
 // NewTokenService builds a TokenService bound to the API origin and Ed25519 signing key.
 func NewTokenService(issuer string, priv ed25519.PrivateKey, ttl time.Duration, pool *pgxpool.Pool) (*TokenService, error) {
+	if len(priv) != ed25519.PrivateKeySize {
+		return nil, errors.New("invalid Ed25519 signing key length")
+	}
 	pub, ok := priv.Public().(ed25519.PublicKey)
-	if !ok {
+	if !ok || len(pub) != ed25519.PublicKeySize {
 		return nil, errors.New("invalid Ed25519 signing key")
 	}
 	return &TokenService{
@@ -147,16 +167,16 @@ func (s *TokenService) VerifyBearer(r *http.Request, now time.Time) (Principal, 
 	}, nil
 }
 
-// VerifyDeviceDPoP verifies a DPoP header against a registered active device's DSK and prevents jti replay.
+// VerifyDeviceDPoP verifies a DPoP header against a registered active device's DSK and prevents per-device jti replay.
 func (s *TokenService) VerifyDeviceDPoP(ctx context.Context, r *http.Request, p Principal, now time.Time) (uuid.UUID, *uuid.UUID, error) {
 	proof := strings.TrimSpace(r.Header.Get("DPoP"))
 	if proof == "" {
-		return uuid.Nil, nil, errors.New("missing DPoP header")
+		return uuid.Nil, nil, fmt.Errorf("%w: missing DPoP header", ErrDPoPInvalid)
 	}
-	expectedHTU := s.issuer + r.URL.Path
+	expectedHTU := s.issuer + r.URL.EscapedPath()
 	pub, claims, err := qbcrypto.VerifyDPoP(proof, r.Method, expectedHTU, p.RawToken, now)
 	if err != nil {
-		return uuid.Nil, nil, err
+		return uuid.Nil, nil, fmt.Errorf("%w: %w", ErrDPoPInvalid, err)
 	}
 
 	// Verify active device ownership BEFORE persisting replay nonce so bogus keys cannot bloat dpop_replay_nonces.
@@ -168,26 +188,37 @@ func (s *TokenService) VerifyDeviceDPoP(ctx context.Context, r *http.Request, p 
 		FROM devices
 		WHERE account_id = $1 AND dsk_public_key = $2 AND revoked_at IS NULL
 	`, p.AccountID, dskB64).Scan(&deviceID, &keyDeviceID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return uuid.Nil, nil, fmt.Errorf("%w: DPoP signing key does not match any active device for account", ErrDPoPInvalid)
+	}
 	if err != nil {
-		return uuid.Nil, nil, errors.New("DPoP signing key does not match any active device for account")
+		return uuid.Nil, nil, fmt.Errorf("lookup DPoP device: %w", err)
 	}
 
-	// Enforce single-use jti replay protection (5-minute window), allowing reuse only after expiry.
+	// Scope replay key by (device_id, jti) hashed with SHA-256 so one device cannot DoS another's jti.
+	nonceKey := qbcrypto.SHA256Hex([]byte(deviceID.String() + ":" + claims.Jti))
+
+	// Enforce single-use replay protection using PostgreSQL NOW() consistently across INSERT and WHERE.
 	tag, err := s.pool.Exec(ctx, `
 		INSERT INTO dpop_replay_nonces (jti, expires_at)
-		VALUES ($1, $2)
+		VALUES ($1, NOW() + INTERVAL '5 minutes')
 		ON CONFLICT (jti) DO UPDATE
 		SET expires_at = EXCLUDED.expires_at
 		WHERE dpop_replay_nonces.expires_at <= NOW()
-	`, claims.Jti, now.Add(5*time.Minute))
+	`, nonceKey)
 	if err != nil {
 		return uuid.Nil, nil, fmt.Errorf("record DPoP nonce: %w", err)
 	}
 	if tag.RowsAffected() == 0 {
-		return uuid.Nil, nil, errors.New("DPoP proof replay detected")
+		return uuid.Nil, nil, ErrDPoPReplay
 	}
-	// Best-effort cleanup of expired replay nonces using idx_dpop_replay_nonces_expires_at.
-	_, _ = s.pool.Exec(ctx, `DELETE FROM dpop_replay_nonces WHERE expires_at <= NOW()`)
+	// Bounded best-effort pruning of expired nonces (avoids full-table scans on every write).
+	_, _ = s.pool.Exec(ctx, `
+		DELETE FROM dpop_replay_nonces
+		WHERE jti IN (
+			SELECT jti FROM dpop_replay_nonces WHERE expires_at <= NOW() LIMIT 256
+		)
+	`)
 
 	return deviceID, keyDeviceID, nil
 }

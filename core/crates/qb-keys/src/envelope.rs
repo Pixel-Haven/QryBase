@@ -1,13 +1,13 @@
 //! Destination-bound `AES-256-GCM` secret envelopes with ISO/IEC 7816-4 bucket padding
 //! and backward-chaining Key Ring wrapping (`CLOUD_AND_SYNC_SPEC.md` §3).
 
-use crate::{KeyBytes32, append_lp, hkdf_sha256_32};
+use crate::{KeyBytes32, append_lp, hkdf_info, hkdf_sha256_32};
 use aws_lc_rs::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use qb_core::{ErrorCode, QbError, QbResult};
 use serde::{Deserialize, Serialize};
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 /// ISO/IEC 7816-4 bucket sizes preventing secret-length leakage (`64..4096` bytes).
 const BUCKET_SIZES: &[usize] = &[64, 128, 256, 512, 1024, 2048, 4096];
@@ -40,9 +40,27 @@ pub struct EnvelopeContext<'a> {
 }
 
 impl EnvelopeContext<'_> {
+    fn validate(&self) -> QbResult<()> {
+        if self.origin.is_empty()
+            || self.scope.is_empty()
+            || self.parent_kind.is_empty()
+            || self.record_id.is_empty()
+            || self.secret_kind.is_empty()
+            || self.kv == 0
+        {
+            return Err(QbError::new(
+                ErrorCode::InvalidArgument,
+                "envelope context fields must be non-empty and kv >= 1",
+            ));
+        }
+        Ok(())
+    }
+
     fn to_aad_bytes(&self) -> QbResult<Vec<u8>> {
-        let mut aad = Vec::with_capacity(128);
+        self.validate()?;
+        let mut aad = Vec::with_capacity(144);
         append_lp(&mut aad, b"qrybase/v1/secret_envelope")?;
+        append_lp(&mut aad, crate::SUITE_ID.as_bytes())?;
         append_lp(&mut aad, self.origin.as_bytes())?;
         append_lp(&mut aad, self.scope.as_bytes())?;
         append_lp(&mut aad, self.parent_kind.as_bytes())?;
@@ -51,6 +69,39 @@ impl EnvelopeContext<'_> {
         aad.extend_from_slice(&self.kv.to_be_bytes());
         Ok(aad)
     }
+}
+
+/// Derive a dedicated AES-256-GCM subkey for `secret_envelope` sealing (cryptographically
+/// separated from `key_ring` wrapping subkeys).
+fn derive_envelope_subkey(
+    scope_key: &KeyBytes32,
+    ctx: &EnvelopeContext<'_>,
+) -> QbResult<KeyBytes32> {
+    ctx.validate()?;
+    let mut info = hkdf_info("secret_envelope_key", ctx.origin)?;
+    append_lp(&mut info, ctx.scope.as_bytes())?;
+    info.extend_from_slice(&ctx.kv.to_be_bytes());
+    hkdf_sha256_32(b"", scope_key.expose(), &info)
+}
+
+/// Derive a dedicated AES-256-GCM subkey for Key Ring wrapping (cryptographically separated
+/// from `secret_envelope` sealing subkeys).
+fn derive_keyring_subkey(
+    next_key: &KeyBytes32,
+    origin: &str,
+    scope: &str,
+    next_kv: u64,
+) -> QbResult<KeyBytes32> {
+    if origin.is_empty() || scope.is_empty() || next_kv < 2 {
+        return Err(QbError::new(
+            ErrorCode::InvalidArgument,
+            "key ring link requires non-empty origin/scope and next_kv >= 2",
+        ));
+    }
+    let mut info = hkdf_info("key_ring_key", origin)?;
+    append_lp(&mut info, scope.as_bytes())?;
+    info.extend_from_slice(&next_kv.to_be_bytes());
+    hkdf_sha256_32(b"", next_key.expose(), &info)
 }
 
 /// Wire representation stored inside a synced `secret_envelope` record.
@@ -135,7 +186,14 @@ pub fn seal_secret_envelope(
         }
     };
 
-    let unbound = match UnboundKey::new(&AES_256_GCM, scope_key.expose()) {
+    let env_subkey = match derive_envelope_subkey(scope_key, ctx) {
+        Ok(k) => k,
+        Err(e) => {
+            padded.zeroize();
+            return Err(e);
+        }
+    };
+    let unbound = match UnboundKey::new(&AES_256_GCM, env_subkey.expose()) {
         Ok(k) => k,
         Err(_) => {
             padded.zeroize();
@@ -170,12 +228,13 @@ pub fn seal_secret_envelope(
 }
 
 /// Decrypt a `secret_envelope`, verifying AAD context AND exact destination binding.
+/// Returns a [`Zeroizing<String>`] so decrypted credentials are automatically scrubbed on drop.
 pub fn open_secret_envelope(
     scope_key: &KeyBytes32,
     ctx: &EnvelopeContext<'_>,
     envelope: &SealedSecretEnvelope,
     expected_dest: &SecretDestination,
-) -> QbResult<String> {
+) -> QbResult<Zeroizing<String>> {
     if envelope.suite != crate::SUITE_ID {
         return Err(QbError::new(
             ErrorCode::CryptoFailed,
@@ -199,7 +258,8 @@ pub fn open_secret_envelope(
         .map_err(|_| QbError::new(ErrorCode::CryptoFailed, "invalid envelope ciphertext"))?;
     let aad = ctx.to_aad_bytes()?;
 
-    let unbound = UnboundKey::new(&AES_256_GCM, scope_key.expose())
+    let env_subkey = derive_envelope_subkey(scope_key, ctx)?;
+    let unbound = UnboundKey::new(&AES_256_GCM, env_subkey.expose())
         .map_err(|_| QbError::new(ErrorCode::CryptoFailed, "AES-256-GCM key init failed"))?;
     let key = LessSafeKey::new(unbound);
     let decrypted = key
@@ -233,10 +293,12 @@ pub fn open_secret_envelope(
         ));
     }
 
-    Ok(parsed.secret)
+    Ok(Zeroizing::new(parsed.secret))
 }
 
-/// Backward-chaining Key Ring link encrypting `prev_key` (`K_(v-1)`) under `next_key` (`K_v`).
+/// Backward-chaining Key Ring link encrypting `prev_key` (`K_(v-1)`) under a domain-separated
+/// subkey derived from `next_key` (`K_v`) with a fresh random 96-bit CSPRNG nonce
+/// (`nonce[12] || ciphertext[32] || tag[16]`, 60 bytes total — eliminating nonce-reuse exposure).
 pub fn wrap_key_ring_link(
     next_key: &KeyBytes32,
     prev_key: &KeyBytes32,
@@ -244,17 +306,24 @@ pub fn wrap_key_ring_link(
     scope: &str,
     next_kv: u64,
 ) -> QbResult<Vec<u8>> {
+    let ring_subkey = derive_keyring_subkey(next_key, origin, scope, next_kv)?;
+
     let mut aad = Vec::new();
     append_lp(&mut aad, b"qrybase/v1/key_ring")?;
+    append_lp(&mut aad, crate::SUITE_ID.as_bytes())?;
     append_lp(&mut aad, origin.as_bytes())?;
     append_lp(&mut aad, scope.as_bytes())?;
     aad.extend_from_slice(&next_kv.to_be_bytes());
 
-    let nonce_key = hkdf_sha256_32(&next_kv.to_be_bytes(), next_key.expose(), &aad)?;
     let mut nonce_bytes = [0u8; 12];
-    nonce_bytes.copy_from_slice(&nonce_key.expose()[..12]);
+    aws_lc_rs::rand::fill(&mut nonce_bytes).map_err(|_| {
+        QbError::new(
+            ErrorCode::CryptoFailed,
+            "CSPRNG failure generating key ring nonce",
+        )
+    })?;
 
-    let unbound = UnboundKey::new(&AES_256_GCM, next_key.expose())
+    let unbound = UnboundKey::new(&AES_256_GCM, ring_subkey.expose())
         .map_err(|_| QbError::new(ErrorCode::CryptoFailed, "key ring AES init failed"))?;
     let key = LessSafeKey::new(unbound);
 
@@ -273,7 +342,11 @@ pub fn wrap_key_ring_link(
             "key ring wrap failed",
         ));
     }
-    Ok(buf)
+    let mut out = Vec::with_capacity(12 + buf.len());
+    out.extend_from_slice(&nonce_bytes);
+    out.extend_from_slice(&buf);
+    buf.zeroize();
+    Ok(out)
 }
 
 /// Unwrap a backward-chaining Key Ring link recovering `K_(v-1)` from `K_v`.
@@ -284,21 +357,30 @@ pub fn unwrap_key_ring_link(
     scope: &str,
     next_kv: u64,
 ) -> QbResult<KeyBytes32> {
+    // Expected wire format: 12-byte random nonce + 32-byte ciphertext + 16-byte GCM tag = 60 bytes.
+    if wrapped.len() != 60 {
+        return Err(QbError::new(
+            ErrorCode::CryptoFailed,
+            "invalid wrapped key ring link length",
+        ));
+    }
+    let ring_subkey = derive_keyring_subkey(next_key, origin, scope, next_kv)?;
+
     let mut aad = Vec::new();
     append_lp(&mut aad, b"qrybase/v1/key_ring")?;
+    append_lp(&mut aad, crate::SUITE_ID.as_bytes())?;
     append_lp(&mut aad, origin.as_bytes())?;
     append_lp(&mut aad, scope.as_bytes())?;
     aad.extend_from_slice(&next_kv.to_be_bytes());
 
-    let nonce_key = hkdf_sha256_32(&next_kv.to_be_bytes(), next_key.expose(), &aad)?;
     let mut nonce_bytes = [0u8; 12];
-    nonce_bytes.copy_from_slice(&nonce_key.expose()[..12]);
+    nonce_bytes.copy_from_slice(&wrapped[..12]);
 
-    let unbound = UnboundKey::new(&AES_256_GCM, next_key.expose())
+    let unbound = UnboundKey::new(&AES_256_GCM, ring_subkey.expose())
         .map_err(|_| QbError::new(ErrorCode::CryptoFailed, "key ring AES init failed"))?;
     let key = LessSafeKey::new(unbound);
 
-    let mut buf = wrapped.to_vec();
+    let mut buf = wrapped[12..].to_vec();
     let plain = match key.open_in_place(
         Nonce::assume_unique_for_key(nonce_bytes),
         Aad::from(&aad),
@@ -315,9 +397,9 @@ pub fn unwrap_key_ring_link(
     };
     let raw_res: Result<[u8; 32], _> = plain.try_into();
     buf.zeroize();
-    let raw = raw_res
+    let mut raw = raw_res
         .map_err(|_| QbError::new(ErrorCode::CryptoFailed, "invalid unwrapped key length"))?;
-    Ok(KeyBytes32::new(raw))
+    Ok(KeyBytes32::from_mut(&mut raw))
 }
 
 #[cfg(test)]
@@ -347,7 +429,7 @@ mod tests {
 
         let sealed = seal_secret_envelope(&scope_key, &ctx, "super-secret-pw", &dest).unwrap();
         let opened = open_secret_envelope(&scope_key, &ctx, &sealed, &dest).unwrap();
-        assert_eq!(opened, "super-secret-pw");
+        assert_eq!(opened.as_str(), "super-secret-pw");
 
         // Simulate hostile server rewriting host to attacker endpoint -> MUST block!
         let mut hijacked = dest.clone();

@@ -1,7 +1,10 @@
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: {{ .Release.Name }}-qrybase-migrate
+  name: {{ include "qrybase-cloud.fullname" . }}-migrate
+  labels:
+    {{- include "qrybase-cloud.labels" . | nindent 4 }}
+    app.kubernetes.io/component: migrate
   annotations:
     "helm.sh/hook": pre-install,pre-upgrade
     "helm.sh/hook-weight": "-5"
@@ -11,9 +14,10 @@ spec:
   template:
     metadata:
       labels:
-        app.kubernetes.io/name: qrybase-cloud
-        app.kubernetes.io/instance: {{ .Release.Name }}
+        {{- include "qrybase-cloud.labels" . | nindent 8 }}
+        app.kubernetes.io/component: migrate
     spec:
+      automountServiceAccountToken: false
       restartPolicy: Never
       securityContext:
         runAsNonRoot: true
@@ -24,9 +28,15 @@ spec:
           image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           args: ["migrate", "up"]
-          envFrom:
-            - secretRef:
-                name: {{ .Values.existingSecret }}
+          # Least-privilege: migration job only receives DATABASE_URL, never Ed25519 signing seeds or OIDC secrets
+          env:
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.existingSecret | quote }}
+                  key: DATABASE_URL
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true

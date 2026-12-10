@@ -233,13 +233,26 @@ struct WelcomeView: View {
             state.setError("No connection selected to back up.")
             return
         }
+        var backupPassword = ""
+        if conn.engine == .postgres {
+            let alert = NSAlert()
+            alert.messageText = "Authenticate Backup for \(conn.name)"
+            alert.informativeText = "Enter password for \(conn.username)@\(conn.host):\(conn.port)/\(conn.database) (leave blank if passwordless)."
+            alert.addButton(withTitle: "Continue")
+            alert.addButton(withTitle: "Cancel")
+            let pwField = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
+            alert.accessoryView = pwField
+            guard alert.runModal() == .alertFirstButtonReturn else { return }
+            backupPassword = pwField.stringValue
+            pwField.stringValue = ""
+        }
         let panel = NSSavePanel()
         panel.title = "Backup \(conn.name) to SQL Dump"
         panel.nameFieldStringValue = "\(conn.database)-backup.sql"
         panel.allowedContentTypes = [UTType(filenameExtension: "sql") ?? .plainText]
         if panel.runModal() == .OK, let url = panel.url {
             do {
-                let dump = try state.generateSQLBackup(for: conn)
+                let dump = try state.generateSQLBackup(for: conn, password: backupPassword)
                 try dump.write(to: url, atomically: true, encoding: .utf8)
                 state.setStatus("Backed up \(conn.name) to \(url.lastPathComponent)")
             } catch {
@@ -271,6 +284,9 @@ struct WelcomeView: View {
                     state.openConnection(restoredConn, seedDemoIfMemory: false)
                     state.sqlText = script
                     state.runCurrentSQL(bypassSafeMode: true)
+                    if state.isErrorStatus {
+                        return
+                    }
                     if let firstTbl = state.schema?.tables.first?.name {
                         state.openTableTab(firstTbl)
                     }

@@ -181,7 +181,7 @@
             stroke="#ECFDF5" stroke-width="3.5" stroke-linecap="round" opacity="0.92"/>
 
       <!-- ==================== TIER 1 (TOP HOLLOW RING — OVERLAPS BEAM ORIGIN) ==================== -->
-      <g id="tier-top">
+      <g id="tier-top-group">
         <path d="M 270 432 L 462 544 C 493 562 531 562 562 544 L 754 432 L 754 460 L 562 572 C 531 590 493 590 462 572 L 270 460 Z"
               fill="#000000" opacity="0.54"/>
         <path d="M 262 404

@@ -23,6 +23,7 @@ qb-mcp.workspace = true
 qb-sql.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
+zeroize.workspace = true
 
 [lints]
 workspace = true

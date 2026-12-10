@@ -9,7 +9,7 @@ use crate::{KeyBytes32, hkdf_info, hkdf_sha256_32};
 use aws_lc_rs::digest::{SHA256, digest};
 use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
 use qb_core::{ErrorCode, QbError, QbResult};
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 const CROCKFORD: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 
@@ -37,7 +37,7 @@ impl RecoveryKey {
 
     /// Encode as 56 Crockford Base32 characters separated into 14 groups of 4 (`XXXX-XXXX-...`).
     #[must_use]
-    pub fn format_crockford(&self) -> String {
+    pub fn format_crockford(&self) -> Zeroizing<String> {
         let raw = self.secret.expose();
         let sum = digest(&SHA256, raw);
         let mut payload = [0u8; 35];
@@ -67,7 +67,7 @@ impl RecoveryKey {
             grouped.push(*ch);
         }
         chars.zeroize();
-        grouped
+        Zeroizing::new(grouped)
     }
 
     /// Parse a Crockford Base32 Recovery Key string (ignoring hyphens/spaces) and verify its 24-bit checksum.
@@ -124,7 +124,9 @@ impl RecoveryKey {
         let mut raw = [0u8; 32];
         raw.copy_from_slice(&payload[..32]);
         payload.zeroize();
-        Ok(Self::from_bytes(raw))
+        Ok(Self {
+            secret: KeyBytes32::from_mut(&mut raw),
+        })
     }
 
     /// Ephemerally derive the Ed25519 Identity Key (`IK`) seed for a specific server origin.
@@ -179,7 +181,7 @@ mod tests {
         assert_eq!(parsed.secret.expose(), rk.secret.expose());
 
         // Flip one character -> checksum MUST fail.
-        let mut tampered = formatted.clone();
+        let mut tampered = formatted.as_str().to_owned();
         let replacement = if tampered.starts_with('0') { "1" } else { "0" };
         tampered.replace_range(0..1, replacement);
         assert_eq!(

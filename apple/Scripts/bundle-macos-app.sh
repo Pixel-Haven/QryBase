@@ -3,14 +3,15 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 APP_BUNDLE="${ROOT_DIR}/apple/dist/QryBase.app"
+CODESIGN_IDENTITY="${CODESIGN_IDENTITY:--}"
 
-echo "1/3 Building release Rust libqb_ffi.a..."
+echo "1/4 Building release Rust libqb_ffi.a..."
 (cd "${ROOT_DIR}" && MACOSX_DEPLOYMENT_TARGET=14.0 cargo build --release -p qb-ffi)
 
-echo "2/3 Building native Swift macOS app (QryBaseMac)..."
-(cd "${ROOT_DIR}/apple" && swift build -c release --product QryBaseMac)
+echo "2/4 Building native Swift macOS app (QryBaseMac)..."
+(cd "${ROOT_DIR}/apple" && MACOSX_DEPLOYMENT_TARGET=14.0 swift build -c release --product QryBaseMac)
 
-echo "3/3 Packaging ${APP_BUNDLE} with Concept B QryBase.icns..."
+echo "3/4 Packaging ${APP_BUNDLE} with Concept B QryBase.icns..."
 rm -rf "${APP_BUNDLE}"
 mkdir -p "${APP_BUNDLE}/Contents/MacOS" "${APP_BUNDLE}/Contents/Resources"
 cp "${ROOT_DIR}/apple/.build/release/QryBaseMac" "${APP_BUNDLE}/Contents/MacOS/QryBase"
@@ -22,6 +23,7 @@ cat > "${APP_BUNDLE}/Contents/Info.plist" <<'PLIST'
 <plist version="1.0">
 <dict>
   <key>CFBundleDevelopmentRegion</key><string>en</string>
+  <key>CFBundleDisplayName</key><string>QryBase</string>
   <key>CFBundleExecutable</key><string>QryBase</string>
   <key>CFBundleIconFile</key><string>QryBase</string>
   <key>CFBundleIdentifier</key><string>dev.qrybase.app</string>
@@ -29,9 +31,16 @@ cat > "${APP_BUNDLE}/Contents/Info.plist" <<'PLIST'
   <key>CFBundleName</key><string>QryBase</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>0.1.0</string>
+  <key>CFBundleSupportedPlatforms</key>
+  <array>
+    <string>MacOSX</string>
+  </array>
   <key>CFBundleVersion</key><string>1</string>
+  <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>NSHighResolutionCapable</key><true/>
+  <key>NSHumanReadableCopyright</key><string>Copyright © 2026 PixelHaven. Licensed under Apache-2.0.</string>
+  <key>NSPrincipalClass</key><string>NSApplication</string>
   <key>CFBundleURLTypes</key>
   <array>
     <dict>
@@ -47,4 +56,8 @@ cat > "${APP_BUNDLE}/Contents/Info.plist" <<'PLIST'
 </plist>
 PLIST
 
-echo "Built native macOS app bundle: ${APP_BUNDLE}"
+echo "4/4 Code-signing and verifying ${APP_BUNDLE} (identity: ${CODESIGN_IDENTITY})..."
+codesign --force --deep --sign "${CODESIGN_IDENTITY}" --identifier dev.qrybase.app "${APP_BUNDLE}"
+codesign --verify --deep --strict --verbose=2 "${APP_BUNDLE}"
+
+echo "Built and verified native macOS app bundle: ${APP_BUNDLE}"

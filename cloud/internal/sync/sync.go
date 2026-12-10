@@ -13,6 +13,7 @@ import (
 	"net/netip"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -248,11 +249,7 @@ func (s *Service) resolveScope(ctx context.Context, accountID uuid.UUID, scopePa
 			WHERE t.id = $1
 		`, teamID, accountID).Scan(&rs.ID, &rs.ScopeType, &rs.Epoch, &rs.EpochRevision, &rs.HeadRevision, &role, &teamPasswordSync)
 		if errors.Is(err, pgx.ErrNoRows) {
-			var exists bool
-			if qErr := s.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM teams WHERE id = $1)`, teamID).Scan(&exists); qErr == nil && !exists {
-				return resolvedScope{}, ErrNotFound
-			}
-			return resolvedScope{}, ErrForbidden
+			return resolvedScope{}, ErrNotFound
 		}
 		if err != nil {
 			return resolvedScope{}, err
@@ -292,9 +289,12 @@ func (s *Service) PullChanges(ctx context.Context, accountID uuid.UUID, scopePar
 
 	switch cur.Mode {
 	case "snap":
+		if cur.HWM < 0 || cur.HWM > sc.HeadRevision {
+			return api.SyncPullResponse{}, ErrCursorExpired
+		}
 		return s.pullSnapshotPage(ctx, sc, cur.HWM, cur.AfterKind, cur.AfterID, limit)
 	case "delta":
-		if cur.Rev < sc.EpochRevision-1 {
+		if cur.Rev < sc.EpochRevision-1 || cur.Rev > sc.HeadRevision {
 			return api.SyncPullResponse{}, ErrCursorExpired
 		}
 		return s.pullDeltaPage(ctx, sc, cur.Rev, limit)
@@ -447,19 +447,42 @@ func (s *Service) PushChanges(
 
 	if sc.ScopeType == "team" {
 		teamID, parseErr := uuid.Parse(strings.TrimPrefix(sc.CanonicalName, "team:"))
-		if parseErr == nil {
-			var isStopped bool
-			if err := tx.QueryRow(ctx, `
-				SELECT EXISTS(
-					SELECT 1 FROM sync_stopped_devices
-					WHERE team_id = $1 AND account_id = $2 AND device_id = $3
-				)
-			`, teamID, accountID, deviceID).Scan(&isStopped); err != nil {
-				return api.SyncPushResponse{}, err
-			}
-			if isStopped {
-				return api.SyncPushResponse{}, ErrForbidden
-			}
+		if parseErr != nil {
+			return api.SyncPushResponse{}, ErrNotFound
+		}
+		// Re-verify membership, role, and team password_sync policy inside the locked transaction
+		// to eliminate TOCTOU races with concurrent member removal/demotion.
+		var curRole string
+		var teamPasswordSync bool
+		err := tx.QueryRow(ctx, `
+			SELECT tm.role, t.password_sync_enabled
+			FROM team_members tm
+			JOIN teams t ON t.id = tm.team_id
+			WHERE tm.team_id = $1 AND tm.account_id = $2
+		`, teamID, accountID).Scan(&curRole, &teamPasswordSync)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return api.SyncPushResponse{}, ErrNotFound
+		}
+		if err != nil {
+			return api.SyncPushResponse{}, err
+		}
+		sc.Role = api.TeamRole(curRole)
+		sc.PasswordSyncEnabled = s.cfg.PasswordSync && teamPasswordSync
+		if sc.Role == api.Viewer {
+			return api.SyncPushResponse{}, ErrForbidden
+		}
+
+		var isStopped bool
+		if err := tx.QueryRow(ctx, `
+			SELECT EXISTS(
+				SELECT 1 FROM sync_stopped_devices
+				WHERE team_id = $1 AND account_id = $2 AND device_id = $3
+			)
+		`, teamID, accountID, deviceID).Scan(&isStopped); err != nil {
+			return api.SyncPushResponse{}, err
+		}
+		if isStopped {
+			return api.SyncPushResponse{}, ErrForbidden
 		}
 	}
 
@@ -535,6 +558,13 @@ func (s *Service) PushChanges(
 	if err := tx.Commit(ctx); err != nil {
 		return api.SyncPushResponse{}, err
 	}
+	// Bounded best-effort pruning of expired idempotency entries.
+	_, _ = s.pool.Exec(ctx, `
+		DELETE FROM idempotency_keys
+		WHERE (account_id, scope_id, key) IN (
+			SELECT account_id, scope_id, key FROM idempotency_keys WHERE expires_at <= NOW() LIMIT 128
+		)
+	`)
 
 	_ = s.audit.Record(ctx, audit.Event{
 		ActorAccountID: &accountID,
@@ -571,6 +601,12 @@ func (s *Service) applySingleChangeTx(
 
 	if !allowedKinds[item.Kind] {
 		return reject(api.BadKind, fmt.Sprintf("unsupported record kind %q", item.Kind))
+	}
+	if !isKindAllowedForScope(sc.ScopeType, item.Kind) {
+		return reject(api.BadKind, fmt.Sprintf("record kind %q is not allowed in %s scope", item.Kind, sc.ScopeType))
+	}
+	if sc.ScopeType == "team" && isTeamAdminKeyKind(item.Kind) && sc.Role != api.Owner && sc.Role != api.Admin {
+		return reject(api.Policy, fmt.Sprintf("only team owner or admin may modify %q records", item.Kind))
 	}
 	if strings.TrimSpace(item.RecordId) == "" || len(item.RecordId) > 128 {
 		return reject(api.BadKind, "record_id must be 1..128 characters")
@@ -618,9 +654,14 @@ func (s *Service) applySingleChangeTx(
 		return api.SyncChangeResult{}, headRev, err
 	}
 
-	// Create-only records cannot be updated once created.
-	if createOnlyKinds[item.Kind] && item.Op == api.Patch && (exists || item.BaseVersion > 0) {
+	// Create-only records cannot be updated or deleted once created.
+	if createOnlyKinds[item.Kind] && (item.Op == api.Delete || exists || item.BaseVersion > 0) {
 		return reject(api.CreateOnly, fmt.Sprintf("record kind %q is create-only", item.Kind))
+	}
+
+	// Reject phantom tombstones for nonexistent records.
+	if item.Op == api.Delete && !exists {
+		return reject(api.BadKind, "cannot delete nonexistent sync record")
 	}
 
 	// Optimistic concurrency check.
@@ -726,44 +767,31 @@ func (s *Service) applySingleChangeTx(
 	}, nextRev, nil
 }
 
-// SetTeamStopped marks a team scope as verification-stopped for a caller's device.
-func (s *Service) SetTeamStopped(ctx context.Context, accountID, teamID uuid.UUID, req api.SetScopeStoppedRequest) (api.ScopeStoppedState, error) {
+// SetTeamStopped marks a team scope as verification-stopped for the DPoP-authenticated device.
+func (s *Service) SetTeamStopped(ctx context.Context, accountID, deviceID, teamID uuid.UUID, keyDeviceID *uuid.UUID, req api.SetScopeStoppedRequest) (api.ScopeStoppedState, error) {
 	if _, err := s.resolveScope(ctx, accountID, "team:"+teamID.String()); err != nil {
 		return api.ScopeStoppedState{}, err
 	}
-	var deviceID uuid.UUID
-	var err error
-	if req.KeyDeviceId != nil {
-		err = s.pool.QueryRow(ctx, `
-			SELECT id FROM devices WHERE account_id = $1 AND key_device_id = $2 AND revoked_at IS NULL
-		`, accountID, *req.KeyDeviceId).Scan(&deviceID)
-	} else {
-		err = s.pool.QueryRow(ctx, `
-			SELECT id FROM devices WHERE account_id = $1 AND revoked_at IS NULL ORDER BY last_seen_at DESC LIMIT 1
-		`, accountID).Scan(&deviceID)
-	}
-	if errors.Is(err, pgx.ErrNoRows) {
-		return api.ScopeStoppedState{}, ErrNotFound
-	}
-	if err != nil {
-		return api.ScopeStoppedState{}, err
+	if req.KeyDeviceId != nil && (keyDeviceID == nil || *req.KeyDeviceId != *keyDeviceID) {
+		return api.ScopeStoppedState{}, fmt.Errorf("%w: key_device_id does not match authenticated DPoP device", ErrInvalidRequest)
 	}
 
 	reason := strings.TrimSpace(req.Reason)
 	if reason == "" {
-		reason = "verification_stopped"
-	} else if len(reason) > 200 {
-		reason = reason[:200]
+		return api.ScopeStoppedState{}, fmt.Errorf("%w: reason is required", ErrInvalidRequest)
+	}
+	if utf8.RuneCountInString(reason) > 200 {
+		return api.ScopeStoppedState{}, fmt.Errorf("%w: reason must be <= 200 characters", ErrInvalidRequest)
 	}
 
 	var updatedAt time.Time
-	err = s.pool.QueryRow(ctx, `
+	err := s.pool.QueryRow(ctx, `
 		INSERT INTO sync_stopped_devices (team_id, account_id, device_id, key_device_id, reason, updated_at)
 		VALUES ($1, $2, $3, $4, $5, NOW())
 		ON CONFLICT (team_id, device_id) DO UPDATE
 		SET reason = EXCLUDED.reason, key_device_id = EXCLUDED.key_device_id, updated_at = NOW()
 		RETURNING updated_at
-	`, teamID, accountID, deviceID, req.KeyDeviceId, reason).Scan(&updatedAt)
+	`, teamID, accountID, deviceID, keyDeviceID, reason).Scan(&updatedAt)
 	if err != nil {
 		return api.ScopeStoppedState{}, err
 	}
@@ -776,15 +804,32 @@ func (s *Service) SetTeamStopped(ctx context.Context, accountID, teamID uuid.UUI
 	}, nil
 }
 
-// ClearTeamStopped clears all verification-stopped records for accountID on teamID.
-func (s *Service) ClearTeamStopped(ctx context.Context, accountID, teamID uuid.UUID) error {
+// ClearTeamStopped clears the verification-stopped state for the DPoP-authenticated device on teamID.
+func (s *Service) ClearTeamStopped(ctx context.Context, accountID, deviceID, teamID uuid.UUID) error {
 	if _, err := s.resolveScope(ctx, accountID, "team:"+teamID.String()); err != nil {
 		return err
 	}
 	_, err := s.pool.Exec(ctx, `
-		DELETE FROM sync_stopped_devices WHERE team_id = $1 AND account_id = $2
-	`, teamID, accountID)
+		DELETE FROM sync_stopped_devices WHERE team_id = $1 AND account_id = $2 AND device_id = $3
+	`, teamID, accountID, deviceID)
 	return err
+}
+
+func isKindAllowedForScope(scopeType, kind string) bool {
+	switch scopeType {
+	case "history":
+		return kind == "query_history" || kind == "key.scope" || kind == "key.ring"
+	case "team":
+		return kind != "query_history" && kind != "key.account" && kind != "key.device" && kind != "profile" && kind != "setting"
+	case "personal":
+		return kind != "query_history"
+	default:
+		return false
+	}
+}
+
+func isTeamAdminKeyKind(kind string) bool {
+	return kind == "key.scope" || kind == "key.ring" || kind == "key.grant"
 }
 
 func scanSyncRecords(rows pgx.Rows, limit int) ([]api.SyncRecord, bool, error) {

@@ -22,6 +22,12 @@ pub struct Ed25519Jwk {
     pub x: String,
 }
 
+/// Maximum validity window for standard online entitlements (`CLOUD_AND_SYNC_SPEC.md` §2).
+pub const MAX_ONLINE_LEASE_SECS: i64 = 14 * 86_400;
+
+/// Maximum validity window for explicit offline lease entitlements (`CLOUD_AND_SYNC_SPEC.md` §2).
+pub const MAX_OFFLINE_LEASE_SECS: i64 = 366 * 86_400;
+
 /// Verified claims extracted from `qrybase-entitlement+jwt`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EntitlementClaims {
@@ -32,6 +38,8 @@ pub struct EntitlementClaims {
     pub mid: String,
     pub profile: String,
     pub iat: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nbf: Option<i64>,
     pub exp: i64,
     pub features: Vec<FeatureCode>,
 }
@@ -44,6 +52,8 @@ struct JwsHeader {
     kid: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     jwk: Option<Ed25519Jwk>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    crit: Option<Vec<String>>,
 }
 
 #[derive(Serialize)]
@@ -63,7 +73,7 @@ pub fn jwk_thumbprint(pub_key: &[u8; 32]) -> String {
     URL_SAFE_NO_PAD.encode(digest(&SHA256, canonical.as_bytes()).as_ref())
 }
 
-/// Sign an RFC 9449 Ed25519 DPoP proof bound to HTTP method, URL, and access token hash.
+/// Sign an RFC 9449 Ed25519 DPoP proof bound to HTTP method, URL (without query/fragment), and access token hash.
 pub fn sign_dpop(
     dsk: &Ed25519KeyPair,
     method: &str,
@@ -72,6 +82,34 @@ pub fn sign_dpop(
     jti: &str,
     iat_unix: i64,
 ) -> QbResult<String> {
+    if method.trim().is_empty()
+        || htu.trim().is_empty()
+        || access_token.is_empty()
+        || jti.trim().is_empty()
+    {
+        return Err(QbError::new(
+            ErrorCode::InvalidArgument,
+            "DPoP method, htu, access_token, and jti must be non-empty",
+        ));
+    }
+    if htu.contains('?') || htu.contains('#') {
+        return Err(QbError::new(
+            ErrorCode::InvalidArgument,
+            "RFC 9449 DPoP htu must omit query and fragment components",
+        ));
+    }
+    let htu_lc = htu.to_ascii_lowercase();
+    let is_valid_scheme = htu_lc.starts_with("https://")
+        || htu_lc.starts_with("http://127.0.0.1")
+        || htu_lc.starts_with("http://localhost")
+        || htu_lc.starts_with("http://[::1]");
+    if !is_valid_scheme {
+        return Err(QbError::new(
+            ErrorCode::InvalidArgument,
+            "DPoP htu must use https:// or loopback http://",
+        ));
+    }
+
     let pub_b64 = URL_SAFE_NO_PAD.encode(dsk.public_key().as_ref());
     let hdr = JwsHeader {
         alg: "EdDSA".to_owned(),
@@ -85,6 +123,7 @@ pub fn sign_dpop(
             kid: None,
             x: pub_b64,
         }),
+        crit: None,
     };
     let ath = URL_SAFE_NO_PAD.encode(digest(&SHA256, access_token.as_bytes()).as_ref());
     let claims = DPoPClaims {
@@ -113,14 +152,30 @@ pub fn sign_dpop(
     ))
 }
 
-/// Verify an Ed25519 `qrybase-entitlement+jwt` token offline against server JWKS.
+/// Verify an Ed25519 `qrybase-entitlement+jwt` token offline against server JWKS,
+/// binding `iss`, `aud`, `did` (device ID), `mid` (machine hash), `crit`/`nbf`/`use`/`alg`,
+/// and overflow-safe lease bounds (`MAX_ONLINE_LEASE_SECS` or `MAX_OFFLINE_LEASE_SECS`).
 pub fn verify_entitlement_jwt(
     token: &str,
     jwks: &[Ed25519Jwk],
     expected_iss: &str,
+    expected_did: &str,
     expected_mid: &str,
+    max_lease_seconds: i64,
     now_unix: i64,
 ) -> QbResult<EntitlementClaims> {
+    if expected_iss.is_empty()
+        || expected_did.is_empty()
+        || expected_mid.is_empty()
+        || max_lease_seconds <= 0
+        || max_lease_seconds > MAX_OFFLINE_LEASE_SECS
+    {
+        return Err(QbError::new(
+            ErrorCode::InvalidArgument,
+            "entitlement verification requires non-empty iss/did/mid and valid max lease",
+        ));
+    }
+
     let mut parts = token.split('.');
     let hdr_b64 = parts
         .next()
@@ -149,6 +204,12 @@ pub fn verify_entitlement_jwt(
             "entitlement JWT must use alg=EdDSA and typ=qrybase-entitlement+jwt",
         ));
     }
+    if hdr.crit.as_ref().is_some_and(|c| !c.is_empty()) {
+        return Err(QbError::new(
+            ErrorCode::CryptoFailed,
+            "entitlement JWT contains unsupported RFC 7515 crit header extensions",
+        ));
+    }
 
     let kid = hdr
         .kid
@@ -156,11 +217,17 @@ pub fn verify_entitlement_jwt(
         .ok_or_else(|| QbError::new(ErrorCode::CryptoFailed, "entitlement JWT missing kid"))?;
     let jwk = jwks
         .iter()
-        .find(|k| k.kid.as_deref() == Some(kid) && k.kty == "OKP" && k.crv == "Ed25519")
+        .find(|k| {
+            k.kid.as_deref() == Some(kid)
+                && k.kty == "OKP"
+                && k.crv == "Ed25519"
+                && k.r#use.as_deref().is_none_or(|u| u == "sig")
+                && k.alg.as_deref().is_none_or(|a| a == "EdDSA")
+        })
         .ok_or_else(|| {
             QbError::new(
                 ErrorCode::CryptoFailed,
-                "no matching Ed25519 JWK found for entitlement kid",
+                "no matching Ed25519 signature JWK found for entitlement kid",
             )
         })?;
 
@@ -197,22 +264,36 @@ pub fn verify_entitlement_jwt(
     let claims: EntitlementClaims = serde_json::from_slice(&payload_bytes)
         .map_err(|_| QbError::new(ErrorCode::CryptoFailed, "invalid entitlement claims JSON"))?;
 
-    if claims.iss != expected_iss || claims.aud != "qrybase-app" || claims.mid != expected_mid {
+    if claims.iss != expected_iss
+        || claims.aud != "qrybase-app"
+        || claims.sub.is_empty()
+        || claims.did != expected_did
+        || claims.mid != expected_mid
+    {
         return Err(QbError::new(
             ErrorCode::AuthenticationFailed,
-            "entitlement JWT issuer, audience, or machine ID mismatch",
+            "entitlement JWT issuer, audience, subject, device ID, or machine ID mismatch",
         ));
     }
-    if claims.exp <= claims.iat {
+    if claims.iat <= 0 {
         return Err(QbError::new(
             ErrorCode::AuthenticationFailed,
-            "entitlement JWT has invalid validity window",
+            "entitlement JWT iat must be a positive Unix timestamp",
         ));
     }
-    if claims.iat > now_unix + 300 {
+    let max_skew_now = now_unix.saturating_add(300);
+    if claims.iat > max_skew_now {
         return Err(QbError::new(
             ErrorCode::AuthenticationFailed,
             "entitlement JWT iat is too far in the future",
+        ));
+    }
+    if let Some(nbf) = claims.nbf
+        && nbf > max_skew_now
+    {
+        return Err(QbError::new(
+            ErrorCode::AuthenticationFailed,
+            "entitlement JWT is not yet valid (nbf)",
         ));
     }
     if now_unix >= claims.exp {
@@ -221,11 +302,14 @@ pub fn verify_entitlement_jwt(
             "entitlement JWT has expired",
         ));
     }
-    if claims.exp - claims.iat > 366 * 86_400 {
-        return Err(QbError::new(
-            ErrorCode::AuthenticationFailed,
-            "entitlement JWT exceeds 366-day maximum offline lease",
-        ));
+    match claims.exp.checked_sub(claims.iat) {
+        Some(span) if span > 0 && span <= max_lease_seconds => {}
+        _ => {
+            return Err(QbError::new(
+                ErrorCode::AuthenticationFailed,
+                "entitlement JWT validity window is invalid or exceeds maximum lease",
+            ));
+        }
     }
 
     Ok(claims)
@@ -271,6 +355,7 @@ mod tests {
                 typ: "qrybase-entitlement+jwt".to_owned(),
                 kid: Some(kid.clone()),
                 jwk: None,
+                crit: None,
             };
             let claims = EntitlementClaims {
                 iss: "https://api.qrybase.dev".to_owned(),
@@ -280,6 +365,7 @@ mod tests {
                 mid: "mid-1".to_owned(),
                 profile: "selfhosted".to_owned(),
                 iat,
+                nbf: None,
                 exp,
                 features: vec![],
             };
@@ -296,7 +382,9 @@ mod tests {
                 &future_tok,
                 std::slice::from_ref(&jwk),
                 "https://api.qrybase.dev",
+                "dev-1",
                 "mid-1",
+                MAX_ONLINE_LEASE_SECS,
                 1_700_000_000
             )
             .is_err()
@@ -306,10 +394,42 @@ mod tests {
         assert!(
             verify_entitlement_jwt(
                 &inverted_tok,
+                std::slice::from_ref(&jwk),
+                "https://api.qrybase.dev",
+                "dev-1",
+                "mid-1",
+                MAX_ONLINE_LEASE_SECS,
+                1_699_999_999
+            )
+            .is_err()
+        );
+
+        // Overflowing iat/exp span (`exp - iat` would wrap in release builds) MUST be rejected!
+        let overflow_tok = sign_claims(-5_000_000_000_000_000_000, 5_000_000_000_000_000_000);
+        assert!(
+            verify_entitlement_jwt(
+                &overflow_tok,
+                std::slice::from_ref(&jwk),
+                "https://api.qrybase.dev",
+                "dev-1",
+                "mid-1",
+                MAX_OFFLINE_LEASE_SECS,
+                1_700_000_000
+            )
+            .is_err()
+        );
+
+        // Wrong device_id MUST be rejected even with matching machine_id_hash!
+        let valid_tok = sign_claims(1_700_000_000, 1_700_086_400);
+        assert!(
+            verify_entitlement_jwt(
+                &valid_tok,
                 &[jwk],
                 "https://api.qrybase.dev",
+                "dev-other",
                 "mid-1",
-                1_699_999_999
+                MAX_ONLINE_LEASE_SECS,
+                1_700_000_010
             )
             .is_err()
         );

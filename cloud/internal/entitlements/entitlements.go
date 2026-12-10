@@ -7,11 +7,13 @@ import (
 	"crypto/ed25519"
 	"errors"
 	"fmt"
+	"net/netip"
 	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/pixelhaven/qrybase/cloud/internal/api"
+	"github.com/pixelhaven/qrybase/cloud/internal/audit"
 	"github.com/pixelhaven/qrybase/cloud/internal/billing"
 	"github.com/pixelhaven/qrybase/cloud/internal/config"
 	qbcrypto "github.com/pixelhaven/qrybase/cloud/internal/crypto"
@@ -46,18 +48,28 @@ type Claims struct {
 type Service struct {
 	cfg     config.Config
 	devices *devices.Service
+	billing billing.Provider
+	audit   *audit.Logger
 	pub     ed25519.PublicKey
 }
 
 // New constructs an entitlements Service.
-func New(cfg config.Config, devSvc *devices.Service) (*Service, error) {
+func New(cfg config.Config, devSvc *devices.Service, billingProv billing.Provider, auditLog *audit.Logger) (*Service, error) {
+	if len(cfg.SigningPrivateKey) != ed25519.PrivateKeySize {
+		return nil, errors.New("invalid Ed25519 signing private key length")
+	}
 	pub, ok := cfg.SigningPrivateKey.Public().(ed25519.PublicKey)
-	if !ok {
+	if !ok || len(pub) != ed25519.PublicKeySize {
 		return nil, errors.New("invalid Ed25519 signing private key")
+	}
+	if billingProv == nil {
+		billingProv = billing.DisabledProvider{}
 	}
 	return &Service{
 		cfg:     cfg,
 		devices: devSvc,
+		billing: billingProv,
+		audit:   auditLog,
 		pub:     pub,
 	}, nil
 }
@@ -84,23 +96,20 @@ func (s *Service) IssueForDevice(
 	ctx context.Context,
 	accountID, deviceID uuid.UUID,
 	offlineRequested bool,
+	ip *netip.Addr,
 ) (api.EntitlementResponse, error) {
 	dev, err := s.devices.GetActive(ctx, accountID, deviceID)
 	if err != nil {
 		return api.EntitlementResponse{}, err
 	}
 
+	features, allowOffline := s.billing.ResolveEntitlements(offlineRequested)
 	now := time.Now().UTC()
 	lease := MaxOnlineLease
-	if offlineRequested {
+	if allowOffline {
 		lease = MaxOfflineLease
 	}
 	exp := now.Add(lease)
-
-	// Self-hosted servers unlock all 12 feature codes using the operator's own Ed25519 key.
-	// In PROFILE=saas, billing subscription resolution plugs in here (defaults to full catalog
-	// until SaaS billing webhook enforcement lands in M6).
-	features := billing.AllFeatureCodes()
 
 	claims := Claims{
 		Iss:      s.cfg.PublicAPIOrigin,
@@ -117,6 +126,22 @@ func (s *Service) IssueForDevice(
 	token, kid, err := qbcrypto.SignEdDSA(s.cfg.SigningPrivateKey, EntitlementJWTType, claims)
 	if err != nil {
 		return api.EntitlementResponse{}, fmt.Errorf("sign entitlement jwt: %w", err)
+	}
+
+	if s.audit != nil {
+		_ = s.audit.Record(ctx, audit.Event{
+			ActorAccountID: &accountID,
+			ActorDeviceID:  &deviceID,
+			Action:         "entitlement.issued",
+			TargetType:     "device",
+			TargetID:       deviceID.String(),
+			Metadata: map[string]any{
+				"profile":       s.cfg.Profile,
+				"offline":       allowOffline,
+				"feature_count": len(features),
+			},
+			IP: ip,
+		})
 	}
 
 	return api.EntitlementResponse{

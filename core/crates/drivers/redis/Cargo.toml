@@ -11,7 +11,11 @@ homepage = "https://qrybase.dev"
 
 [dependencies]
 qb-core.workspace = true
+rustls.workspace = true
+rustls-native-certs.workspace = true
+rustls-pki-types.workspace = true
 tokio.workspace = true
+tokio-rustls.workspace = true
 
 [lints]
 workspace = true

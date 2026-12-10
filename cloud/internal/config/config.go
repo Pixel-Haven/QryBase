@@ -88,21 +88,19 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 		return Config{}, errors.New("DATABASE_URL is required")
 	}
 
-	apiOrigin := strings.TrimRight(get("PUBLIC_API_ORIGIN", ""), "/")
-	if apiOrigin == "" {
-		return Config{}, errors.New("PUBLIC_API_ORIGIN is required")
-	}
-	if err := validateOrigin(apiOrigin); err != nil {
+	apiOrigin, err := normalizeAndValidateOrigin(get("PUBLIC_API_ORIGIN", ""), profile == ProfileSaas)
+	if err != nil {
 		return Config{}, fmt.Errorf("invalid PUBLIC_API_ORIGIN: %w", err)
 	}
 
-	shareOrigin := strings.TrimRight(get("PUBLIC_SHARE_ORIGIN", apiOrigin), "/")
-	if err := validateOrigin(shareOrigin); err != nil {
+	shareOrigin, err := normalizeAndValidateOrigin(get("PUBLIC_SHARE_ORIGIN", apiOrigin), profile == ProfileSaas)
+	if err != nil {
 		return Config{}, fmt.Errorf("invalid PUBLIC_SHARE_ORIGIN: %w", err)
 	}
 
-	accountOrigin := strings.TrimRight(get("PUBLIC_ACCOUNT_ORIGIN", shareOrigin), "/")
-	if err := validateOrigin(accountOrigin); err != nil {
+	// Default PUBLIC_ACCOUNT_ORIGIN to apiOrigin (never shareOrigin, which hosts untrusted public shares).
+	accountOrigin, err := normalizeAndValidateOrigin(get("PUBLIC_ACCOUNT_ORIGIN", apiOrigin), profile == ProfileSaas)
+	if err != nil {
 		return Config{}, fmt.Errorf("invalid PUBLIC_ACCOUNT_ORIGIN: %w", err)
 	}
 
@@ -134,13 +132,49 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 		return Config{}, fmt.Errorf("invalid CLIENT_IP_MODE %q: must be none, xff, or header", ipMode)
 	}
 
-	passwordSync := parseBool(get("POLICY_PASSWORD_SYNC", "true"), true)
-	historySync := parseBool(get("POLICY_HISTORY_SYNC", "true"), true)
-	sharesEnabled := parseBool(get("POLICY_SHARES_ENABLED", "true"), true)
-	shareMaxLinks := parseInt(get("SHARE_MAX_LINKS", "250"), 250)
-	shareMaxRows := parseInt(get("SHARE_MAX_ROWS", "50000"), 50000)
-	rateLimit := parseInt(get("RATE_LIMIT_PER_MINUTE", "300"), 300)
-	allowDevAuth := parseBool(get("ALLOW_DEV_AUTH", "false"), false)
+	passwordSync, err := parseBoolStrict("POLICY_PASSWORD_SYNC", get("POLICY_PASSWORD_SYNC", "true"))
+	if err != nil {
+		return Config{}, err
+	}
+	historySync, err := parseBoolStrict("POLICY_HISTORY_SYNC", get("POLICY_HISTORY_SYNC", "true"))
+	if err != nil {
+		return Config{}, err
+	}
+	sharesEnabled, err := parseBoolStrict("POLICY_SHARES_ENABLED", get("POLICY_SHARES_ENABLED", "true"))
+	if err != nil {
+		return Config{}, err
+	}
+	shareMaxLinks, err := parseIntStrict("SHARE_MAX_LINKS", get("SHARE_MAX_LINKS", "250"), 0, 1_000_000)
+	if err != nil {
+		return Config{}, err
+	}
+	shareMaxRows, err := parseIntStrict("SHARE_MAX_ROWS", get("SHARE_MAX_ROWS", "50000"), 1, 1_000_000)
+	if err != nil {
+		return Config{}, err
+	}
+	rateLimit, err := parseIntStrict("RATE_LIMIT_PER_MINUTE", get("RATE_LIMIT_PER_MINUTE", "300"), 1, 1_000_000)
+	if err != nil {
+		return Config{}, err
+	}
+	allowDevAuth, err := parseBoolStrict("ALLOW_DEV_AUTH", get("ALLOW_DEV_AUTH", "false"))
+	if err != nil {
+		return Config{}, err
+	}
+	if allowDevAuth {
+		if profile == ProfileSaas {
+			return Config{}, errors.New("ALLOW_DEV_AUTH=true is forbidden when PROFILE=saas")
+		}
+		if !isLoopbackOrigin(apiOrigin) {
+			return Config{}, errors.New("ALLOW_DEV_AUTH=true is only permitted on loopback PUBLIC_API_ORIGIN (127.0.0.1, ::1, or localhost)")
+		}
+	}
+
+	oidcIssuer := get("OIDC_ISSUER_URL", "")
+	if oidcIssuer != "" {
+		if err := validateOIDCIssuer(oidcIssuer); err != nil {
+			return Config{}, fmt.Errorf("invalid OIDC_ISSUER_URL: %w", err)
+		}
+	}
 
 	var adminGroups []string
 	if rawGroups := get("OIDC_ADMIN_GROUP_IDS", ""); rawGroups != "" {
@@ -171,7 +205,7 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 		AccessTokenTTL:      15 * time.Minute,
 		RefreshTokenTTL:     30 * 24 * time.Hour,
 		StepUpWindow:        5 * time.Minute,
-		OIDCIssuerURL:       get("OIDC_ISSUER_URL", ""),
+		OIDCIssuerURL:       oidcIssuer,
 		OIDCClientID:        get("OIDC_CLIENT_ID", ""),
 		OIDCClientSecret:    get("OIDC_CLIENT_SECRET", ""),
 		OIDCAdminGroupIDs:   adminGroups,
@@ -195,25 +229,85 @@ func (c Config) BillingEnabled() bool {
 	return c.Profile == ProfileSaas
 }
 
-func validateOrigin(raw string) error {
+func isLoopbackHost(host string) bool {
+	low := strings.ToLower(strings.TrimSpace(host))
+	if low == "localhost" {
+		return true
+	}
+	addr, err := netip.ParseAddr(low)
+	return err == nil && addr.IsLoopback()
+}
+
+func isLoopbackOrigin(origin string) bool {
+	u, err := url.Parse(origin)
+	return err == nil && isLoopbackHost(u.Hostname())
+}
+
+func normalizeAndValidateOrigin(raw string, requireHTTPS bool) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", errors.New("origin is required")
+	}
+	if strings.ContainsAny(trimmed, "\r\n\t #\\") {
+		return "", errors.New("origin contains forbidden whitespace, backslash, or fragment")
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return "", err
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "https" && scheme != "http" {
+		return "", fmt.Errorf("scheme must be https or http, got %q", u.Scheme)
+	}
+	if u.Host == "" || u.Hostname() == "" {
+		return "", errors.New("host is required")
+	}
+	if scheme == "http" && (requireHTTPS || !isLoopbackHost(u.Hostname())) {
+		return "", errors.New("https scheme is required for non-loopback origins")
+	}
+	if u.User != nil {
+		return "", errors.New("origin must not contain userinfo")
+	}
+	if u.Path != "" && u.Path != "/" {
+		return "", errors.New("origin must not contain a path")
+	}
+	if u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return "", errors.New("origin must not contain query or fragment")
+	}
+	host := strings.ToLower(u.Hostname())
+	port := u.Port()
+	if port != "" {
+		pNum, err := strconv.Atoi(port)
+		if err != nil || pNum < 1 || pNum > 65535 {
+			return "", fmt.Errorf("invalid port %q", port)
+		}
+		if (scheme == "https" && port == "443") || (scheme == "http" && port == "80") {
+			port = ""
+		}
+	}
+	if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+	if port != "" {
+		return scheme + "://" + host + ":" + port, nil
+	}
+	return scheme + "://" + host, nil
+}
+
+func validateOIDCIssuer(raw string) error {
+	if strings.ContainsAny(raw, "\r\n\t #\\") {
+		return errors.New("issuer URL contains forbidden whitespace, backslash, or fragment")
+	}
 	u, err := url.Parse(raw)
 	if err != nil {
 		return err
 	}
-	if u.Scheme != "https" && u.Scheme != "http" {
-		return fmt.Errorf("scheme must be https or http, got %q", u.Scheme)
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "https" && (scheme != "http" || !isLoopbackHost(u.Hostname())) {
+		return errors.New("issuer URL must use https")
 	}
-	if u.Host == "" {
-		return errors.New("host is required")
-	}
-	if u.User != nil {
-		return errors.New("origin must not contain userinfo")
-	}
-	if u.Path != "" && u.Path != "/" {
-		return errors.New("origin must not contain a path")
-	}
-	if u.RawQuery != "" || u.Fragment != "" {
-		return errors.New("origin must not contain query or fragment")
+	if u.Host == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return errors.New("issuer URL must not include userinfo, query, or fragment")
 	}
 	return nil
 }
@@ -236,6 +330,16 @@ func parseSigningKey(seedB64 string) (ed25519.PrivateKey, error) {
 	}()
 	if len(seed) != ed25519.SeedSize {
 		return nil, fmt.Errorf("SIGNING_ED25519_SEED_B64 must decode to %d bytes, got %d", ed25519.SeedSize, len(seed))
+	}
+	allSame := true
+	for i := 1; i < len(seed); i++ {
+		if seed[i] != seed[0] {
+			allSame = false
+			break
+		}
+	}
+	if allSame {
+		return nil, errors.New("SIGNING_ED25519_SEED_B64 must be a high-entropy random 32-byte seed (all-zero/uniform placeholder seeds are forbidden)")
 	}
 	return ed25519.NewKeyFromSeed(seed), nil
 }
@@ -260,18 +364,18 @@ func parseCIDRs(raw string) ([]netip.Prefix, error) {
 	return out, nil
 }
 
-func parseBool(raw string, fallback bool) bool {
-	b, err := strconv.ParseBool(raw)
+func parseBoolStrict(name, raw string) (bool, error) {
+	b, err := strconv.ParseBool(strings.TrimSpace(raw))
 	if err != nil {
-		return fallback
+		return false, fmt.Errorf("invalid boolean %s=%q: %w", name, raw, err)
 	}
-	return b
+	return b, nil
 }
 
-func parseInt(raw string, fallback int) int {
-	n, err := strconv.Atoi(raw)
-	if err != nil || n <= 0 {
-		return fallback
+func parseIntStrict(name, raw string, minVal, maxVal int) (int, error) {
+	n, err := strconv.Atoi(strings.TrimSpace(raw))
+	if err != nil || n < minVal || n > maxVal {
+		return 0, fmt.Errorf("invalid integer %s=%q: must be between %d and %d", name, raw, minVal, maxVal)
 	}
-	return n
+	return n, nil
 }

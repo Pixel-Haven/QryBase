@@ -9,6 +9,20 @@ service:
   type: ClusterIP
   port: 8080
 
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    cpu: 1000m
+    memory: 512Mi
+
+autoscaling:
+  enabled: false
+  minReplicas: 2
+  maxReplicas: 10
+  targetCPUUtilizationPercentage: 75
+
 config:
   profile: selfhosted
   publicApiOrigin: "https://qrybase.acme.internal"
@@ -16,13 +30,22 @@ config:
   publicAccountOrigin: "https://account.qrybase.acme.internal"
   clientIpMode: "xff"
   trustedProxyCidrs: "10.0.0.0/8,172.16.0.0/12"
+  clientIpHeader: ""
   policyPasswordSync: true
   policyHistorySync: true
   policySharesEnabled: true
+  oidcIssuerUrl: ""
+  oidcClientId: ""
+  oidcAdminGroupIds: ""
 
 # Reference an existing Kubernetes Secret containing DATABASE_URL and SIGNING_ED25519_SEED_B64
+# (and optionally OIDC_CLIENT_SECRET when using an external OIDC IdP).
 existingSecret: "qrybase-cloud-secrets"
 
 networkPolicy:
   enabled: true
   allowExternalEgress: false
+  # Optional namespace/pod selectors to further scope ingress and PostgreSQL egress:
+  ingressNamespaceSelector: {}
+  postgresNamespaceSelector: {}
+  postgresPodSelector: {}

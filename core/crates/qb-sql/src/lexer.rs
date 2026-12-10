@@ -212,12 +212,19 @@ pub fn tokenize(src: &str, dialect: SqlDialect) -> Vec<SqlToken> {
         let utf16_start = utf16_pos;
         let b = bytes[i];
 
-        let kind = if b.is_ascii_whitespace() {
-            while i < len && bytes[i].is_ascii_whitespace() {
+        let kind = if is_sql_whitespace(b) {
+            while i < len && is_sql_whitespace(bytes[i]) {
                 i += 1;
             }
             SqlTokenKind::Whitespace
-        } else if b == b'-' && i + 1 < len && bytes[i + 1] == b'-' {
+        } else if b == b'-'
+            && i + 1 < len
+            && bytes[i + 1] == b'-'
+            && (dialect != SqlDialect::Mysql
+                || i + 2 == len
+                || is_sql_whitespace(bytes[i + 2])
+                || bytes[i + 2].is_ascii_control())
+        {
             i += 2;
             while i < len && bytes[i] != b'\n' {
                 i += 1;
@@ -231,9 +238,18 @@ pub fn tokenize(src: &str, dialect: SqlDialect) -> Vec<SqlToken> {
             SqlTokenKind::Comment
         } else if b == b'/' && i + 1 < len && bytes[i + 1] == b'*' {
             i += 2;
+            // Only PostgreSQL, DuckDB, MSSQL, and ClickHouse support nested `/* /* */ */`.
+            // SQLite and MySQL terminate at the first `*/` (treating nested `/*` as comment body).
+            let supports_nested = matches!(
+                dialect,
+                SqlDialect::Postgres
+                    | SqlDialect::Duckdb
+                    | SqlDialect::Mssql
+                    | SqlDialect::Clickhouse
+            );
             let mut depth = 1usize;
             while i < len && depth > 0 {
-                if bytes[i] == b'/' && i + 1 < len && bytes[i + 1] == b'*' {
+                if supports_nested && bytes[i] == b'/' && i + 1 < len && bytes[i + 1] == b'*' {
                     depth += 1;
                     i += 2;
                 } else if bytes[i] == b'*' && i + 1 < len && bytes[i + 1] == b'/' {
@@ -244,43 +260,46 @@ pub fn tokenize(src: &str, dialect: SqlDialect) -> Vec<SqlToken> {
                 }
             }
             SqlTokenKind::Comment
-        } else if dialect == SqlDialect::Postgres
+        } else if matches!(dialect, SqlDialect::Postgres | SqlDialect::Duckdb)
             && (b == b'e' || b == b'E')
             && i + 1 < len
             && bytes[i + 1] == b'\''
         {
             i += 2;
-            while i < len {
-                if bytes[i] == b'\\' && i + 1 < len {
-                    let step = src
-                        .get(i + 1..)
-                        .and_then(|s| s.chars().next())
-                        .map_or(1, char::len_utf8);
-                    i += 1 + step;
-                    continue;
-                }
-                if bytes[i] == b'\'' {
-                    i += 1;
-                    if i < len && bytes[i] == b'\'' {
-                        i += 1;
-                        continue;
-                    }
-                    break;
-                }
-                i += 1;
-            }
+            scan_escaped_single_quoted(src, bytes, &mut i, true);
+            SqlTokenKind::StringLiteral
+        } else if matches!(b, b'x' | b'X' | b'b' | b'B' | b'n' | b'N')
+            && i + 1 < len
+            && bytes[i + 1] == b'\''
+        {
+            i += 2;
+            scan_escaped_single_quoted(
+                src,
+                bytes,
+                &mut i,
+                matches!(dialect, SqlDialect::Mysql | SqlDialect::Clickhouse),
+            );
+            SqlTokenKind::StringLiteral
+        } else if (b == b'u' || b == b'U')
+            && i + 2 < len
+            && bytes[i + 1] == b'&'
+            && bytes[i + 2] == b'\''
+        {
+            i += 3;
+            scan_escaped_single_quoted(src, bytes, &mut i, false);
             SqlTokenKind::StringLiteral
         } else if b == b'\'' {
             i += 1;
+            scan_escaped_single_quoted(
+                src,
+                bytes,
+                &mut i,
+                matches!(dialect, SqlDialect::Mysql | SqlDialect::Clickhouse),
+            );
+            SqlTokenKind::StringLiteral
+        } else if b == b'"' {
+            i += 1;
             while i < len {
-                if bytes[i] == b'\'' {
-                    i += 1;
-                    if i < len && bytes[i] == b'\'' {
-                        i += 1;
-                        continue;
-                    }
-                    break;
-                }
                 if dialect == SqlDialect::Mysql && bytes[i] == b'\\' && i + 1 < len {
                     let step = src
                         .get(i + 1..)
@@ -289,12 +308,6 @@ pub fn tokenize(src: &str, dialect: SqlDialect) -> Vec<SqlToken> {
                     i += 1 + step;
                     continue;
                 }
-                i += 1;
-            }
-            SqlTokenKind::StringLiteral
-        } else if b == b'"' {
-            i += 1;
-            while i < len {
                 if bytes[i] == b'"' {
                     i += 1;
                     if i < len && bytes[i] == b'"' {
@@ -306,7 +319,11 @@ pub fn tokenize(src: &str, dialect: SqlDialect) -> Vec<SqlToken> {
                 i += 1;
             }
             SqlTokenKind::Identifier
-        } else if dialect == SqlDialect::Mysql && b == b'`' {
+        } else if matches!(
+            dialect,
+            SqlDialect::Mysql | SqlDialect::Sqlite | SqlDialect::Clickhouse
+        ) && b == b'`'
+        {
             i += 1;
             while i < len {
                 if bytes[i] == b'`' {
@@ -320,12 +337,13 @@ pub fn tokenize(src: &str, dialect: SqlDialect) -> Vec<SqlToken> {
                 i += 1;
             }
             SqlTokenKind::Identifier
-        } else if dialect == SqlDialect::Mssql && b == b'[' {
+        } else if matches!(dialect, SqlDialect::Mssql | SqlDialect::Sqlite) && b == b'[' {
             i += 1;
             while i < len {
                 if bytes[i] == b']' {
                     i += 1;
-                    if i < len && bytes[i] == b']' {
+                    // Only MSSQL escapes `]` as `]]`; SQLite closes at the first `]`.
+                    if dialect == SqlDialect::Mssql && i < len && bytes[i] == b']' {
                         i += 1;
                         continue;
                     }
@@ -334,8 +352,8 @@ pub fn tokenize(src: &str, dialect: SqlDialect) -> Vec<SqlToken> {
                 i += 1;
             }
             SqlTokenKind::Identifier
-        } else if dialect == SqlDialect::Postgres && b == b'$' {
-            if let Some(end_idx) = scan_dollar_quote(bytes, i) {
+        } else if matches!(dialect, SqlDialect::Postgres | SqlDialect::Duckdb) && b == b'$' {
+            if let Some(end_idx) = scan_dollar_quote(src, bytes, i) {
                 i = end_idx;
                 SqlTokenKind::StringLiteral
             } else if i + 1 < len && bytes[i + 1].is_ascii_digit() {
@@ -348,7 +366,31 @@ pub fn tokenize(src: &str, dialect: SqlDialect) -> Vec<SqlToken> {
                 i += 1;
                 SqlTokenKind::Operator
             }
-        } else if b == b'?' || (b == b':' && i + 1 < len && is_ident_start(bytes[i + 1])) {
+        } else if b == b'$'
+            && i + 1 < len
+            && (bytes[i + 1].is_ascii_digit() || is_ident_start(bytes[i + 1]))
+        {
+            i += 1;
+            while i < len && is_ident_continue(bytes[i]) {
+                i += 1;
+            }
+            SqlTokenKind::Parameter
+        } else if b == b'@'
+            && i + 1 < len
+            && (is_ident_start(bytes[i + 1])
+                || (bytes[i + 1] == b'@' && i + 2 < len && is_ident_start(bytes[i + 2])))
+        {
+            i += 1;
+            if i < len && bytes[i] == b'@' {
+                i += 1;
+            }
+            while i < len && is_ident_continue(bytes[i]) {
+                i += 1;
+            }
+            SqlTokenKind::Parameter
+        } else if (b == b'?' && (i + 1 >= len || !matches!(bytes[i + 1], b'&' | b'|')))
+            || (b == b':' && i + 1 < len && is_ident_start(bytes[i + 1]))
+        {
             i += 1;
             while i < len && is_ident_continue(bytes[i]) {
                 i += 1;
@@ -370,19 +412,33 @@ pub fn tokenize(src: &str, dialect: SqlDialect) -> Vec<SqlToken> {
                         i += 1;
                     }
                 }
+                // Scientific notation (`1e5`, `1.5e-3`, `2E+10`).
+                if i < len && (bytes[i] == b'e' || bytes[i] == b'E') {
+                    let mut exp_idx = i + 1;
+                    if exp_idx < len && (bytes[exp_idx] == b'+' || bytes[exp_idx] == b'-') {
+                        exp_idx += 1;
+                    }
+                    if exp_idx < len && bytes[exp_idx].is_ascii_digit() {
+                        i = exp_idx + 1;
+                        while i < len && bytes[i].is_ascii_digit() {
+                            i += 1;
+                        }
+                    }
+                }
             }
             SqlTokenKind::NumberLiteral
-        } else if is_ident_start(b) {
-            i += 1;
-            while i < len && is_ident_continue(bytes[i]) {
-                i += 1;
-            }
+        } else if is_ident_start_at(src, i) {
+            advance_ident(src, &mut i);
             let word = src.get(start..i).unwrap_or("");
-            let upper = word.to_ascii_uppercase();
-            if is_keyword(&upper) {
-                SqlTokenKind::Keyword
-            } else if is_builtin_function(&upper) && next_non_ws_is_lparen(bytes, i) {
-                SqlTokenKind::Function
+            if word.is_ascii() {
+                let upper = word.to_ascii_uppercase();
+                if is_keyword(&upper) {
+                    SqlTokenKind::Keyword
+                } else if is_builtin_function(&upper) && next_non_ws_is_lparen(bytes, i) {
+                    SqlTokenKind::Function
+                } else {
+                    SqlTokenKind::Identifier
+                }
             } else {
                 SqlTokenKind::Identifier
             }
@@ -391,27 +447,41 @@ pub fn tokenize(src: &str, dialect: SqlDialect) -> Vec<SqlToken> {
             SqlTokenKind::Punctuation
         } else if b.is_ascii() {
             i += 1;
-            // Combine common 2-char SQL operators (`!=`, `<>`, `<=`, `>=`, `||`, `::`, `->`, `->>`).
+            // Combine common 2- and 3-char SQL operators (`!=`, `<>`, `<=`, `<=>`, `>=`, `||`,
+            // `::`, `->`, `->>`, `@>`, `<@`, `#>`, `#>>`, `?&`, `?|`, `~*`, `!~`, `!~*`).
             if i < len
                 && matches!(
                     (b, bytes[i]),
                     (b'!', b'=')
+                        | (b'!', b'~')
                         | (b'<', b'>')
                         | (b'<', b'=')
+                        | (b'<', b'@')
                         | (b'>', b'=')
                         | (b'|', b'|')
                         | (b':', b':')
                         | (b'-', b'>')
+                        | (b'@', b'>')
+                        | (b'#', b'>')
+                        | (b'?', b'&')
+                        | (b'?', b'|')
+                        | (b'~', b'*')
                 )
             {
+                let second = bytes[i];
                 i += 1;
-                if b == b'-' && i < len && bytes[i] == b'>' {
+                if i < len
+                    && ((b == b'-' && second == b'>' && bytes[i] == b'>')
+                        || (b == b'#' && second == b'>' && bytes[i] == b'>')
+                        || (b == b'<' && second == b'=' && bytes[i] == b'>')
+                        || (b == b'!' && second == b'~' && bytes[i] == b'*'))
+                {
                     i += 1;
                 }
             }
             SqlTokenKind::Operator
         } else {
-            // Advance safely over multi-byte UTF-8 character boundary.
+            // Advance safely over multi-byte non-identifier UTF-8 character boundary.
             if let Some(ch) = src.get(i..).and_then(|s| s.chars().next()) {
                 i += ch.len_utf8();
             } else {
@@ -436,14 +506,53 @@ pub fn tokenize(src: &str, dialect: SqlDialect) -> Vec<SqlToken> {
     tokens
 }
 
-fn scan_dollar_quote(bytes: &[u8], start: usize) -> Option<usize> {
+fn is_sql_whitespace(b: u8) -> bool {
+    b.is_ascii_whitespace() || b == 0x0B
+}
+
+fn scan_escaped_single_quoted(src: &str, bytes: &[u8], i: &mut usize, allow_backslash: bool) {
+    let len = bytes.len();
+    while *i < len {
+        if allow_backslash && bytes[*i] == b'\\' && *i + 1 < len {
+            let step = src
+                .get(*i + 1..)
+                .and_then(|s| s.chars().next())
+                .map_or(1, char::len_utf8);
+            *i += 1 + step;
+            continue;
+        }
+        if bytes[*i] == b'\'' {
+            *i += 1;
+            if *i < len && bytes[*i] == b'\'' {
+                *i += 1;
+                continue;
+            }
+            break;
+        }
+        *i += 1;
+    }
+}
+
+fn scan_dollar_quote(src: &str, bytes: &[u8], start: usize) -> Option<usize> {
     let mut j = start + 1;
-    // PostgreSQL dollar-quote tags cannot begin with an ASCII digit (e.g. `$1` is a bind param).
+    // PostgreSQL dollar-quote tags cannot begin with an ASCII digit (e.g. `$1` is a bind param),
+    // but DO allow non-ASCII UTF-8 bytes (`0x80..=0xFF`, matching `scan.l` `dolq_start`).
     if j < bytes.len() && bytes[j].is_ascii_digit() {
         return None;
     }
-    while j < bytes.len() && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_') {
-        j += 1;
+    while j < bytes.len() {
+        let bj = bytes[j];
+        if bj.is_ascii_alphanumeric() || bj == b'_' {
+            j += 1;
+        } else if !bj.is_ascii() {
+            let step = src
+                .get(j..)
+                .and_then(|s| s.chars().next())
+                .map_or(1, char::len_utf8);
+            j += step;
+        } else {
+            break;
+        }
     }
     if j >= bytes.len() || bytes[j] != b'$' {
         return None;
@@ -467,8 +576,44 @@ fn is_ident_continue(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_' || b == b'$'
 }
 
+fn is_ident_start_at(src: &str, i: usize) -> bool {
+    let b = src.as_bytes()[i];
+    if is_ident_start(b) {
+        return true;
+    }
+    if !b.is_ascii() {
+        return src
+            .get(i..)
+            .and_then(|s| s.chars().next())
+            .is_some_and(|ch| ch.is_alphabetic() || ch == '_');
+    }
+    false
+}
+
+fn advance_ident(src: &str, i: &mut usize) {
+    let bytes = src.as_bytes();
+    while *i < bytes.len() {
+        let b = bytes[*i];
+        if b.is_ascii() {
+            if is_ident_continue(b) {
+                *i += 1;
+            } else {
+                break;
+            }
+        } else if let Some(ch) = src.get(*i..).and_then(|s| s.chars().next()) {
+            if ch.is_alphanumeric() || ch == '_' {
+                *i += ch.len_utf8();
+            } else {
+                break;
+            }
+        } else {
+            break;
+        }
+    }
+}
+
 fn next_non_ws_is_lparen(bytes: &[u8], mut i: usize) -> bool {
-    while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+    while i < bytes.len() && is_sql_whitespace(bytes[i]) {
         i += 1;
     }
     i < bytes.len() && bytes[i] == b'('

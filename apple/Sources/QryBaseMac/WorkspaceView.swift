@@ -12,6 +12,7 @@ struct WorkspaceView: View {
     @State private var fieldSearch: String = ""
     @State private var editingCell: StagedCellKey?
     @State private var editDraft: String = ""
+    @FocusState private var isEditingCellFocused: Bool
     @State private var showColumnsPopover: Bool = false
     @State private var newQueryTitle: String = ""
 
@@ -29,13 +30,12 @@ struct WorkspaceView: View {
         state.currentColumns.indices.filter { !state.hiddenColumns.contains(state.currentColumns[$0].name) }
     }
 
-    /// Only allow inline grid cell editing and row staging on writable SQL tables (never ad-hoc SQL results, SQL views, or Redis).
+    /// Only allow inline grid cell editing and row staging on writable SQL tables with primary keys.
     private var isEditableTableGrid: Bool {
-        guard state.activeConnection?.engine != .redis,
-              case .tableData(let tbl) = activeTab?.kind else {
+        guard case .tableData = activeTab?.kind else {
             return false
         }
-        return state.schema?.tables.contains(where: { $0.name == tbl }) == true
+        return state.canEditActiveTable
     }
 
     var body: some View {
@@ -72,6 +72,10 @@ struct WorkspaceView: View {
         .onChange(of: state.activeTable) { editingCell = nil }
         .onChange(of: state.activeTabID) { editingCell = nil }
         .onChange(of: state.pageOffset) { editingCell = nil }
+        .onChange(of: state.sortColumn) { editingCell = nil }
+        .onChange(of: state.sortDescending) { editingCell = nil }
+        .onChange(of: state.bottomMode) { editingCell = nil }
+        .onChange(of: state.currentRows.count) { editingCell = nil }
     }
 
     // MARK: - Zone 1: Top Toolbar
@@ -284,6 +288,27 @@ struct WorkspaceView: View {
             .cornerRadius(5)
             .padding(.horizontal, 8)
             .padding(.bottom, 8)
+
+            // Schema switcher for multi-schema PostgreSQL databases
+            if state.schemas.count > 1 && state.leftTab == .items {
+                HStack(spacing: 6) {
+                    Text("Schema:")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(t.muted)
+                    Picker("Schema", selection: Binding(
+                        get: { state.activeSchema },
+                        set: { state.switchSchema($0) }
+                    )) {
+                        ForEach(state.schemas, id: \.self) { sc in
+                            Text(sc).tag(sc)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(maxWidth: .infinity)
+                }
+                .padding(.horizontal, 8)
+                .padding(.bottom, 6)
+            }
 
             // Sidebar body
             ScrollView {
@@ -698,7 +723,7 @@ struct WorkspaceView: View {
                     state.showInsertRowModal = true
                 }
                 .buttonStyle(NeutralOutlineButtonStyle(theme: t))
-                .disabled(!isEditableTableGrid)
+                .disabled(state.bottomMode != .data || !isEditableTableGrid)
 
                 Button("- Row") {
                     if let idx = state.selectedRowIndex {
@@ -706,7 +731,7 @@ struct WorkspaceView: View {
                     }
                 }
                 .buttonStyle(NeutralOutlineButtonStyle(theme: t))
-                .disabled(!isEditableTableGrid || state.selectedRowIndex == nil)
+                .disabled(state.bottomMode != .data || !isEditableTableGrid || state.selectedRowIndex == nil)
 
                 Spacer(minLength: 4)
 
@@ -895,12 +920,14 @@ struct WorkspaceView: View {
         Group {
             if isEditableTableGrid && editingCell == key {
                 TextField("", text: $editDraft, onCommit: {
-                    state.stageCellEdit(rowIndex: rowIdx, colIndex: colIdx, newValue: editDraft)
+                    state.stageCellEdit(rowIndex: rowIdx, colIndex: colIdx, newValue: editDraft, isNull: false)
                     editingCell = nil
                 })
                 .textFieldStyle(.plain)
                 .font(.system(size: 12, design: .monospaced))
                 .foregroundStyle(t.text)
+                .focused($isEditingCellFocused)
+                .onAppear { isEditingCellFocused = true }
                 .onExitCommand { editingCell = nil }
             } else {
                 Text(stagedVal ?? cell.text)
@@ -1006,6 +1033,7 @@ struct WorkspaceView: View {
         VStack(spacing: 0) {
             TextEditor(text: $state.sqlText)
                 .font(.system(size: 12.5, design: .monospaced))
+                .autocorrectionDisabled(true)
                 .scrollContentBackground(.hidden)
                 .background(t.canvas)
                 .foregroundStyle(t.text)

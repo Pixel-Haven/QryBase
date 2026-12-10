@@ -19,10 +19,11 @@ final class QryBaseKitTests: XCTestCase {
         let h = try QryBaseCore.openSQLite(path: ":memory:")
         defer { QryBaseCore.closeSession(h) }
 
-        _ = try QryBaseCore.executeQuery(
+        let setupRes = try QryBaseCore.executeQuery(
             handle: h,
             sql: "CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT, zip TEXT, role TEXT); INSERT INTO users VALUES (1, 'maya@pixelhaven.dev', '01234', 'member');"
         )
+        QryBaseCore.freeCursor(setupRes.result_handle)
 
         let schema = try QryBaseCore.introspectSchema(handle: h)
         XCTAssertEqual(schema.tables.first?.name, "users")
@@ -66,8 +67,9 @@ final class QryBaseKitTests: XCTestCase {
         XCTAssertEqual(page.rows.count, 2)
         XCTAssertEqual(page.rows[0][2].text, "02138")
 
-        let csv = QryBaseCore.exportResult(resultHandle: res.result_handle, format: "csv", table: "users", dialect: "sqlite")
+        let csv = try QryBaseCore.exportResult(resultHandle: res.result_handle, format: "csv", table: "users", dialect: "sqlite")
         XCTAssertTrue(csv.contains("1,maya@pixelhaven.dev,02138,member"))
+        XCTAssertThrowsError(try QryBaseCore.exportResult(resultHandle: 999_999_999, format: "csv", table: "users", dialect: "sqlite"))
 
         // Error diagnostics on failed open
         XCTAssertThrowsError(try QryBaseCore.openPostgres(host: "127.0.0.1", port: 1, user: "u", password: "", database: "db")) { err in
@@ -77,7 +79,7 @@ final class QryBaseKitTests: XCTestCase {
         // Composite foreign keys must yield distinct SwiftUI Identifiable IDs and decode on_delete
         let fkHandle = try QryBaseCore.openSQLite(path: ":memory:")
         defer { QryBaseCore.closeSession(fkHandle) }
-        _ = try QryBaseCore.executeQuery(
+        let fkSetup = try QryBaseCore.executeQuery(
             handle: fkHandle,
             sql: """
             CREATE TABLE tenant_users (tenant_id INT NOT NULL, user_id INT NOT NULL, PRIMARY KEY (tenant_id, user_id));
@@ -89,6 +91,7 @@ final class QryBaseKitTests: XCTestCase {
             );
             """
         )
+        QryBaseCore.freeCursor(fkSetup.result_handle)
         let fkSchema = try QryBaseCore.introspectSchema(handle: fkHandle)
         let childTable = try XCTUnwrap(fkSchema.tables.first(where: { $0.name == "tenant_orders" }))
         XCTAssertEqual(childTable.foreign_keys.count, 2)
@@ -133,14 +136,17 @@ final class QryBaseKitTests: XCTestCase {
         let movedRowIdx = try XCTUnwrap(state.currentRows.firstIndex(where: { $0[0].text == editedPK }))
         XCTAssertEqual(state.stagedCells[StagedCellKey(rowIndex: movedRowIdx, colName: "role")], "principal")
 
-        // Undo + redo + commit via QryBaseAppState
+        // Undo + redo + commit via QryBaseAppState (Guarded Safe Mode enforces biometric verification!)
         state.undoStagedChange()
         XCTAssertEqual(state.pendingCount, 0)
         state.redoStagedChange()
         XCTAssertEqual(state.pendingCount, 1)
         state.openCommitPreview()
         XCTAssertTrue(state.showCommitPreviewModal)
-        state.confirmCommitStaged()
+        state.confirmCommitStaged() // unverified must be blocked on Guarded connection
+        XCTAssertEqual(state.pendingCount, 1)
+        XCTAssertTrue(state.isErrorStatus)
+        state.confirmCommitStaged(biometricVerified: true)
         XCTAssertEqual(state.pendingCount, 0)
         XCTAssertFalse(state.isErrorStatus)
 
@@ -192,10 +198,20 @@ final class QryBaseKitTests: XCTestCase {
         XCTAssertTrue(state.aiResponse.contains("SELECT"))
         XCTAssertTrue(state.aiResponse.contains("FROM \"users\""))
 
-        // Deep links must reject non-qrybase schemes
+        // Deep links must reject non-qrybase schemes AND require explicit user approval before mutating state!
         let prevCount = state.connections.count
         state.handleDeepLink(URL(string: "https://evil.example/connect?url=sqlite:///:memory:")!)
         XCTAssertEqual(state.connections.count, prevCount)
+        XCTAssertFalse(state.showDeepLinkApprovalModal)
+
+        state.handleDeepLink(URL(string: "qrybase://share?token=abc123456789&origin=https://evil.internal")!)
+        XCTAssertTrue(state.showDeepLinkApprovalModal)
+        XCTAssertEqual(state.cloudOrigin, "https://api.qrybase.dev", "Deep link MUST NOT silently mutate cloudOrigin before approval")
+        state.dismissPendingDeepLink()
+        XCTAssertEqual(state.cloudOrigin, "https://api.qrybase.dev")
+
+        // Unsupported engine URL import MUST throw instead of silently falling back to SQLite!
+        XCTAssertThrowsError(try state.importURLString("mysql://root@127.0.0.1:3306/shop"))
 
         // Import from URL + TablePlus plist
         try state.importURLString("postgres://alice@127.0.0.1:5432/analytics", name: "Imported PG")
@@ -274,9 +290,31 @@ final class QryBaseKitTests: XCTestCase {
         XCTAssertEqual(s2.currentRows.count, 1)
         XCTAssertEqual(s2.currentRows[0][1].text, "persisted-world")
 
-        // Composite primary key SQL backup round-trip must emit a single table-level PRIMARY KEY clause.
-        s2.sqlText = "CREATE TABLE memberships (team_id TEXT NOT NULL, user_id TEXT NOT NULL, role TEXT, PRIMARY KEY (team_id, user_id)); INSERT INTO memberships VALUES ('t1', 'u1', 'editor');"
+        // Composite primary key inline edit MUST update ONLY the exact matching (team_id, user_id) row,
+        // and tables with NO primary key MUST block inline editing!
+        s2.sqlText = """
+        CREATE TABLE memberships (team_id TEXT NOT NULL, user_id TEXT NOT NULL, role TEXT, PRIMARY KEY (team_id, user_id));
+        INSERT INTO memberships VALUES ('t1', 'u1', 'editor'), ('t1', 'u2', 'viewer');
+        CREATE TABLE no_pk_events (label TEXT);
+        INSERT INTO no_pk_events VALUES ('evt-1'), ('evt-2');
+        """
         s2.runCurrentSQL()
+        s2.openTableTab("memberships")
+        XCTAssertTrue(s2.canEditActiveTable)
+        s2.stageCellEdit(rowIndex: 1, colIndex: 2, newValue: "NULL", isNull: false)
+        s2.confirmCommitStaged()
+        XCTAssertFalse(s2.isErrorStatus, s2.statusMessage)
+        // Row 0 stays 'editor'; Row 1 became literal string "NULL" (not SQL NULL)!
+        XCTAssertEqual(s2.currentRows[0][2].text, "editor")
+        XCTAssertEqual(s2.currentRows[1][2].text, "NULL")
+        XCTAssertFalse(s2.currentRows[1][2].null)
+
+        s2.openTableTab("no_pk_events")
+        XCTAssertFalse(s2.canEditActiveTable)
+        s2.stageCellEdit(rowIndex: 0, colIndex: 0, newValue: "hijacked")
+        XCTAssertTrue(s2.isErrorStatus)
+        XCTAssertEqual(s2.pendingCount, 0)
+
         let dump = try s2.generateSQLBackup(for: conn)
         XCTAssertTrue(dump.contains("PRIMARY KEY (\"team_id\", \"user_id\")"), "Expected table-level composite PK in backup dump:\n\(dump)")
         let restoredPath = tmpDir.appendingPathComponent("restored.sqlite").path
@@ -295,7 +333,7 @@ final class QryBaseKitTests: XCTestCase {
         s3.runCurrentSQL()
         XCTAssertFalse(s3.isErrorStatus, "Restoring composite-PK backup failed: \(s3.statusMessage)")
         s3.openTableTab("memberships")
-        XCTAssertEqual(s3.currentRows.count, 1)
+        XCTAssertEqual(s3.currentRows.count, 2)
         s3.closeActiveSession()
 
         // Assistant must quote identifiers safely.
@@ -358,7 +396,7 @@ final class QryBaseKitTests: XCTestCase {
             XCTAssertEqual(row0[4].text, "2026-12-10")
             XCTAssertEqual(row0[5].text, "2026-12-10 12:34:56Z")
             XCTAssertEqual(row0[6].text, "{pg18,core}")
-            XCTAssertTrue(row0[7].text.contains("\"ok\":true"))
+            XCTAssertEqual(row0[7].text, "{\"ok\": true}")
 
             // Filter Bar CONTAINS on INT column (must use ::text ILIKE on Postgres!)
             state.showFilterBar = true
@@ -370,10 +408,13 @@ final class QryBaseKitTests: XCTestCase {
             XCTAssertEqual(state.currentRows.count, 1)
             XCTAssertEqual(state.currentRows[0][1].text, "94107")
 
-            // Stage edit preserving leading zero on PG TEXT column + commit
+            // Stage edit preserving leading zero on PG TEXT column + Guarded commit check
             state.stageCellEdit(rowIndex: 0, colIndex: 1, newValue: "00700")
             XCTAssertEqual(state.pendingCount, 1)
             state.confirmCommitStaged()
+            XCTAssertTrue(state.isErrorStatus)
+            XCTAssertEqual(state.pendingCount, 1)
+            state.confirmCommitStaged(biometricVerified: true)
             XCTAssertFalse(state.isErrorStatus, state.statusMessage)
             XCTAssertEqual(state.currentRows[0][1].text, "00700")
 

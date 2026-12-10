@@ -14,20 +14,27 @@ use std::io::Write;
 use std::path::Path;
 use uuid::Uuid;
 
-/// Atomically write bytes to `path` with mode `0600` (on Unix), `sync_all`, and rename.
+/// Atomically write bytes to `path` with mode `0600` (on Unix), `sync_all`, parent dir fsync, and rename.
 pub fn atomic_write_0600(path: &Path, data: &[u8]) -> QbResult<()> {
-    let parent = path.parent().ok_or_else(|| {
-        QbError::new(
-            ErrorCode::StorageFailed,
-            "target path has no parent directory",
-        )
-    })?;
-    fs::create_dir_all(parent).map_err(|e| {
-        QbError::new(
-            ErrorCode::StorageFailed,
-            format!("create parent directory: {e}"),
-        )
-    })?;
+    let parent_raw = path.parent().unwrap_or_else(|| Path::new("."));
+    let parent = if parent_raw.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        parent_raw
+    };
+    if parent != Path::new(".") {
+        fs::create_dir_all(parent).map_err(|e| {
+            QbError::new(
+                ErrorCode::StorageFailed,
+                format!("create parent directory: {e}"),
+            )
+        })?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
+        }
+    }
 
     let tmp_name = format!(".{}.tmp.{}", Uuid::new_v4().simple(), std::process::id());
     let tmp_path = parent.join(tmp_name);
@@ -61,6 +68,12 @@ pub fn atomic_write_0600(path: &Path, data: &[u8]) -> QbResult<()> {
             format!("atomic rename failed: {e}"),
         )
     })?;
+    #[cfg(unix)]
+    {
+        if let Ok(dir) = fs::File::open(parent) {
+            let _ = dir.sync_all();
+        }
+    }
     Ok(())
 }
 
@@ -127,23 +140,62 @@ impl std::fmt::Debug for LocalStore {
 }
 
 impl LocalStore {
-    /// Open or create a persistent SQLite WAL database at `path`.
+    /// Open or create a persistent SQLite WAL database at `path` with mode `0600` enforced BEFORE
+    /// SQLite writes any data (eliminating the `0644` TOCTOU permission race).
     pub fn open(path: &Path) -> QbResult<Self> {
-        if let Some(parent) = path.parent() {
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
             fs::create_dir_all(parent).map_err(|e| {
                 QbError::new(ErrorCode::StorageFailed, format!("create store dir: {e}"))
             })?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
+            }
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+            if !path.exists() {
+                OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .mode(0o600)
+                    .open(path)
+                    .map_err(|e| {
+                        QbError::new(
+                            ErrorCode::StorageFailed,
+                            format!("pre-create 0600 store file: {e}"),
+                        )
+                    })?;
+            } else {
+                fs::set_permissions(path, fs::Permissions::from_mode(0o600)).map_err(|e| {
+                    QbError::new(
+                        ErrorCode::StorageFailed,
+                        format!("chmod 0600 store file: {e}"),
+                    )
+                })?;
+            }
         }
         let conn = Connection::open(path).map_err(|e| {
             QbError::new(ErrorCode::StorageFailed, format!("open sqlite store: {e}"))
         })?;
+        let store = Self { conn };
+        store.init_schema()?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+            for suffix in ["-wal", "-shm"] {
+                let mut sidecar = path.as_os_str().to_os_string();
+                sidecar.push(suffix);
+                let sidecar_path = Path::new(&sidecar);
+                if sidecar_path.exists() {
+                    let _ = fs::set_permissions(sidecar_path, fs::Permissions::from_mode(0o600));
+                }
+            }
         }
-        let store = Self { conn };
-        store.init_schema()?;
         Ok(store)
     }
 
@@ -158,13 +210,14 @@ impl LocalStore {
     }
 
     fn init_schema(&self) -> QbResult<()> {
+        // Set `busy_timeout` FIRST so `journal_mode = WAL` waits instead of failing `SQLITE_BUSY`.
         self.conn
             .execute_batch(
                 "
+                PRAGMA busy_timeout = 5000;
                 PRAGMA journal_mode = WAL;
                 PRAGMA synchronous = NORMAL;
                 PRAGMA foreign_keys = ON;
-                PRAGMA busy_timeout = 5000;
 
                 CREATE TABLE IF NOT EXISTS connections (
                     id TEXT PRIMARY KEY,
@@ -182,6 +235,8 @@ impl LocalStore {
                     succeeded INTEGER NOT NULL,
                     executed_at INTEGER NOT NULL
                 );
+                CREATE INDEX IF NOT EXISTS idx_query_history_executed_at
+                    ON query_history (executed_at DESC);
 
                 CREATE VIRTUAL TABLE IF NOT EXISTS query_history_fts USING fts5(
                     id UNINDEXED,
@@ -210,6 +265,8 @@ impl LocalStore {
                     rollback_sql TEXT NOT NULL,
                     committed_at INTEGER NOT NULL
                 );
+                CREATE INDEX IF NOT EXISTS idx_rewind_entries_conn_time
+                    ON rewind_entries (connection_id, committed_at DESC);
 
                 CREATE TABLE IF NOT EXISTS query_telemetry (
                     id TEXT PRIMARY KEY,
@@ -219,13 +276,19 @@ impl LocalStore {
                     duration_ms INTEGER NOT NULL,
                     executed_at INTEGER NOT NULL
                 );
+                CREATE INDEX IF NOT EXISTS idx_query_telemetry_conn
+                    ON query_telemetry (connection_id);
 
-                CREATE TABLE IF NOT EXISTS sync_cursors (
-                    scope TEXT PRIMARY KEY,
+                CREATE TABLE IF NOT EXISTS sync_cursors_v2 (
+                    origin TEXT NOT NULL,
+                    account_id TEXT NOT NULL,
+                    scope TEXT NOT NULL,
                     epoch INTEGER NOT NULL,
                     cursor TEXT NOT NULL,
-                    updated_at INTEGER NOT NULL
+                    updated_at INTEGER NOT NULL,
+                    PRIMARY KEY (origin, account_id, scope)
                 );
+                PRAGMA user_version = 2;
                 ",
             )
             .map_err(|e| QbError::new(ErrorCode::StorageFailed, format!("init schema: {e}")))
@@ -270,41 +333,68 @@ impl LocalStore {
     }
 
     pub fn delete_connection(&self, id: &str) -> QbResult<()> {
-        self.conn
-            .execute("DELETE FROM connections WHERE id = ?1", params![id])
-            .map_err(|e| QbError::new(ErrorCode::StorageFailed, e.to_string()))?;
+        let map_err = |e: rusqlite::Error| QbError::new(ErrorCode::StorageFailed, e.to_string());
+        let tx = self.conn.unchecked_transaction().map_err(map_err)?;
+        tx.execute("DELETE FROM connections WHERE id = ?1", params![id])
+            .map_err(map_err)?;
+        tx.execute(
+            "DELETE FROM query_history_fts WHERE id IN (SELECT id FROM query_history WHERE connection_id = ?1)",
+            params![id],
+        )
+        .map_err(map_err)?;
+        tx.execute(
+            "DELETE FROM query_history WHERE connection_id = ?1",
+            params![id],
+        )
+        .map_err(map_err)?;
+        tx.execute(
+            "DELETE FROM saved_queries WHERE connection_id = ?1",
+            params![id],
+        )
+        .map_err(map_err)?;
+        tx.execute(
+            "DELETE FROM rewind_entries WHERE connection_id = ?1",
+            params![id],
+        )
+        .map_err(map_err)?;
+        tx.execute(
+            "DELETE FROM query_telemetry WHERE connection_id = ?1",
+            params![id],
+        )
+        .map_err(map_err)?;
+        tx.commit().map_err(map_err)?;
         Ok(())
     }
 
     pub fn record_history(&self, entry: &QueryHistoryEntry) -> QbResult<()> {
         let map_err = |e: rusqlite::Error| QbError::new(ErrorCode::StorageFailed, e.to_string());
-        self.conn
-            .execute_batch("BEGIN IMMEDIATE;")
-            .map_err(map_err)?;
+        let tx = self.conn.unchecked_transaction().map_err(map_err)?;
+        tx.execute(
+            "INSERT INTO query_history (id, connection_id, database_name, sql_text, duration_ms, row_count, succeeded, executed_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                entry.id,
+                entry.connection_id,
+                entry.database_name,
+                entry.sql_text,
+                entry.duration_ms,
+                entry.row_count,
+                i32::from(entry.succeeded),
+                entry.executed_at
+            ],
+        )
+        .map_err(map_err)?;
+        tx.execute(
+            "INSERT INTO query_history_fts (id, sql_text, database_name) VALUES (?1, ?2, ?3)",
+            params![entry.id, entry.sql_text, entry.database_name],
+        )
+        .map_err(map_err)?;
 
-        let result = (|| -> Result<(), rusqlite::Error> {
-            self.conn.execute(
-                "INSERT INTO query_history (id, connection_id, database_name, sql_text, duration_ms, row_count, succeeded, executed_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-                params![
-                    entry.id,
-                    entry.connection_id,
-                    entry.database_name,
-                    entry.sql_text,
-                    entry.duration_ms,
-                    entry.row_count,
-                    i32::from(entry.succeeded),
-                    entry.executed_at
-                ],
-            )?;
-            self.conn.execute(
-                "INSERT INTO query_history_fts (id, sql_text, database_name) VALUES (?1, ?2, ?3)",
-                params![entry.id, entry.sql_text, entry.database_name],
-            )?;
-
-            // Also record normalized latency telemetry for Query Insights.
+        // Record normalized latency telemetry ONLY for successful queries so syntax errors don't
+        // skew P50/P95 insights.
+        if entry.succeeded {
             let fp = normalize_sql_fingerprint(&entry.sql_text);
-            self.conn.execute(
+            tx.execute(
                 "INSERT INTO query_telemetry (id, connection_id, fingerprint, sample_sql, duration_ms, executed_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                 params![
@@ -315,24 +405,18 @@ impl LocalStore {
                     entry.duration_ms,
                     entry.executed_at
                 ],
-            )?;
-            Ok(())
-        })();
-
-        match result {
-            Ok(()) => {
-                self.conn.execute_batch("COMMIT;").map_err(map_err)?;
-                Ok(())
-            }
-            Err(e) => {
-                let _ = self.conn.execute_batch("ROLLBACK;");
-                Err(map_err(e))
-            }
+            )
+            .map_err(map_err)?;
         }
+
+        // `tx` rolls back automatically on drop if commit fails, never leaving a wedged transaction.
+        tx.commit().map_err(map_err)?;
+        Ok(())
     }
 
     /// Full-text search across Query History using SQLite FTS5.
     pub fn search_history(&self, query: &str, limit: usize) -> QbResult<Vec<QueryHistoryEntry>> {
+        let limit_i64 = i64::try_from(limit).unwrap_or(i64::MAX);
         let mut out = Vec::new();
         let trimmed = query.trim();
         if trimmed.is_empty() {
@@ -344,13 +428,16 @@ impl LocalStore {
                 )
                 .map_err(|e| QbError::new(ErrorCode::StorageFailed, e.to_string()))?;
             let rows = stmt
-                .query_map(params![limit as i64], map_history_row)
+                .query_map(params![limit_i64], map_history_row)
                 .map_err(|e| QbError::new(ErrorCode::StorageFailed, e.to_string()))?;
             for r in rows {
                 out.push(r.map_err(|e| QbError::new(ErrorCode::StorageFailed, e.to_string()))?);
             }
         } else {
             let fts_query = sanitize_fts5_query(trimmed);
+            if fts_query.is_empty() {
+                return Ok(out);
+            }
             let mut stmt = self
                 .conn
                 .prepare(
@@ -363,7 +450,7 @@ impl LocalStore {
                 )
                 .map_err(|e| QbError::new(ErrorCode::StorageFailed, e.to_string()))?;
             let rows = stmt
-                .query_map(params![fts_query, limit as i64], map_history_row)
+                .query_map(params![fts_query, limit_i64], map_history_row)
                 .map_err(|e| QbError::new(ErrorCode::StorageFailed, e.to_string()))?;
             for r in rows {
                 out.push(r.map_err(|e| QbError::new(ErrorCode::StorageFailed, e.to_string()))?);
@@ -442,8 +529,9 @@ impl LocalStore {
                  FROM rewind_entries WHERE connection_id = ?1 ORDER BY committed_at DESC LIMIT ?2",
             )
             .map_err(|e| QbError::new(ErrorCode::StorageFailed, e.to_string()))?;
+        let limit_i64 = i64::try_from(limit).unwrap_or(i64::MAX);
         let rows = stmt
-            .query_map(params![connection_id, limit as i64], |r| {
+            .query_map(params![connection_id, limit_i64], |r| {
                 Ok(RewindEntry {
                     id: r.get(0)?,
                     connection_id: r.get(1)?,
@@ -498,7 +586,7 @@ impl LocalStore {
         for (fingerprint, (sample_sql, mut durs)) in grouped {
             durs.sort_unstable();
             let run_count = durs.len();
-            let sum: i64 = durs.iter().sum();
+            let sum: i128 = durs.iter().map(|&d| i128::from(d)).sum();
             let avg_ms = sum as f64 / (run_count.max(1) as f64);
             let p50_ms = durs[run_count / 2];
             let p95_idx = ((run_count as f64) * 0.95).floor() as usize;
@@ -520,6 +608,8 @@ impl LocalStore {
 
     pub fn save_sync_cursor(
         &self,
+        origin: &str,
+        account_id: &str,
         scope: &str,
         epoch: i64,
         cursor: &str,
@@ -527,23 +617,51 @@ impl LocalStore {
     ) -> QbResult<()> {
         self.conn
             .execute(
-                "INSERT INTO sync_cursors (scope, epoch, cursor, updated_at) VALUES (?1, ?2, ?3, ?4)
-                 ON CONFLICT(scope) DO UPDATE SET epoch=excluded.epoch, cursor=excluded.cursor, updated_at=excluded.updated_at",
-                params![scope, epoch, cursor, now_unix],
+                "INSERT INTO sync_cursors_v2 (origin, account_id, scope, epoch, cursor, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                 ON CONFLICT(origin, account_id, scope)
+                 DO UPDATE SET epoch=excluded.epoch, cursor=excluded.cursor, updated_at=excluded.updated_at",
+                params![origin, account_id, scope, epoch, cursor, now_unix],
             )
             .map_err(|e| QbError::new(ErrorCode::StorageFailed, e.to_string()))?;
         Ok(())
     }
 
-    pub fn get_sync_cursor(&self, scope: &str) -> QbResult<Option<(i64, String)>> {
+    pub fn get_sync_cursor(
+        &self,
+        origin: &str,
+        account_id: &str,
+        scope: &str,
+    ) -> QbResult<Option<(i64, String)>> {
         self.conn
             .query_row(
-                "SELECT epoch, cursor FROM sync_cursors WHERE scope = ?1",
-                params![scope],
+                "SELECT epoch, cursor FROM sync_cursors_v2
+                 WHERE origin = ?1 AND account_id = ?2 AND scope = ?3",
+                params![origin, account_id, scope],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()
             .map_err(|e| QbError::new(ErrorCode::StorageFailed, e.to_string()))
+    }
+
+    pub fn delete_sync_cursor(&self, origin: &str, account_id: &str, scope: &str) -> QbResult<()> {
+        self.conn
+            .execute(
+                "DELETE FROM sync_cursors_v2 WHERE origin = ?1 AND account_id = ?2 AND scope = ?3",
+                params![origin, account_id, scope],
+            )
+            .map_err(|e| QbError::new(ErrorCode::StorageFailed, e.to_string()))?;
+        Ok(())
+    }
+
+    pub fn clear_account_sync_cursors(&self, origin: &str, account_id: &str) -> QbResult<()> {
+        self.conn
+            .execute(
+                "DELETE FROM sync_cursors_v2 WHERE origin = ?1 AND account_id = ?2",
+                params![origin, account_id],
+            )
+            .map_err(|e| QbError::new(ErrorCode::StorageFailed, e.to_string()))?;
+        Ok(())
     }
 }
 
@@ -560,27 +678,67 @@ fn map_history_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<QueryHistoryEntry>
     })
 }
 
+/// Normalize SQL into a parameterized query fingerprint (`'...'` and numbers replaced by `?`)
+/// so queries with different literal values group cleanly without duplicating PII in telemetry.
 fn normalize_sql_fingerprint(sql: &str) -> String {
-    let mut out = String::with_capacity(sql.len());
-    let mut prev_ws = false;
-    for ch in sql.trim().chars() {
-        if ch.is_ascii_whitespace() {
+    let bytes = sql.as_bytes();
+    let len = bytes.len();
+    let mut out = String::with_capacity(len);
+    let mut i = 0usize;
+    let mut prev_ws = true;
+
+    while i < len {
+        let b = bytes[i];
+        if b.is_ascii_whitespace() {
             if !prev_ws {
                 out.push(' ');
                 prev_ws = true;
             }
-        } else {
+            i += 1;
+        } else if b == b'\'' {
+            // Parameterize single-quoted SQL string literal as `?`.
+            i += 1;
+            while i < len {
+                if bytes[i] == b'\'' {
+                    i += 1;
+                    if i < len && bytes[i] == b'\'' {
+                        i += 1;
+                        continue;
+                    }
+                    break;
+                }
+                i += 1;
+            }
+            out.push('?');
+            prev_ws = false;
+        } else if b.is_ascii_digit()
+            && (out.is_empty()
+                || !out
+                    .as_bytes()
+                    .last()
+                    .is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'_'))
+        {
+            while i < len && (bytes[i].is_ascii_digit() || bytes[i] == b'.') {
+                i += 1;
+            }
+            out.push('?');
+            prev_ws = false;
+        } else if let Some(ch) = sql.get(i..).and_then(|s| s.chars().next()) {
             out.push(ch.to_ascii_lowercase());
             prev_ws = false;
+            i += ch.len_utf8();
+        } else {
+            i += 1;
         }
     }
-    out
+    out.trim_end().to_owned()
 }
 
 /// Quote whitespace-separated terms for SQLite FTS5 MATCH so punctuation (`@`, `-`, `*`, `:`, `"`)
-/// is treated as literal search text rather than FTS5 operator syntax.
+/// is treated as literal search text and NUL bytes cannot cause FTS5 errors.
 fn sanitize_fts5_query(raw: &str) -> String {
-    raw.split_whitespace()
+    raw.replace('\0', "")
+        .split_whitespace()
         .map(|term| format!("\"{}\"", term.replace('"', "\"\"")))
         .collect::<Vec<_>>()
         .join(" ")

@@ -14,7 +14,7 @@ env:
 
 jobs:
   rust-check:
-    name: fmt, clippy, test, deny
+    name: fmt, clippy, test, FFI parity, deny
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -22,9 +22,13 @@ jobs:
       - name: Install pinned Rust toolchain
         uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: "1.100.1"
           components: rustfmt, clippy
 
       - uses: Swatinem/rust-cache@v2
+
+      - name: Verify C FFI header parity
+        run: diff -u core/crates/qb-ffi/include/qrybase_ffi.h apple/Sources/CQryBaseFFI/include/qrybase_ffi.h
 
       - name: Check formatting
         run: cargo fmt --all -- --check

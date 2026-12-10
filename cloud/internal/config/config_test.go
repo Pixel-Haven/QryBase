@@ -13,7 +13,7 @@ func TestConfigValidation(t *testing.T) {
 		"PROFILE":                  "selfhosted",
 		"DATABASE_URL":             "postgres://qrybase:pass@127.0.0.1:5432/qrybase",
 		"PUBLIC_API_ORIGIN":        "https://qrybase.acme.internal",
-		"SIGNING_ED25519_SEED_B64": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+		"SIGNING_ED25519_SEED_B64": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA",
 		"CLIENT_IP_MODE":           "none",
 	}
 	lookup := func(m map[string]string) func(string) (string, bool) {
@@ -32,6 +32,49 @@ func TestConfigValidation(t *testing.T) {
 	}
 	if cfg.MaxDevicesPerAccount() != nil {
 		t.Fatal("selfhosted profile MUST allow unlimited devices")
+	}
+	if cfg.PublicAccountOrigin != "https://qrybase.acme.internal" {
+		t.Fatalf("expected PUBLIC_ACCOUNT_ORIGIN to default to PUBLIC_API_ORIGIN, got %q", cfg.PublicAccountOrigin)
+	}
+
+	// All-zero placeholder Ed25519 seed MUST be rejected fail-fast!
+	zeroSeed := map[string]string{}
+	for k, v := range base {
+		zeroSeed[k] = v
+	}
+	zeroSeed["SIGNING_ED25519_SEED_B64"] = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+	if _, err := config.Load(lookup(zeroSeed)); err == nil {
+		t.Fatal("expected fail-fast error for all-zero SIGNING_ED25519_SEED_B64")
+	}
+
+	// ALLOW_DEV_AUTH=true on non-loopback or PROFILE=saas MUST be rejected!
+	devRemote := map[string]string{}
+	for k, v := range base {
+		devRemote[k] = v
+	}
+	devRemote["ALLOW_DEV_AUTH"] = "true"
+	if _, err := config.Load(lookup(devRemote)); err == nil {
+		t.Fatal("expected fail-fast error for ALLOW_DEV_AUTH=true on non-loopback origin")
+	}
+
+	// Invalid boolean/integer policy env vars MUST fail fast instead of failing open!
+	badBool := map[string]string{}
+	for k, v := range base {
+		badBool[k] = v
+	}
+	badBool["POLICY_PASSWORD_SYNC"] = "fals"
+	if _, err := config.Load(lookup(badBool)); err == nil {
+		t.Fatal("expected fail-fast error for invalid boolean POLICY_PASSWORD_SYNC")
+	}
+
+	// Plain HTTP on non-loopback origin MUST fail fast.
+	plainHTTP := map[string]string{}
+	for k, v := range base {
+		plainHTTP[k] = v
+	}
+	plainHTTP["PUBLIC_API_ORIGIN"] = "http://qrybase.acme.internal"
+	if _, err := config.Load(lookup(plainHTTP)); err == nil {
+		t.Fatal("expected fail-fast error for non-loopback http:// PUBLIC_API_ORIGIN")
 	}
 
 	// XFF without trusted CIDRs must fail fast.

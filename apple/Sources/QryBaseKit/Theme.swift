@@ -13,7 +13,7 @@ public enum QryBasePalette {
     public static let darkHover        = Color(hex: 0x2A2A2A)
     public static let darkBorder       = Color(hex: 0x333333)
     public static let darkText         = Color(hex: 0xE5E5E5)
-    public static let darkMuted        = Color(hex: 0x8E8E93)
+    public static let darkMuted        = Color(hex: 0x8E8E8E)
     public static let darkNull         = Color(hex: 0x555555)
 
     // Pure Neutral Light Mode (R = G = B)
@@ -29,8 +29,9 @@ public enum QryBasePalette {
     public static let lightMuted        = Color(hex: 0x737373)
     public static let lightNull         = Color(hex: 0xA3A3A3)
 
-    // Brand Emerald
-    public static let brandEmerald = Color(hex: 0x22C55E)
+    // Brand Emerald (WCAG AA on Dark & Light backgrounds)
+    public static let brandEmerald      = Color(hex: 0x22C55E)
+    public static let lightBrandEmerald = Color(hex: 0x16A34A)
 
     // Staged Grid Diff Overlays (Never Auto-Commit)
     public static let diffEditBg   = Color(red: 217/255, green: 119/255, blue: 6/255, opacity: 0.24)
@@ -52,6 +53,7 @@ public struct QryBaseTheme: Sendable {
     public let text: Color
     public let muted: Color
     public let nullText: Color
+    public let emerald: Color
 
     public static let dark = QryBaseTheme(
         isDark: true,
@@ -65,7 +67,8 @@ public struct QryBaseTheme: Sendable {
         border: QryBasePalette.darkBorder,
         text: QryBasePalette.darkText,
         muted: QryBasePalette.darkMuted,
-        nullText: QryBasePalette.darkNull
+        nullText: QryBasePalette.darkNull,
+        emerald: QryBasePalette.brandEmerald
     )
 
     public static let light = QryBaseTheme(
@@ -80,7 +83,8 @@ public struct QryBaseTheme: Sendable {
         border: QryBasePalette.lightBorder,
         text: QryBasePalette.lightText,
         muted: QryBasePalette.lightMuted,
-        nullText: QryBasePalette.lightNull
+        nullText: QryBasePalette.lightNull,
+        emerald: QryBasePalette.lightBrandEmerald
     )
 }
 

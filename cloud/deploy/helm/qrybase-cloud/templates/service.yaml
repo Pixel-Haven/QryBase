@@ -1,10 +1,10 @@
 apiVersion: v1
 kind: Service
 metadata:
-  name: {{ .Release.Name }}-qrybase-cloud
+  name: {{ include "qrybase-cloud.fullname" . }}
   labels:
-    app.kubernetes.io/name: qrybase-cloud
-    app.kubernetes.io/instance: {{ .Release.Name }}
+    {{- include "qrybase-cloud.labels" . | nindent 4 }}
+    app.kubernetes.io/component: server
 spec:
   type: {{ .Values.service.type }}
   ports:
@@ -13,5 +13,4 @@ spec:
       protocol: TCP
       name: http
   selector:
-    app.kubernetes.io/name: qrybase-cloud
-    app.kubernetes.io/instance: {{ .Release.Name }}
+    {{- include "qrybase-cloud.serverSelectorLabels" . | nindent 4 }}

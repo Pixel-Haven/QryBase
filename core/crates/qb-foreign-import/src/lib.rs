@@ -43,6 +43,12 @@ pub fn import_connection_url(raw: &str, name: Option<&str>) -> QbResult<Connecti
 
     if matches!(engine, EngineKind::Sqlite | EngineKind::Duckdb) {
         let path = percent_decode(rest.split('?').next().unwrap_or(rest));
+        if path.trim().is_empty() {
+            return Err(QbError::new(
+                ErrorCode::InvalidArgument,
+                "SQLite/DuckDB URL is missing a file path",
+            ));
+        }
         return Ok(ConnectionConfig {
             id: Uuid::now_v7().to_string(),
             name: name.unwrap_or("Local File DB").to_owned(),
@@ -68,12 +74,20 @@ pub fn import_connection_url(raw: &str, name: Option<&str>) -> QbResult<Connecti
 
     let (before_query, query) = rest.split_once('?').unwrap_or((rest, ""));
     let (authority, db_part) = before_query.split_once('/').unwrap_or((before_query, ""));
+    // Guard against unencoded `/` in a password leaking secret text into `database`
+    // (e.g. `postgres://alice:my/pw@host/db` puts `@host/db` inside `db_part`!).
+    if db_part.contains('@') {
+        return Err(QbError::new(
+            ErrorCode::InvalidArgument,
+            "malformed connection URL: percent-encode reserved characters ('/', '?', '#', '@') in credentials",
+        ));
+    }
     let (userinfo, hostport) = match authority.rsplit_once('@') {
         Some((u, h)) => (Some(u), h),
         None => (None, authority),
     };
     let username = userinfo.map(|u| percent_decode(u.split(':').next().unwrap_or(u)));
-    let (host, port) = parse_host_port(hostport, engine.default_port());
+    let (host, port) = parse_host_port(hostport, engine.default_port())?;
     if host.trim().is_empty() {
         return Err(QbError::new(
             ErrorCode::InvalidArgument,
@@ -82,25 +96,38 @@ pub fn import_connection_url(raw: &str, name: Option<&str>) -> QbResult<Connecti
     }
 
     let scheme_low = scheme.to_ascii_lowercase();
-    let sslmode = query
+    let tls_param = query
         .split('&')
         .filter_map(|pair| pair.split_once('='))
-        .find(|(k, _)| k.eq_ignore_ascii_case("sslmode"))
-        .map(|(_, v)| v.to_ascii_lowercase());
-    let tls_mode = match sslmode.as_deref() {
-        Some("verify-full") => TlsMode::VerifyFull,
-        Some("verify-ca") => TlsMode::VerifyCa,
-        Some("require") => TlsMode::Require,
-        Some("disable") => TlsMode::Disable,
-        _ if matches!(scheme_low.as_str(), "rediss" | "clickhouses") => TlsMode::VerifyFull,
+        .find(|(k, _)| {
+            k.eq_ignore_ascii_case("sslmode")
+                || k.eq_ignore_ascii_case("ssl-mode")
+                || k.eq_ignore_ascii_case("tls")
+                || k.eq_ignore_ascii_case("encrypt")
+        })
+        .map(|(_, v)| percent_decode(v).trim().to_ascii_lowercase());
+    let tls_mode = match tls_param.as_deref() {
+        Some("verify-full" | "verify_full" | "verify_identity") => TlsMode::VerifyFull,
+        Some("verify-ca" | "verify_ca") => TlsMode::VerifyCa,
+        Some("require" | "required" | "true" | "1") => TlsMode::Require,
+        Some("disable" | "disabled" | "false" | "0" | "none") => TlsMode::Disable,
+        Some("prefer" | "preferred" | "allow") => TlsMode::Prefer,
+        _ if matches!(
+            scheme_low.as_str(),
+            "rediss" | "clickhouses" | "mongodb+srv"
+        ) =>
+        {
+            TlsMode::VerifyFull
+        }
         _ => TlsMode::Prefer,
     };
 
-    let environment = if host == "localhost" || host == "127.0.0.1" || host == "::1" {
-        EnvironmentKind::Local
-    } else {
-        EnvironmentKind::Staging
-    };
+    let environment =
+        if host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1" || host == "::1" {
+            EnvironmentKind::Local
+        } else {
+            EnvironmentKind::Staging
+        };
 
     let database = if db_part.is_empty() {
         None
@@ -125,10 +152,10 @@ pub fn import_connection_url(raw: &str, name: Option<&str>) -> QbResult<Connecti
         tls_mode,
         tls_ca_path: None,
         ssh: None,
-        safe_mode: if environment == EnvironmentKind::Production {
-            SafeModeLevel::Guarded
-        } else {
-            SafeModeLevel::Alert
+        safe_mode: match environment {
+            EnvironmentKind::Production => SafeModeLevel::Guarded,
+            EnvironmentKind::Staging => SafeModeLevel::Alert,
+            EnvironmentKind::Local => SafeModeLevel::Off,
         },
         ai_policy: AiPrivacyPolicy::Ask,
         folder: None,
@@ -140,25 +167,23 @@ pub fn import_connection_url(raw: &str, name: Option<&str>) -> QbResult<Connecti
 }
 
 /// Parse an XML Apple property list (`Connections.plist` exported/stored by TablePlus)
-/// cleanly without copying any third-party parser code.
+/// using a clean-room recursive plist value parser that handles both root `<array>` and
+/// root `<dict>` wrapping `<array>` without leaking nested `<array>`/`<dict>` keys.
 pub fn import_tableplus_plist_xml(xml: &str) -> QbResult<Vec<ConnectionConfig>> {
-    let mut results = Vec::new();
+    let mut dicts = Vec::new();
     let mut cursor = xml;
+    while let Some((val, rest)) = parse_next_plist_value(cursor) {
+        collect_connection_dicts(&val, &mut dicts);
+        cursor = rest;
+    }
 
-    while let Some(dict_start) = cursor.find("<dict>") {
-        let after_start = &cursor[dict_start + 6..];
-        let Some(dict_end) = find_matching_dict_end(after_start) else {
-            break;
-        };
-        let block = &after_start[..dict_end];
-        cursor = &after_start[dict_end + 7..];
-
-        let pairs = extract_plist_dict_strings(block);
+    let mut results = Vec::new();
+    for pairs in dicts {
         let Some(driver) = pairs.get("Driver") else {
             continue;
         };
 
-        let engine = match driver.to_ascii_lowercase().as_str() {
+        let engine = match driver.trim().to_ascii_lowercase().as_str() {
             "postgresql" | "postgres" | "cockroach" => EngineKind::Postgres,
             "mysql" | "mariadb" => EngineKind::Mysql,
             "sqlite" => EngineKind::Sqlite,
@@ -176,7 +201,7 @@ pub fn import_tableplus_plist_xml(xml: &str) -> QbResult<Vec<ConnectionConfig>> 
             .or_else(|| pairs.get("Environment"))
             .map(String::as_str)
             .unwrap_or("local");
-        let environment = match env_raw.to_ascii_lowercase().as_str() {
+        let environment = match env_raw.trim().to_ascii_lowercase().as_str() {
             "production" | "prod" => EnvironmentKind::Production,
             "staging" | "stage" | "stg" => EnvironmentKind::Staging,
             _ => EnvironmentKind::Local,
@@ -185,7 +210,7 @@ pub fn import_tableplus_plist_xml(xml: &str) -> QbResult<Vec<ConnectionConfig>> 
         let host = pairs.get("DatabaseHost").cloned().unwrap_or_default();
         let port = pairs
             .get("DatabasePort")
-            .and_then(|p| p.parse::<u16>().ok())
+            .and_then(|p| p.trim().parse::<u16>().ok())
             .unwrap_or_else(|| engine.default_port());
         let database = pairs.get("DatabaseName").filter(|s| !s.is_empty()).cloned();
         let file_path = if matches!(engine, EngineKind::Sqlite | EngineKind::Duckdb) {
@@ -199,25 +224,32 @@ pub fn import_tableplus_plist_xml(xml: &str) -> QbResult<Vec<ConnectionConfig>> 
 
         let over_ssh_enabled = pairs
             .get("OverSSH")
-            .is_none_or(|v| !v.eq_ignore_ascii_case("false") && v != "0");
+            .is_none_or(|v| !v.trim().eq_ignore_ascii_case("false") && v.trim() != "0");
         let ssh = if over_ssh_enabled {
             pairs
                 .get("ServerAddress")
                 .filter(|h| !h.is_empty())
-                .map(|ssh_host| SshConfig {
-                    enabled: true,
-                    host: ssh_host.clone(),
-                    port: pairs
-                        .get("ServerPort")
-                        .and_then(|p| p.parse::<u16>().ok())
-                        .unwrap_or(22),
-                    username: pairs.get("ServerUser").cloned().unwrap_or_default(),
-                    auth_kind: SshAuthKind::Agent,
-                    private_key_path: pairs
+                .map(|ssh_host| {
+                    let pk_path = pairs
                         .get("ServerPrivateKeyName")
                         .filter(|s| !s.is_empty())
-                        .cloned(),
-                    jump_host: None,
+                        .cloned();
+                    SshConfig {
+                        enabled: true,
+                        host: ssh_host.clone(),
+                        port: pairs
+                            .get("ServerPort")
+                            .and_then(|p| p.trim().parse::<u16>().ok())
+                            .unwrap_or(22),
+                        username: pairs.get("ServerUser").cloned().unwrap_or_default(),
+                        auth_kind: if pk_path.is_some() {
+                            SshAuthKind::PrivateKey
+                        } else {
+                            SshAuthKind::Agent
+                        },
+                        private_key_path: pk_path,
+                        jump_host: None,
+                    }
                 })
         } else {
             None
@@ -226,14 +258,15 @@ pub fn import_tableplus_plist_xml(xml: &str) -> QbResult<Vec<ConnectionConfig>> 
         let tls_mode = match pairs
             .get("TlsMode")
             .or_else(|| pairs.get("TlsKeyName"))
-            .map(|v| v.to_ascii_lowercase())
+            .map(|v| v.trim().to_ascii_lowercase())
             .as_deref()
         {
-            Some("verify-full" | "verify_full") => TlsMode::VerifyFull,
+            Some("verify-full" | "verify_full" | "verify_identity") => TlsMode::VerifyFull,
             Some("verify-ca" | "verify_ca") => TlsMode::VerifyCa,
-            Some("disable" | "disabled" | "none") => TlsMode::Disable,
-            Some(v) if !v.is_empty() => TlsMode::Require,
-            _ => TlsMode::Prefer,
+            Some("require" | "required" | "true" | "1") => TlsMode::Require,
+            Some("disable" | "disabled" | "none" | "false" | "0") => TlsMode::Disable,
+            Some("prefer" | "preferred" | "allow") | Some("") | None => TlsMode::Prefer,
+            Some(_) => TlsMode::Require,
         };
 
         let name = pairs
@@ -272,94 +305,232 @@ pub fn import_tableplus_plist_xml(xml: &str) -> QbResult<Vec<ConnectionConfig>> 
     Ok(results)
 }
 
-fn extract_plist_dict_strings(block: &str) -> std::collections::BTreeMap<String, String> {
-    let mut map = std::collections::BTreeMap::new();
-    let mut rest = block;
-    while let Some(k_start) = rest.find("<key>") {
-        let after_k = &rest[k_start + 5..];
-        let Some(k_end) = after_k.find("</key>") else {
-            break;
-        };
-        let key = unescape_xml(&after_k[..k_end]);
-        rest = &after_k[k_end + 6..];
-
-        let trimmed = rest.trim_start();
-        if let Some(after_s) = trimmed.strip_prefix("<string>") {
-            if let Some(s_end) = after_s.find("</string>") {
-                let val = unescape_xml(&after_s[..s_end]);
-                map.insert(key, val);
-                rest = &after_s[s_end + 9..];
-            }
-        } else if let Some(after_i) = trimmed.strip_prefix("<integer>")
-            && let Some(i_end) = after_i.find("</integer>")
-        {
-            map.insert(key, after_i[..i_end].trim().to_owned());
-            rest = &after_i[i_end + 10..];
-        } else if let Some(after_t) = trimmed.strip_prefix("<true/>") {
-            map.insert(key, "true".to_owned());
-            rest = after_t;
-        } else if let Some(after_f) = trimmed.strip_prefix("<false/>") {
-            map.insert(key, "false".to_owned());
-            rest = after_f;
-        } else if let Some(after_d) = trimmed.strip_prefix("<dict>") {
-            if let Some(d_end) = find_matching_dict_end(after_d) {
-                rest = &after_d[d_end + 7..];
-            } else {
-                break;
-            }
-        }
-    }
-    map
+#[derive(Debug)]
+enum PlistValue {
+    Scalar(String),
+    Array(Vec<PlistValue>),
+    Dict(std::collections::BTreeMap<String, PlistValue>),
 }
 
-fn parse_host_port(hostport: &str, default_port: u16) -> (String, u16) {
-    if let Some(after_bracket) = hostport.strip_prefix('[')
-        && let Some((ipv6, rest)) = after_bracket.split_once(']')
-    {
-        let port = rest
-            .strip_prefix(':')
-            .and_then(|p| p.parse::<u16>().ok())
-            .unwrap_or(default_port);
-        return (ipv6.to_owned(), port);
+fn collect_connection_dicts(
+    val: &PlistValue,
+    out: &mut Vec<std::collections::BTreeMap<String, String>>,
+) {
+    match val {
+        PlistValue::Array(items) => {
+            for item in items {
+                collect_connection_dicts(item, out);
+            }
+        }
+        PlistValue::Dict(map) => {
+            if map.contains_key("Driver") {
+                let mut flat = std::collections::BTreeMap::new();
+                for (k, v) in map {
+                    if let PlistValue::Scalar(s) = v {
+                        flat.insert(k.clone(), s.clone());
+                    }
+                }
+                out.push(flat);
+            } else {
+                for v in map.values() {
+                    collect_connection_dicts(v, out);
+                }
+            }
+        }
+        PlistValue::Scalar(_) => {}
+    }
+}
+
+fn parse_next_plist_value(input: &str) -> Option<(PlistValue, &str)> {
+    parse_plist_value_depth(input, 0)
+}
+
+fn parse_plist_value_depth(mut input: &str, depth: usize) -> Option<(PlistValue, &str)> {
+    if depth > 64 {
+        return None;
+    }
+    loop {
+        let lt = input.find('<')?;
+        input = &input[lt..];
+        if input.starts_with("<?") || input.starts_with("<!") {
+            let gt = input.find('>')?;
+            input = &input[gt + 1..];
+            continue;
+        }
+        if input.starts_with("<plist") || input.starts_with("</plist") {
+            let gt = input.find('>')?;
+            input = &input[gt + 1..];
+            continue;
+        }
+        if input.starts_with("</") {
+            return None;
+        }
+        if let Some(after) = input.strip_prefix("<dict/>") {
+            return Some((PlistValue::Dict(std::collections::BTreeMap::new()), after));
+        }
+        if let Some(mut rest) = input.strip_prefix("<dict>") {
+            let mut map = std::collections::BTreeMap::new();
+            loop {
+                let lt2 = rest.find('<')?;
+                rest = &rest[lt2..];
+                if let Some(after_close) = rest.strip_prefix("</dict>") {
+                    return Some((PlistValue::Dict(map), after_close));
+                }
+                if let Some(after_k) = rest.strip_prefix("<key>") {
+                    let k_end = after_k.find("</key>")?;
+                    let key = unescape_xml(&after_k[..k_end]);
+                    rest = &after_k[k_end + 6..];
+                    let (val, next_rest) = parse_plist_value_depth(rest, depth + 1)?;
+                    map.insert(key, val);
+                    rest = next_rest;
+                } else {
+                    // Skip unexpected tag inside dict safely.
+                    let gt = rest.find('>')?;
+                    rest = &rest[gt + 1..];
+                }
+            }
+        }
+        if let Some(after) = input.strip_prefix("<array/>") {
+            return Some((PlistValue::Array(Vec::new()), after));
+        }
+        if let Some(mut rest) = input.strip_prefix("<array>") {
+            let mut items = Vec::new();
+            loop {
+                let lt2 = rest.find('<')?;
+                rest = &rest[lt2..];
+                if let Some(after_close) = rest.strip_prefix("</array>") {
+                    return Some((PlistValue::Array(items), after_close));
+                }
+                let (item, next_rest) = parse_plist_value_depth(rest, depth + 1)?;
+                items.push(item);
+                rest = next_rest;
+            }
+        }
+        if let Some(after) = input.strip_prefix("<string/>") {
+            return Some((PlistValue::Scalar(String::new()), after));
+        }
+        if let Some(after) = input.strip_prefix("<string>") {
+            let end = after.find("</string>")?;
+            return Some((
+                PlistValue::Scalar(unescape_xml(&after[..end])),
+                &after[end + 9..],
+            ));
+        }
+        if let Some(after) = input.strip_prefix("<integer>") {
+            let end = after.find("</integer>")?;
+            return Some((
+                PlistValue::Scalar(after[..end].trim().to_owned()),
+                &after[end + 10..],
+            ));
+        }
+        if let Some(after) = input.strip_prefix("<real>") {
+            let end = after.find("</real>")?;
+            return Some((
+                PlistValue::Scalar(after[..end].trim().to_owned()),
+                &after[end + 7..],
+            ));
+        }
+        if let Some(after) = input.strip_prefix("<date>") {
+            let end = after.find("</date>")?;
+            return Some((
+                PlistValue::Scalar(after[..end].trim().to_owned()),
+                &after[end + 7..],
+            ));
+        }
+        if let Some(after) = input.strip_prefix("<data>") {
+            let end = after.find("</data>")?;
+            return Some((
+                PlistValue::Scalar(after[..end].trim().to_owned()),
+                &after[end + 7..],
+            ));
+        }
+        if let Some(after) = input.strip_prefix("<true/>") {
+            return Some((PlistValue::Scalar("true".to_owned()), after));
+        }
+        if let Some(after) = input.strip_prefix("<false/>") {
+            return Some((PlistValue::Scalar("false".to_owned()), after));
+        }
+        // Skip unknown tag cleanly.
+        let gt = input.find('>')?;
+        input = &input[gt + 1..];
+    }
+}
+
+fn parse_host_port(hostport: &str, default_port: u16) -> QbResult<(String, u16)> {
+    if let Some(after_bracket) = hostport.strip_prefix('[') {
+        let (ipv6, rest) = after_bracket.split_once(']').ok_or_else(|| {
+            QbError::new(
+                ErrorCode::InvalidArgument,
+                "unclosed IPv6 bracket in connection URL",
+            )
+        })?;
+        if rest.is_empty() {
+            return Ok((ipv6.to_owned(), default_port));
+        }
+        let port_str = rest.strip_prefix(':').ok_or_else(|| {
+            QbError::new(
+                ErrorCode::InvalidArgument,
+                "invalid characters after IPv6 host in connection URL",
+            )
+        })?;
+        let port = port_str.parse::<u16>().map_err(|_| {
+            QbError::new(ErrorCode::InvalidArgument, "invalid port in connection URL")
+        })?;
+        return Ok((ipv6.to_owned(), port));
+    }
+    let colon_count = hostport.bytes().filter(|&b| b == b':').count();
+    if colon_count > 1 {
+        return Err(QbError::new(
+            ErrorCode::InvalidArgument,
+            "IPv6 hosts in connection URLs must be enclosed in [brackets]",
+        ));
     }
     match hostport.rsplit_once(':') {
-        Some((h, p)) => (h.to_owned(), p.parse::<u16>().unwrap_or(default_port)),
-        None => (hostport.to_owned(), default_port),
-    }
-}
-
-fn find_matching_dict_end(after_open: &str) -> Option<usize> {
-    let mut depth: usize = 1;
-    let mut idx: usize = 0;
-    while idx < after_open.len() {
-        let slice = &after_open[idx..];
-        let next_open = slice.find("<dict>");
-        let next_close = slice.find("</dict>");
-        match (next_open, next_close) {
-            (Some(o), Some(c)) if o < c => {
-                depth += 1;
-                idx += o + 6;
-            }
-            (_, Some(c)) => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some(idx + c);
-                }
-                idx += c + 7;
-            }
-            _ => return None,
+        Some((h, p)) => {
+            let port = p.parse::<u16>().map_err(|_| {
+                QbError::new(ErrorCode::InvalidArgument, "invalid port in connection URL")
+            })?;
+            Ok((h.to_owned(), port))
         }
+        None => Ok((hostport.to_owned(), default_port)),
     }
-    None
 }
 
 fn unescape_xml(s: &str) -> String {
-    // Replace &amp; LAST so double-encoded entities like &amp;lt; become &lt; instead of <.
-    s.replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&apos;", "'")
-        .replace("&amp;", "&")
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(amp) = rest.find('&') {
+        out.push_str(&rest[..amp]);
+        let after_amp = &rest[amp + 1..];
+        if let Some(semi) = after_amp.find(';') {
+            let entity = &after_amp[..semi];
+            let decoded = match entity {
+                "lt" => Some('<'),
+                "gt" => Some('>'),
+                "quot" => Some('"'),
+                "apos" => Some('\''),
+                "amp" => Some('&'),
+                num if num.starts_with("#x") || num.starts_with("#X") => {
+                    u32::from_str_radix(&num[2..], 16)
+                        .ok()
+                        .and_then(char::from_u32)
+                }
+                num if num.starts_with('#') => {
+                    num[1..].parse::<u32>().ok().and_then(char::from_u32)
+                }
+                _ => None,
+            };
+            if let Some(ch) = decoded {
+                out.push(ch);
+                rest = &after_amp[semi + 1..];
+                continue;
+            }
+        }
+        out.push('&');
+        rest = after_amp;
+    }
+    out.push_str(rest);
+    out
 }
 
 fn percent_decode(raw: &str) -> String {

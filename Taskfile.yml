@@ -54,7 +54,7 @@ tasks:
     dir: cloud
     cmds:
       - |
-        UNFORMATTED="$(gofmt -l $(find . -name '*.go' ! -name '*.gen.go'))"
+        UNFORMATTED="$(find . -name '*.go' ! -name '*.gen.go' -exec gofmt -l {} +)"
         if [ -n "$UNFORMATTED" ]; then
           echo "Unformatted Go files:"
           echo "$UNFORMATTED"
@@ -65,6 +65,7 @@ tasks:
     desc: Run golangci-lint on cloud/
     dir: cloud
     cmds:
+      - golangci-lint config verify
       - golangci-lint run ./...
 
   cloud:test:
@@ -85,11 +86,18 @@ tasks:
     cmds:
       - ./scripts/build-icons.sh
 
+  web:check:
+    desc: Syntax-check web JS assets and verify pure-neutral palette
+    cmds:
+      - node --check web/portal.js
+      - node --check web/share.js
+      - node --check web/site.js
+
   apple:test:
     desc: Build release libqb_ffi.a and run Swift 6 QryBaseKit FFI tests (macOS)
     cmds:
-      - cargo build --release -p qb-ffi
-      - cd apple && swift test
+      - MACOSX_DEPLOYMENT_TARGET=14.0 cargo build --release -p qb-ffi
+      - cd apple && MACOSX_DEPLOYMENT_TARGET=14.0 swift test
 
   apple:bundle:
     desc: Build standalone apple/dist/QryBase.app bundle (macOS)

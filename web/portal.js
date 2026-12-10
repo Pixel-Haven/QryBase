@@ -16,9 +16,11 @@
 
   const STORAGE_ACCESS = "qb_portal_access_token";
   const STORAGE_REFRESH = "qb_portal_refresh_token";
+  const STORAGE_TOKEN_ORIGIN = "qb_portal_token_origin";
   const STORAGE_ORIGIN = "qb_portal_api_origin";
   const STORAGE_PKCE_VERIFIER = "qb_portal_pkce_verifier";
   const STORAGE_PKCE_STATE = "qb_portal_pkce_state";
+  const STORAGE_PKCE_ORIGIN = "qb_portal_pkce_origin";
 
   const originInput = document.getElementById("portal-origin");
   const healthPill = document.getElementById("server-health-pill");
@@ -30,7 +32,10 @@
   const bannerEl = document.getElementById("portal-banner");
 
   let activeTeamId = null;
+  let teamDetailSeq = 0;
   let unlockedFeatures = new Set();
+  let isSignedIn = false;
+  let refreshInFlight = null;
 
   function validateOrigin(raw) {
     const trimmed = (raw || "").trim().replace(/\/+$/, "");
@@ -51,20 +56,38 @@
     return u.origin;
   }
 
-  // Resolve initial API origin: validated ?origin= > saved sessionStorage > localhost dev default > api.qrybase.dev
+  function resolveDefaultOrigin() {
+    const host = window.location.hostname.toLowerCase();
+    if (host === "account.qrybase.dev" || host === "qrybase.dev") {
+      return "https://api.qrybase.dev";
+    }
+    if (host === "127.0.0.1" || host === "localhost") {
+      return "http://127.0.0.1:8080";
+    }
+    if (window.location.protocol === "https:" || window.location.protocol === "http:") {
+      // Self-hosted air-gapped portal defaults to its own origin with zero calls to *.qrybase.dev
+      return window.location.origin;
+    }
+    return "https://api.qrybase.dev";
+  }
+
   const urlParams = new URLSearchParams(window.location.search);
   const queryOrigin = validateOrigin(urlParams.get("origin"));
   const savedOrigin = validateOrigin(sessionStorage.getItem(STORAGE_ORIGIN));
-  if (queryOrigin) {
+  const defaultOrigin = resolveDefaultOrigin();
+  const hasOAuthCallback = Boolean(urlParams.get("code") || urlParams.get("error"));
+
+  let pendingUntrustedOrigin = null;
+  if (queryOrigin && queryOrigin !== defaultOrigin && queryOrigin !== savedOrigin && !hasOAuthCallback) {
+    // Require explicit user confirmation before connecting to an untrusted ?origin= URL parameter
+    originInput.value = savedOrigin || defaultOrigin;
+    pendingUntrustedOrigin = queryOrigin;
+  } else if (queryOrigin) {
     originInput.value = queryOrigin;
   } else if (savedOrigin) {
     originInput.value = savedOrigin;
-  } else if (window.location.hostname === "account.qrybase.dev") {
-    originInput.value = "https://api.qrybase.dev";
-  } else if (window.location.hostname === "127.0.0.1" || window.location.hostname === "localhost") {
-    originInput.value = "http://127.0.0.1:8080";
   } else {
-    originInput.value = "https://api.qrybase.dev";
+    originInput.value = defaultOrigin;
   }
 
   function getOrigin() {
@@ -75,11 +98,36 @@
     return valid;
   }
 
-  function getAccessToken() {
+  function clearTokens() {
+    sessionStorage.removeItem(STORAGE_ACCESS);
+    sessionStorage.removeItem(STORAGE_REFRESH);
+    sessionStorage.removeItem(STORAGE_TOKEN_ORIGIN);
+  }
+
+  function clearPkce() {
+    sessionStorage.removeItem(STORAGE_PKCE_VERIFIER);
+    sessionStorage.removeItem(STORAGE_PKCE_STATE);
+    sessionStorage.removeItem(STORAGE_PKCE_ORIGIN);
+  }
+
+  function storeTokens(origin, accessToken, refreshToken) {
+    sessionStorage.setItem(STORAGE_TOKEN_ORIGIN, origin);
+    sessionStorage.setItem(STORAGE_ACCESS, accessToken);
+    if (typeof refreshToken === "string" && refreshToken.length > 0) {
+      sessionStorage.setItem(STORAGE_REFRESH, refreshToken);
+    }
+  }
+
+  // Strictly bind tokens to the exact origin that minted them (prevents cross-origin token exfiltration)
+  function getAccessToken(forOrigin) {
+    const target = forOrigin || validateOrigin(originInput.value);
+    if (!target || sessionStorage.getItem(STORAGE_TOKEN_ORIGIN) !== target) return "";
     return sessionStorage.getItem(STORAGE_ACCESS) || "";
   }
 
-  function getRefreshToken() {
+  function getRefreshToken(forOrigin) {
+    const target = forOrigin || validateOrigin(originInput.value);
+    if (!target || sessionStorage.getItem(STORAGE_TOKEN_ORIGIN) !== target) return "";
     return sessionStorage.getItem(STORAGE_REFRESH) || "";
   }
 
@@ -91,18 +139,66 @@
       : (kind === "ok" ? "alert-banner alert-ok" : "alert-banner");
   }
 
+  function showUntrustedOriginPrompt(candidateOrigin) {
+    bannerEl.style.display = "block";
+    bannerEl.className = "alert-banner";
+    bannerEl.textContent = "";
+    const wrap = document.createElement("div");
+    wrap.style.display = "flex";
+    wrap.style.flexWrap = "wrap";
+    wrap.style.alignItems = "center";
+    wrap.style.justifyContent = "space-between";
+    wrap.style.gap = "10px";
+
+    const msg = document.createElement("span");
+    msg.textContent = `URL requested switching server origin to ${candidateOrigin}. Only confirm if you trust this server.`;
+
+    const actions = document.createElement("div");
+    actions.style.display = "flex";
+    actions.style.gap = "8px";
+
+    const confirmBtn = document.createElement("button");
+    confirmBtn.type = "button";
+    confirmBtn.className = "btn btn-sm btn-primary";
+    confirmBtn.textContent = "Trust & Connect";
+    confirmBtn.addEventListener("click", async () => {
+      pendingUntrustedOrigin = null;
+      originInput.value = candidateOrigin;
+      clearBanner();
+      await checkServer();
+      await loadAllAuthenticatedData();
+    });
+
+    const dismissBtn = document.createElement("button");
+    dismissBtn.type = "button";
+    dismissBtn.className = "btn btn-sm";
+    dismissBtn.textContent = "Keep Current Server";
+    dismissBtn.addEventListener("click", () => {
+      pendingUntrustedOrigin = null;
+      clearBanner();
+    });
+
+    actions.append(confirmBtn, dismissBtn);
+    wrap.append(msg, actions);
+    bannerEl.appendChild(wrap);
+  }
+
   function clearBanner() {
     bannerEl.style.display = "none";
+    bannerEl.textContent = "";
   }
 
   async function apiFetch(path, options = {}) {
-    const origin = getOrigin();
+    const origin = options.originOverride || getOrigin();
     const headers = Object.assign({}, options.headers || {});
-    const token = getAccessToken();
+    const token = getAccessToken(origin);
     if (token && !headers["Authorization"] && !options.noAuth) {
       headers["Authorization"] = `Bearer ${token}`;
     }
-    const resp = await fetch(`${origin}${path}`, Object.assign({}, options, { headers }));
+    const fetchOpts = Object.assign({}, options, { headers });
+    delete fetchOpts.noAuth;
+    delete fetchOpts.originOverride;
+    const resp = await fetch(`${origin}${path}`, fetchOpts);
     const raw = await resp.text();
     let data = null;
     if (raw) {
@@ -143,13 +239,11 @@
       showBanner(err.message, "error");
       return false;
     }
-    const prevOrigin = sessionStorage.getItem(STORAGE_ORIGIN);
-    if (prevOrigin && prevOrigin !== origin) {
+    const tokenOrigin = sessionStorage.getItem(STORAGE_TOKEN_ORIGIN);
+    if (tokenOrigin && tokenOrigin !== origin) {
       // Zero-trust isolation: never reuse tokens issued by a different server origin.
-      sessionStorage.removeItem(STORAGE_ACCESS);
-      sessionStorage.removeItem(STORAGE_REFRESH);
-      sessionStorage.removeItem(STORAGE_PKCE_VERIFIER);
-      sessionStorage.removeItem(STORAGE_PKCE_STATE);
+      clearTokens();
+      clearPkce();
       clearAuthenticatedDOM();
       updateAuthChrome(null);
     }
@@ -158,16 +252,16 @@
     healthPill.textContent = "Checking…";
     try {
       const [hz, rz, oidc, jwks, pricing] = await Promise.all([
-        apiFetch("/healthz", { noAuth: true }),
-        apiFetch("/readyz", { noAuth: true }),
-        apiFetch("/.well-known/openid-configuration", { noAuth: true }),
-        apiFetch("/v2/entitlement-keys", { noAuth: true }),
-        apiFetch("/v2/pricing", { noAuth: true }),
+        apiFetch("/healthz", { noAuth: true, originOverride: origin }),
+        apiFetch("/readyz", { noAuth: true, originOverride: origin }),
+        apiFetch("/.well-known/openid-configuration", { noAuth: true, originOverride: origin }),
+        apiFetch("/v2/entitlement-keys", { noAuth: true, originOverride: origin }),
+        apiFetch("/v2/pricing", { noAuth: true, originOverride: origin }),
       ]);
       const prof = (hz.data && hz.data.profile) || "unknown";
       const ver = (hz.data && hz.data.version) || "0.1.0";
       healthPill.className = "badge mono";
-      healthPill.textContent = `Ready · ${rz.data.database || "pg18"} · v${ver}`;
+      healthPill.textContent = `Ready · ${(rz.data && rz.data.database) || "pg18"} · v${ver}`;
       profileBadge.className = prof === "selfhosted" ? "badge mono" : "badge badge-warn mono";
       profileBadge.textContent = `PROFILE=${prof}`;
 
@@ -254,12 +348,10 @@
       showBanner(err.message, "error");
       return;
     }
-    const prevOrigin = sessionStorage.getItem(STORAGE_ORIGIN);
-    if (prevOrigin && prevOrigin !== origin) {
-      sessionStorage.removeItem(STORAGE_ACCESS);
-      sessionStorage.removeItem(STORAGE_REFRESH);
-      sessionStorage.removeItem(STORAGE_PKCE_VERIFIER);
-      sessionStorage.removeItem(STORAGE_PKCE_STATE);
+    const tokenOrigin = sessionStorage.getItem(STORAGE_TOKEN_ORIGIN);
+    if (tokenOrigin && tokenOrigin !== origin) {
+      clearTokens();
+      clearPkce();
       clearAuthenticatedDOM();
       updateAuthChrome(null);
     }
@@ -269,6 +361,7 @@
     const challenge = await sha256Base64Url(verifier);
     sessionStorage.setItem(STORAGE_PKCE_VERIFIER, verifier);
     sessionStorage.setItem(STORAGE_PKCE_STATE, state);
+    sessionStorage.setItem(STORAGE_PKCE_ORIGIN, origin);
 
     const qs = new URLSearchParams({
       response_type: "code",
@@ -284,24 +377,29 @@
   }
 
   async function handleOAuthCallbackIfPresent() {
+    const oauthErr = urlParams.get("error");
+    const oauthErrDesc = urlParams.get("error_description");
     const code = urlParams.get("code");
     const state = urlParams.get("state");
     const iss = urlParams.get("iss");
-    if (!code) return;
+    if (!code && !oauthErr) return;
 
     // Clean OAuth params from browser address bar immediately before any fallible check
     window.history.replaceState({}, document.title, portalRedirectURI());
 
     const expectedState = sessionStorage.getItem(STORAGE_PKCE_STATE);
     const verifier = sessionStorage.getItem(STORAGE_PKCE_VERIFIER);
-    sessionStorage.removeItem(STORAGE_PKCE_VERIFIER);
-    sessionStorage.removeItem(STORAGE_PKCE_STATE);
+    const pkceOrigin = validateOrigin(sessionStorage.getItem(STORAGE_PKCE_ORIGIN));
+    clearPkce();
 
-    let expectedIss;
-    try {
-      expectedIss = getOrigin();
-    } catch (err) {
-      showBanner(err.message, "error");
+    if (oauthErr) {
+      const detail = oauthErrDesc ? `${oauthErr}: ${oauthErrDesc}` : oauthErr;
+      showBanner(`Sign-in declined or failed (${detail}).`, "error");
+      return;
+    }
+
+    if (!pkceOrigin) {
+      showBanner("Missing PKCE server origin in sessionStorage; please retry sign-in.", "error");
       return;
     }
 
@@ -309,14 +407,17 @@
       showBanner("OAuth state mismatch — sign-in aborted for CSRF safety.", "error");
       return;
     }
-    if (!iss || iss.replace(/\/+$/, "") !== expectedIss) {
-      showBanner(`RFC 9207 issuer mismatch: expected ${expectedIss}, got ${iss || "(missing)"}.`, "error");
+    if (!iss || iss.replace(/\/+$/, "") !== pkceOrigin) {
+      showBanner(`RFC 9207 issuer mismatch: expected ${pkceOrigin}, got ${iss || "(missing)"}.`, "error");
       return;
     }
     if (!verifier) {
       showBanner("Missing PKCE verifier in sessionStorage; please retry sign-in.", "error");
       return;
     }
+
+    originInput.value = pkceOrigin;
+    sessionStorage.setItem(STORAGE_ORIGIN, pkceOrigin);
 
     try {
       const form = new URLSearchParams({
@@ -329,46 +430,79 @@
       const { data } = await apiFetch("/oauth/token", {
         method: "POST",
         noAuth: true,
+        originOverride: pkceOrigin,
         headers: { "Content-Type": "application/x-www-form-urlencoded" },
         body: form.toString(),
       });
-      sessionStorage.setItem(STORAGE_ACCESS, data.access_token);
-      if (data.refresh_token) sessionStorage.setItem(STORAGE_REFRESH, data.refresh_token);
+      if (!data || typeof data.access_token !== "string" || data.access_token.length === 0) {
+        throw new Error("Server returned an empty or malformed access_token.");
+      }
+      storeTokens(pkceOrigin, data.access_token, data.refresh_token);
       showBanner("Authenticated via OAuth 2.0 PKCE (S256) + RFC 9207.", "ok");
     } catch (err) {
       showBanner(`Token exchange failed: ${err.message}`, "error");
     }
   }
 
-  async function rotateRefreshToken() {
-    const rt = getRefreshToken();
+  // Single-flight refresh-token rotation mutex prevents concurrent 401s from double-spending a single-use token
+  async function performTokenRefresh(origin) {
+    if (refreshInFlight) return refreshInFlight;
+    const rt = getRefreshToken(origin);
     if (!rt) {
-      showBanner("No refresh token available in current session.", "error");
+      throw Object.assign(new Error("No refresh token available in current session."), { status: 401 });
+    }
+    refreshInFlight = (async () => {
+      try {
+        const form = new URLSearchParams({
+          grant_type: "refresh_token",
+          client_id: "qrybase-portal",
+          refresh_token: rt,
+        });
+        const { data } = await apiFetch("/oauth/token", {
+          method: "POST",
+          noAuth: true,
+          originOverride: origin,
+          headers: { "Content-Type": "application/x-www-form-urlencoded" },
+          body: form.toString(),
+        });
+        if (!data || typeof data.access_token !== "string" || data.access_token.length === 0) {
+          throw Object.assign(new Error("Malformed token response during refresh."), { status: 401 });
+        }
+        storeTokens(origin, data.access_token, data.refresh_token);
+        return data;
+      } finally {
+        refreshInFlight = null;
+      }
+    })();
+    return refreshInFlight;
+  }
+
+  async function rotateRefreshToken() {
+    let origin;
+    try {
+      origin = getOrigin();
+    } catch (err) {
+      showBanner(err.message, "error");
       return;
     }
     try {
-      const form = new URLSearchParams({
-        grant_type: "refresh_token",
-        client_id: "qrybase-portal",
-        refresh_token: rt,
-      });
-      const { data } = await apiFetch("/oauth/token", {
-        method: "POST",
-        noAuth: true,
-        headers: { "Content-Type": "application/x-www-form-urlencoded" },
-        body: form.toString(),
-      });
-      sessionStorage.setItem(STORAGE_ACCESS, data.access_token);
-      if (data.refresh_token) sessionStorage.setItem(STORAGE_REFRESH, data.refresh_token);
+      await performTokenRefresh(origin);
       showBanner("Rotated refresh token cleanly (single-use family preserved).", "ok");
-      await loadAllAuthenticatedData();
+      await loadAllAuthenticatedData(false);
     } catch (err) {
+      if (err.status === 401) {
+        clearTokens();
+        clearAuthenticatedDOM();
+        updateAuthChrome(null);
+      }
       showBanner(`Refresh rotation failed: ${err.message}`, "error");
     }
   }
 
   function clearAuthenticatedDOM() {
     activeTeamId = null;
+    teamDetailSeq += 1;
+    isSignedIn = false;
     unlockedFeatures = new Set();
     document.getElementById("ov-email").textContent = "Not signed in";
     document.getElementById("ov-account-id").textContent = "Sign in via PKCE above to load profile.";
@@ -394,28 +528,37 @@
   }
 
   async function signOut() {
-    const rt = getRefreshToken();
-    if (rt) {
+    const tokenOrigin = sessionStorage.getItem(STORAGE_TOKEN_ORIGIN);
+    const rt = tokenOrigin ? getRefreshToken(tokenOrigin) : "";
+    let serverRevoked = !rt;
+    if (rt && tokenOrigin) {
       try {
         await apiFetch("/oauth/revoke", {
           method: "POST",
           noAuth: true,
+          originOverride: tokenOrigin,
           headers: { "Content-Type": "application/x-www-form-urlencoded" },
           body: new URLSearchParams({ token: rt }).toString(),
         });
+        serverRevoked = true;
       } catch {
-        // Proceed with local cleanup even if revoke fails
+        serverRevoked = false;
       }
     }
-    sessionStorage.removeItem(STORAGE_ACCESS);
-    sessionStorage.removeItem(STORAGE_REFRESH);
+    clearTokens();
+    clearPkce();
     clearAuthenticatedDOM();
     updateAuthChrome(null);
-    showBanner("Signed out and revoked refresh token family.", "ok");
+    if (serverRevoked) {
+      showBanner("Signed out and revoked refresh token family.", "ok");
+    } else {
+      showBanner("Signed out locally, but server token revocation could not be confirmed.", "error");
+    }
   }
 
   function updateAuthChrome(profile) {
     const signedIn = Boolean(profile);
+    isSignedIn = signedIn;
     signinCard.style.display = signedIn ? "none" : "block";
     userPill.style.display = signedIn ? "inline-flex" : "none";
     refreshBtn.style.display = signedIn && getRefreshToken() ? "inline-flex" : "none";
@@ -427,53 +570,47 @@
 
   // ================= Load Live Authenticated Portal Data =================
   async function loadAllAuthenticatedData(allowSilentRefresh = true) {
-    if (!getAccessToken()) {
+    let origin;
+    try {
+      origin = getOrigin();
+    } catch {
+      clearAuthenticatedDOM();
+      updateAuthChrome(null);
+      return;
+    }
+    if (!getAccessToken(origin)) {
       clearAuthenticatedDOM();
       updateAuthChrome(null);
       return;
     }
     try {
       const [meRes, devRes, syncRes, teamsRes, sharesRes, limRes] = await Promise.all([
-        apiFetch("/v2/me"),
-        apiFetch("/v2/devices"),
-        apiFetch("/v2/sync/scopes"),
-        apiFetch("/v2/teams"),
-        apiFetch("/v2/shares"),
-        apiFetch("/v2/share-limits"),
+        apiFetch("/v2/me", { originOverride: origin }),
+        apiFetch("/v2/devices", { originOverride: origin }),
+        apiFetch("/v2/sync/scopes", { originOverride: origin }),
+        apiFetch("/v2/teams", { originOverride: origin }),
+        apiFetch("/v2/shares", { originOverride: origin }),
+        apiFetch("/v2/share-limits", { originOverride: origin }),
       ]);
 
-      renderOverview(meRes.data);
-      renderDevices(devRes.data.devices || []);
-      renderSyncScopes(syncRes.data, syncRes.resp.headers.get("ETag") || "—");
-      renderTeams(teamsRes.data.teams || []);
-      renderShares(sharesRes.data.shares || [], limRes.data);
       updateAuthChrome(meRes.data);
+      renderOverview(meRes.data);
+      renderDevices((devRes.data && devRes.data.devices) || []);
+      renderSyncScopes(syncRes.data || {}, syncRes.resp.headers.get("ETag") || "—");
+      renderTeams((teamsRes.data && teamsRes.data.teams) || []);
+      renderShares((sharesRes.data && sharesRes.data.shares) || [], limRes.data);
     } catch (err) {
       if (err.status === 401) {
-        if (allowSilentRefresh && getRefreshToken()) {
-          const rt = getRefreshToken();
+        if (allowSilentRefresh && getRefreshToken(origin)) {
           try {
-            const form = new URLSearchParams({
-              grant_type: "refresh_token",
-              client_id: "qrybase-portal",
-              refresh_token: rt,
-            });
-            const { data } = await apiFetch("/oauth/token", {
-              method: "POST",
-              noAuth: true,
-              headers: { "Content-Type": "application/x-www-form-urlencoded" },
-              body: form.toString(),
-            });
-            sessionStorage.setItem(STORAGE_ACCESS, data.access_token);
-            if (data.refresh_token) sessionStorage.setItem(STORAGE_REFRESH, data.refresh_token);
+            await performTokenRefresh(origin);
             await loadAllAuthenticatedData(false);
             return;
           } catch {
             // Fall through to full sign-out state cleanup below.
           }
         }
-        sessionStorage.removeItem(STORAGE_ACCESS);
-        sessionStorage.removeItem(STORAGE_REFRESH);
+        clearTokens();
         clearAuthenticatedDOM();
         updateAuthChrome(null);
         showBanner("Session expired — please sign in again.", "error");
@@ -490,7 +627,8 @@
     document.getElementById("ov-account-id").textContent = `account_id: ${me.account_id}`;
     const caps = me.capabilities || {};
     document.getElementById("ov-profile").textContent = `PROFILE=${caps.profile || "selfhosted"}`;
-    const maxDev = caps.max_devices == null ? "Unlimited devices" : `Max ${caps.max_devices} devices`;
+    const maxDevVal = caps.max_devices_per_account !== undefined ? caps.max_devices_per_account : caps.max_devices;
+    const maxDev = (maxDevVal == null || maxDevVal <= 0) ? "Unlimited devices" : `Max ${maxDevVal} devices`;
     document.getElementById("ov-policies").textContent =
       `${maxDev} · Password Sync: ${caps.password_sync ? "ON" : "OFF"} · Shares: ${caps.shares_enabled ? "ON" : "OFF"}`;
 
@@ -511,7 +649,7 @@
       nameSpan.textContent = code;
       const badge = document.createElement("span");
       badge.className = active ? "badge" : "badge badge-neutral";
-      badge.textContent = active ? "UNLOCKED" : "SIGN IN";
+      badge.textContent = active ? "UNLOCKED" : (isSignedIn ? "LOCKED" : "SIGN IN");
       chip.append(nameSpan, badge);
       container.appendChild(chip);
     }
@@ -662,13 +800,15 @@
 
   async function loadTeamDetail(teamId) {
     activeTeamId = teamId;
+    const reqSeq = ++teamDetailSeq;
     try {
       const detRes = await apiFetch(`/v2/teams/${encodeURIComponent(teamId)}`);
+      if (reqSeq !== teamDetailSeq) return;
       let invs = [];
       let invForbidden = false;
       try {
         const invRes = await apiFetch(`/v2/teams/${encodeURIComponent(teamId)}/invitations`);
-        invs = invRes.data.invitations || [];
+        invs = (invRes.data && invRes.data.invitations) || [];
       } catch (invErr) {
         if (invErr.status === 403) {
           invForbidden = true;
@@ -676,6 +816,8 @@
           throw invErr;
         }
       }
+      if (reqSeq !== teamDetailSeq) return;
+
       const det = detRes.data;
       document.getElementById("team-detail-panel").style.display = "block";
       document.getElementById("team-detail-title").textContent = `${det.team.name} (${det.team.slug})`;
@@ -709,7 +851,7 @@
             const td = document.createElement("td"); td.textContent = v; tr.appendChild(td);
           });
           const actTd = document.createElement("td");
-          if (invStatus === "PENDING") {
+          if (invStatus === "PENDING" || invStatus === "EXPIRED") {
             const btn = document.createElement("button");
             btn.className = "btn btn-sm btn-danger";
             btn.type = "button";
@@ -732,6 +874,7 @@
         }
       }
     } catch (err) {
+      if (reqSeq !== teamDetailSeq) return;
       showBanner(`Failed to load team details: ${err.message}`, "error");
     }
   }
@@ -739,8 +882,9 @@
   function renderShares(shares, limits) {
     document.getElementById("nav-share-count").textContent = String(shares.length);
     if (limits) {
+      const maxLinksLabel = (limits.max_links == null || limits.max_links <= 0) ? "∞" : String(limits.max_links);
       document.getElementById("share-limits-badge").textContent =
-        `Active: ${limits.active_links} / ${limits.max_links == null ? "∞" : limits.max_links} · Max ${Math.round((limits.max_snapshot_bytes || 8388608) / 1048576)} MiB`;
+        `Active: ${limits.active_links} / ${maxLinksLabel} · Max ${Math.round((limits.max_snapshot_bytes || 8388608) / 1048576)} MiB`;
     }
     const tbody = document.getElementById("shares-tbody");
     tbody.innerHTML = "";
@@ -789,12 +933,16 @@
 
   // ================= Event Handlers =================
   document.getElementById("btn-use-cloud").addEventListener("click", () => {
+    pendingUntrustedOrigin = null;
     originInput.value = "https://api.qrybase.dev";
     checkServer();
   });
 
-  document.getElementById("btn-check-server").addEventListener("click", checkServer);
-  document.getElementById("btn-reload-all").addEventListener("click", loadAllAuthenticatedData);
+  document.getElementById("btn-check-server").addEventListener("click", () => {
+    pendingUntrustedOrigin = null;
+    checkServer();
+  });
+  document.getElementById("btn-reload-all").addEventListener("click", () => loadAllAuthenticatedData(true));
   refreshBtn.addEventListener("click", rotateRefreshToken);
   signoutBtn.addEventListener("click", signOut);
 
@@ -886,14 +1034,15 @@
         expires_in_hours: hours,
         snapshot: {
           columns: [
-            { name: "email", type: "text" },
-            { name: "plan", type: "text" },
-            { name: "mrr_cents", type: "int8" },
+            { name: "email", type_name: "text" },
+            { name: "plan", type_name: "text" },
+            { name: "mrr_cents", type_name: "int8" },
           ],
           rows: [
             ["maya@pixelhaven.dev", "team", 15000],
             ["liam@pixelhaven.dev", "pro", 900],
           ],
+          truncated: false,
         },
       };
       if (pw) body.password = pw;
@@ -941,5 +1090,8 @@
     await handleOAuthCallbackIfPresent();
     await checkServer();
     await loadAllAuthenticatedData();
+    if (pendingUntrustedOrigin) {
+      showUntrustedOriginPrompt(pendingUntrustedOrigin);
+    }
   })();
 })();

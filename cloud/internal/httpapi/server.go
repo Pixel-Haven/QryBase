@@ -7,10 +7,13 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"mime"
 	"net/http"
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/pixelhaven/qrybase/cloud/internal/api"
@@ -53,7 +56,7 @@ func NewServer(cfg config.Config, pool *pgxpool.Pool, logger *slog.Logger) (*Ser
 	if logger == nil {
 		logger = slog.Default()
 	}
-	auditLog := audit.New(pool)
+	auditLog := audit.New(pool, logger)
 	tokenSvc, err := auth.NewTokenService(cfg.PublicAPIOrigin, cfg.SigningPrivateKey, cfg.AccessTokenTTL, pool)
 	if err != nil {
 		return nil, err
@@ -67,7 +70,7 @@ func NewServer(cfg config.Config, pool *pgxpool.Pool, logger *slog.Logger) (*Ser
 	idSvc := identity.New(pool, cfg, auditLog)
 	oauthSvc := oauth.New(pool, cfg, tokenSvc, auditLog)
 	devSvc := devices.New(pool, cfg, auditLog)
-	entSvc, err := entitlements.New(cfg, devSvc)
+	entSvc, err := entitlements.New(cfg, devSvc, billingProv, auditLog)
 	if err != nil {
 		return nil, err
 	}
@@ -108,6 +111,11 @@ func (s *Server) Handler() http.Handler {
 	apiHandler := api.HandlerWithOptions(s, api.StdHTTPServerOptions{
 		BaseRouter: mux,
 		ErrorHandlerFunc: func(w http.ResponseWriter, _ *http.Request, err error) {
+			var reqHdrErr *api.RequiredHeaderError
+			if errors.As(err, &reqHdrErr) && strings.EqualFold(reqHdrErr.ParamName, "DPoP") {
+				WriteProblem(w, http.StatusUnauthorized, "invalid_dpop_proof", "Unauthorized", err.Error())
+				return
+			}
 			WriteProblem(w, http.StatusBadRequest, "invalid_request", "Bad Request", err.Error())
 		},
 	})
@@ -116,6 +124,11 @@ func (s *Server) Handler() http.Handler {
 	if s.cfg.Profile == config.ProfileSelfhosted {
 		mux.HandleFunc("POST /bootstrap/redeem", s.handleBootstrapRedeem)
 	}
+
+	// Emit RFC 9457 Problem Details JSON for unmatched routes instead of Go's plain-text 404.
+	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
+		WriteProblem(w, http.StatusNotFound, "not_found", "Not Found", "endpoint not found")
+	})
 
 	return Middleware(s.logger, s.cfg, s.limiter, apiHandler)
 }
@@ -127,16 +140,34 @@ func (s *Server) requireAuth(w http.ResponseWriter, r *http.Request) (auth.Princ
 		WriteProblem(w, http.StatusUnauthorized, "unauthorized", "Unauthorized", err.Error())
 		return auth.Principal{}, false
 	}
+	if !p.HasScope("app") {
+		w.Header().Set("WWW-Authenticate", `Bearer realm="qrybase", error="insufficient_scope", scope="app"`)
+		WriteProblem(w, http.StatusForbidden, "insufficient_scope", "Forbidden", "access token lacks required 'app' scope")
+		return auth.Principal{}, false
+	}
 	var lockedAt *time.Time
-	if err := s.pool.QueryRow(r.Context(), `SELECT locked_at FROM accounts WHERE id = $1`, p.AccountID).Scan(&lockedAt); err != nil || lockedAt != nil {
+	err = s.pool.QueryRow(r.Context(), `SELECT locked_at FROM accounts WHERE id = $1`, p.AccountID).Scan(&lockedAt)
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && lockedAt != nil) {
 		w.Header().Set("WWW-Authenticate", `Bearer realm="qrybase", error="invalid_token"`)
 		WriteProblem(w, http.StatusUnauthorized, "account_locked", "Unauthorized", "account is locked or no longer exists")
+		return auth.Principal{}, false
+	}
+	if err != nil {
+		WriteProblem(w, http.StatusServiceUnavailable, "database_unavailable", "Service Unavailable", "temporary authentication lookup error")
 		return auth.Principal{}, false
 	}
 	return p, true
 }
 
 func decodeJSONBody(w http.ResponseWriter, r *http.Request, maxBytes int64, dst any) ([]byte, bool) {
+	return decodeJSONBodyOpts(w, r, maxBytes, false, dst)
+}
+
+func decodeOptionalJSONBody(w http.ResponseWriter, r *http.Request, maxBytes int64, dst any) ([]byte, bool) {
+	return decodeJSONBodyOpts(w, r, maxBytes, true, dst)
+}
+
+func decodeJSONBodyOpts(w http.ResponseWriter, r *http.Request, maxBytes int64, allowEmpty bool, dst any) ([]byte, bool) {
 	limited := io.LimitReader(r.Body, maxBytes+1)
 	raw, err := io.ReadAll(limited)
 	if err != nil {
@@ -147,11 +178,34 @@ func decodeJSONBody(w http.ResponseWriter, r *http.Request, maxBytes int64, dst 
 		WriteProblem(w, http.StatusRequestEntityTooLarge, "payload_too_large", "Payload Too Large", "request body exceeds maximum allowed size")
 		return nil, false
 	}
-	if len(bytes.TrimSpace(raw)) == 0 {
-		return raw, true
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		if allowEmpty {
+			return raw, true
+		}
+		WriteProblem(w, http.StatusBadRequest, "invalid_json", "Bad Request", "JSON request body is required")
+		return nil, false
 	}
-	if err := json.Unmarshal(raw, dst); err != nil {
+	if ct := strings.TrimSpace(r.Header.Get("Content-Type")); ct != "" {
+		mediaType, _, err := mime.ParseMediaType(ct)
+		if err != nil || mediaType != "application/json" {
+			WriteProblem(w, http.StatusUnsupportedMediaType, "unsupported_media_type", "Unsupported Media Type", "Content-Type must be application/json")
+			return nil, false
+		}
+	}
+	if bytes.ContainsRune(raw, 0) || bytes.Equal(trimmed, []byte("null")) {
+		WriteProblem(w, http.StatusBadRequest, "invalid_json", "Bad Request", "invalid JSON request payload")
+		return nil, false
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dst); err != nil {
 		WriteProblem(w, http.StatusBadRequest, "invalid_json", "Bad Request", "malformed JSON request payload")
+		return nil, false
+	}
+	var trailing any
+	if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
+		WriteProblem(w, http.StatusBadRequest, "invalid_json", "Bad Request", "unexpected trailing data after JSON payload")
 		return nil, false
 	}
 	return raw, true
@@ -193,6 +247,10 @@ func (s *Server) GetOpenIdConfiguration(w http.ResponseWriter, _ *http.Request) 
 // =============================================================================
 
 func (s *Server) OauthAuthorize(w http.ResponseWriter, r *http.Request, params api.OauthAuthorizeParams) {
+	if params.ResponseType != api.Code {
+		WriteProblem(w, http.StatusBadRequest, "unsupported_response_type", "Bad Request", "response_type must be 'code'")
+		return
+	}
 	if err := s.oauth.ValidateAuthorizeParams(
 		params.ClientId,
 		params.RedirectUri,
@@ -217,6 +275,8 @@ func (s *Server) OauthAuthorize(w http.ResponseWriter, r *http.Request, params a
 				switch {
 				case errors.Is(err, identity.ErrAccountLocked):
 					WriteProblem(w, http.StatusForbidden, "account_locked", "Forbidden", err.Error())
+				case errors.Is(err, identity.ErrEmailUnverified):
+					WriteProblem(w, http.StatusForbidden, "email_unverified", "Forbidden", err.Error())
 				case errors.Is(err, identity.ErrInvalidInput):
 					WriteProblem(w, http.StatusBadRequest, "invalid_identity", "Bad Request", err.Error())
 				default:
@@ -394,6 +454,8 @@ func (s *Server) RegisterDevice(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case errors.Is(err, devices.ErrDeviceLimitReached):
 			WriteProblem(w, http.StatusForbidden, "device_limit_reached", "Forbidden", err.Error())
+		case errors.Is(err, devices.ErrConflict):
+			WriteProblem(w, http.StatusConflict, "device_conflict", "Conflict", err.Error())
 		case errors.Is(err, devices.ErrInvalidKey):
 			WriteProblem(w, http.StatusBadRequest, "invalid_key", "Bad Request", err.Error())
 		case errors.Is(err, devices.ErrInvalidInput):
@@ -415,11 +477,13 @@ func (s *Server) UpdateDevice(w http.ResponseWriter, r *http.Request, deviceId a
 	if _, ok := decodeJSONBody(w, r, 64*1024, &req); !ok {
 		return
 	}
-	dev, err := s.devices.Update(r.Context(), p.AccountID, deviceId, req)
+	dev, err := s.devices.Update(r.Context(), p.AccountID, deviceId, req, ExtractClientIP(r, s.cfg))
 	if err != nil {
 		switch {
 		case errors.Is(err, devices.ErrNotFound):
 			WriteProblem(w, http.StatusNotFound, "device_not_found", "Not Found", err.Error())
+		case errors.Is(err, devices.ErrConflict):
+			WriteProblem(w, http.StatusConflict, "device_conflict", "Conflict", err.Error())
 		case errors.Is(err, devices.ErrInvalidKey):
 			WriteProblem(w, http.StatusBadRequest, "invalid_key", "Bad Request", err.Error())
 		case errors.Is(err, devices.ErrInvalidInput):
@@ -454,11 +518,11 @@ func (s *Server) IssueDeviceEntitlement(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	var req api.IssueEntitlementRequest
-	if _, ok := decodeJSONBody(w, r, 16*1024, &req); !ok {
+	if _, ok := decodeOptionalJSONBody(w, r, 16*1024, &req); !ok {
 		return
 	}
 	offline := req.OfflineRequested != nil && *req.OfflineRequested
-	resp, err := s.entitlements.IssueForDevice(r.Context(), p.AccountID, deviceId, offline)
+	resp, err := s.entitlements.IssueForDevice(r.Context(), p.AccountID, deviceId, offline, ExtractClientIP(r, s.cfg))
 	if err != nil {
 		if errors.Is(err, devices.ErrNotFound) {
 			WriteProblem(w, http.StatusNotFound, "device_not_found", "Not Found", err.Error())
@@ -485,11 +549,18 @@ func (s *Server) ListSyncScopes(w http.ResponseWriter, r *http.Request, params a
 	if !ok {
 		return
 	}
-	resp, etag, err := s.sync.ListScopes(r.Context(), p.AccountID, p.DeviceID)
+	var devID *uuid.UUID
+	if strings.TrimSpace(r.Header.Get("DPoP")) != "" {
+		if id, _, dErr := s.tokens.VerifyDeviceDPoP(r.Context(), r, p, time.Now().UTC()); dErr == nil {
+			devID = &id
+		}
+	}
+	resp, etag, err := s.sync.ListScopes(r.Context(), p.AccountID, devID)
 	if err != nil {
 		WriteProblem(w, http.StatusInternalServerError, "internal_error", "Internal Server Error", "failed to list sync scopes")
 		return
 	}
+	w.Header().Set("Cache-Control", "private, no-cache")
 	w.Header().Set("ETag", etag)
 	if params.IfNoneMatch != nil && strings.TrimSpace(*params.IfNoneMatch) == etag {
 		w.WriteHeader(http.StatusNotModified)
@@ -566,18 +637,25 @@ func (s *Server) PushSyncChanges(w http.ResponseWriter, r *http.Request, scope a
 	WriteJSON(w, http.StatusOK, resp)
 }
 
-func (s *Server) SetTeamScopeStopped(w http.ResponseWriter, r *http.Request, teamId api.TeamIdParam) {
+func (s *Server) SetTeamScopeStopped(w http.ResponseWriter, r *http.Request, teamId api.TeamIdParam, _ api.SetTeamScopeStoppedParams) {
 	p, ok := s.requireAuth(w, r)
 	if !ok {
+		return
+	}
+	deviceID, keyDeviceID, err := s.tokens.VerifyDeviceDPoP(r.Context(), r, p, time.Now().UTC())
+	if err != nil {
+		WriteProblem(w, http.StatusUnauthorized, "invalid_dpop_proof", "Unauthorized", err.Error())
 		return
 	}
 	var req api.SetScopeStoppedRequest
 	if _, ok := decodeJSONBody(w, r, 16*1024, &req); !ok {
 		return
 	}
-	state, err := s.sync.SetTeamStopped(r.Context(), p.AccountID, teamId, req)
+	state, err := s.sync.SetTeamStopped(r.Context(), p.AccountID, deviceID, teamId, keyDeviceID, req)
 	if err != nil {
 		switch {
+		case errors.Is(err, qbsync.ErrInvalidRequest):
+			WriteProblem(w, http.StatusBadRequest, "invalid_request", "Bad Request", err.Error())
 		case errors.Is(err, qbsync.ErrForbidden):
 			WriteProblem(w, http.StatusForbidden, "forbidden", "Forbidden", err.Error())
 		case errors.Is(err, qbsync.ErrNotFound):
@@ -590,12 +668,17 @@ func (s *Server) SetTeamScopeStopped(w http.ResponseWriter, r *http.Request, tea
 	WriteJSON(w, http.StatusOK, state)
 }
 
-func (s *Server) ClearTeamScopeStopped(w http.ResponseWriter, r *http.Request, teamId api.TeamIdParam) {
+func (s *Server) ClearTeamScopeStopped(w http.ResponseWriter, r *http.Request, teamId api.TeamIdParam, _ api.ClearTeamScopeStoppedParams) {
 	p, ok := s.requireAuth(w, r)
 	if !ok {
 		return
 	}
-	if err := s.sync.ClearTeamStopped(r.Context(), p.AccountID, teamId); err != nil {
+	deviceID, _, err := s.tokens.VerifyDeviceDPoP(r.Context(), r, p, time.Now().UTC())
+	if err != nil {
+		WriteProblem(w, http.StatusUnauthorized, "invalid_dpop_proof", "Unauthorized", err.Error())
+		return
+	}
+	if err := s.sync.ClearTeamStopped(r.Context(), p.AccountID, deviceID, teamId); err != nil {
 		switch {
 		case errors.Is(err, qbsync.ErrForbidden):
 			WriteProblem(w, http.StatusForbidden, "forbidden", "Forbidden", err.Error())
@@ -782,7 +865,7 @@ func (s *Server) ResendTeamInvitation(w http.ResponseWriter, r *http.Request, te
 	if !ok {
 		return
 	}
-	inv, err := s.teams.ResendInvitation(r.Context(), p.AccountID, teamId, invitationId)
+	inv, err := s.teams.ResendInvitation(r.Context(), p.AccountID, teamId, invitationId, ExtractClientIP(r, s.cfg))
 	if err != nil {
 		writeTeamError(w, err)
 		return
@@ -798,6 +881,8 @@ func writeTeamError(w http.ResponseWriter, err error) {
 		WriteProblem(w, http.StatusForbidden, "forbidden", "Forbidden", err.Error())
 	case errors.Is(err, teams.ErrNotFound):
 		WriteProblem(w, http.StatusNotFound, "not_found", "Not Found", err.Error())
+	case errors.Is(err, teams.ErrConflict):
+		WriteProblem(w, http.StatusConflict, "team_conflict", "Conflict", err.Error())
 	case errors.Is(err, teams.ErrLastOwner):
 		WriteProblem(w, http.StatusConflict, "last_owner", "Conflict", err.Error())
 	case errors.Is(err, teams.ErrSeatLimitReached):
@@ -879,7 +964,7 @@ func (s *Server) UpdateShare(w http.ResponseWriter, r *http.Request, shareId api
 	if _, ok := decodeJSONBody(w, r, 32*1024, &req); !ok {
 		return
 	}
-	detail, err := s.shares.Update(r.Context(), p.AccountID, shareId, req)
+	detail, err := s.shares.Update(r.Context(), p.AccountID, shareId, req, ExtractClientIP(r, s.cfg))
 	if err != nil {
 		writeShareError(w, err)
 		return
@@ -900,7 +985,7 @@ func (s *Server) RevokeShare(w http.ResponseWriter, r *http.Request, shareId api
 }
 
 func (s *Server) GetPublicSharedSnapshot(w http.ResponseWriter, r *http.Request, token api.ShareTokenParam, params api.GetPublicSharedSnapshotParams) {
-	resp, err := s.shares.GetPublic(r.Context(), token, params.XSharePassword)
+	resp, err := s.shares.GetPublic(r.Context(), token, params.XSharePassword, ExtractClientIP(r, s.cfg))
 	if err != nil {
 		writeShareError(w, err)
 		return
@@ -941,6 +1026,9 @@ func writeShareError(w http.ResponseWriter, err error) {
 		WriteProblem(w, http.StatusUnauthorized, "share_password_required", "Unauthorized", err.Error())
 	case errors.Is(err, shares.ErrPasswordInvalid):
 		WriteProblem(w, http.StatusForbidden, "share_password_invalid", "Forbidden", err.Error())
+	case errors.Is(err, shares.ErrPasswordRateLimited):
+		w.Header().Set("Retry-After", "600")
+		WriteProblem(w, http.StatusTooManyRequests, "share_password_rate_limited", "Too Many Requests", err.Error())
 	default:
 		WriteProblem(w, http.StatusInternalServerError, "internal_error", "Internal Server Error", "share operation failed")
 	}

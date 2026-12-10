@@ -1,7 +1,23 @@
 (() => {
   // Pure-neutral Dark / Light theme toggle shared across qrybase.dev, docs, portal & share
+  function safeGetStorage(key, fallback) {
+    try {
+      return window.localStorage.getItem(key) || fallback;
+    } catch {
+      return fallback;
+    }
+  }
+
+  function safeSetStorage(key, val) {
+    try {
+      window.localStorage.setItem(key, val);
+    } catch {
+      // Ignore storage failures in private browsing or restricted contexts
+    }
+  }
+
   const themeBtn = document.getElementById("theme-toggle");
-  const savedTheme = localStorage.getItem("qb_theme") || "dark";
+  const savedTheme = safeGetStorage("qb_theme", "dark");
   function applyTheme(mode) {
     if (mode === "light") {
       document.documentElement.setAttribute("data-theme", "light");
@@ -10,7 +26,7 @@
       document.documentElement.removeAttribute("data-theme");
       if (themeBtn) themeBtn.textContent = "Light Mode";
     }
-    localStorage.setItem("qb_theme", mode);
+    safeSetStorage("qb_theme", mode);
   }
   applyTheme(savedTheme);
   if (themeBtn) {
@@ -133,18 +149,18 @@
     data.rows.forEach((row, rIdx) => {
       const tr = document.createElement("tr");
       const isInsert = data.stagedInsertRow === rIdx;
-      if (isInsert) tr.className = "diff-insert";
+      if (isInsert) tr.classList.add("diff-insert");
       const tdNum = document.createElement("td");
-      tdNum.className = "null";
+      tdNum.classList.add("null");
       tdNum.textContent = isInsert ? "+" : String(rIdx + 1);
       tr.appendChild(tdNum);
       row.forEach((cell, cIdx) => {
         const td = document.createElement("td");
         if (data.stagedEdit && data.stagedEdit.row === rIdx && data.stagedEdit.col === cIdx) {
-          td.className = "diff-edit";
+          td.classList.add("diff-edit");
         }
         if (cell === null) {
-          td.className = "null";
+          td.classList.add("null");
           td.textContent = "NULL";
         } else {
           td.textContent = cell;
@@ -186,6 +202,55 @@
   document.querySelectorAll("[data-wbtab]").forEach((btn) => {
     btn.addEventListener("click", () => switchWbTab(btn.dataset.wbtab));
   });
+
+  // Wire interactive SQL tab buttons (Beautify & Run Current)
+  const demoSqlEditor = document.getElementById("demo-sql-editor");
+  const demoBeautifyBtn = document.getElementById("demo-beautify");
+  const demoRunBtn = document.getElementById("demo-run-sql");
+  const demoSqlStatus = document.getElementById("demo-sql-status");
+  const prettyDemoSql = [
+    "SELECT",
+    "  u.email,",
+    "  count(o.id) AS orders,",
+    "  sum(o.total_cents) AS revenue",
+    "FROM users u",
+    "JOIN orders o ON o.customer_id = u.id",
+    "WHERE o.status = 'paid'",
+    "GROUP BY u.email",
+    "ORDER BY revenue DESC;",
+  ].join("\n");
+  const compactDemoSql =
+    "SELECT u.email, count(o.id) AS orders, sum(o.total_cents) AS revenue\n" +
+    "FROM users u\n" +
+    "JOIN orders o ON o.customer_id = u.id\n" +
+    "WHERE o.status = 'paid'\n" +
+    "GROUP BY u.email\n" +
+    "ORDER BY revenue DESC;";
+  let demoSqlPretty = false;
+  let demoRunCount = 1;
+
+  if (demoBeautifyBtn && demoSqlEditor) {
+    demoBeautifyBtn.addEventListener("click", () => {
+      demoSqlPretty = !demoSqlPretty;
+      demoSqlEditor.textContent = demoSqlPretty ? prettyDemoSql : compactDemoSql;
+      if (demoSqlStatus) {
+        demoSqlStatus.textContent = demoSqlPretty
+          ? "Formatted via qb-sql · Safe Mode active"
+          : "Compact SQL · Safe Mode active";
+      }
+    });
+  }
+
+  if (demoRunBtn && demoSqlStatus) {
+    demoRunBtn.addEventListener("click", () => {
+      demoRunCount += 1;
+      const ms = (0.8 + ((demoRunCount * 0.3) % 1.1)).toFixed(1);
+      const envLabel = (envMeta[currentEnv] && envMeta[currentEnv].safeText) || "Safe Mode active";
+      demoRunBtn.disabled = true;
+      demoSqlStatus.textContent = `Executed (run #${demoRunCount}) · 3 rows in ${ms} ms · ${envLabel} (read_only)`;
+      setTimeout(() => { demoRunBtn.disabled = false; }, 180);
+    });
+  }
 
   const previewBtn = document.getElementById("demo-preview-sql");
   const previewBox = document.getElementById("demo-sql-preview-box");

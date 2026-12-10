@@ -1,21 +1,67 @@
-//! OAuth2 PKCE (`S256`) state generator, runtime QryBase Cloud / Self-Host switcher,
-//! and verified Ed25519 entitlement gate (`PRD.md` §3 & §5.2).
+//! OAuth2 PKCE (`S256`) state generator + RFC 9207 `iss` callback validator, runtime
+//! QryBase Cloud / Self-Host switcher, and offline Ed25519 entitlement gate (`PRD.md` §3 & §5.2).
 
+use aws_lc_rs::constant_time::verify_slices_are_equal;
 use aws_lc_rs::digest::{SHA256, digest};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use qb_cloud_api::{CloudClient, ServerOrigin};
 use qb_core::{ErrorCode, FeatureCode, QbError, QbResult};
-use qb_keys::jws::{EntitlementClaims, verify_entitlement_jwt};
-use zeroize::Zeroize;
+use qb_keys::jws::{
+    EntitlementClaims, MAX_OFFLINE_LEASE_SECS, MAX_ONLINE_LEASE_SECS, verify_entitlement_jwt,
+};
+use zeroize::{Zeroize, ZeroizeOnDrop};
 
 /// Generated OAuth2 PKCE `S256` challenge bundle for native browser login.
-#[derive(Debug, Clone)]
+/// Redacts `code_verifier` and `state` in `Debug` output and zeroizes them on drop (`AGENTS.md` §6).
+#[derive(Clone, Zeroize, ZeroizeOnDrop)]
 pub struct PkceLoginRequest {
     pub state: String,
     pub code_verifier: String,
     pub code_challenge: String,
     pub authorize_url: String,
+}
+
+impl std::fmt::Debug for PkceLoginRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PkceLoginRequest")
+            .field("state", &"[REDACTED]")
+            .field("code_verifier", &"[REDACTED]")
+            .field("code_challenge", &self.code_challenge)
+            .finish()
+    }
+}
+
+fn is_allowed_native_redirect_uri(redirect_uri: &str) -> bool {
+    let trimmed = redirect_uri.trim();
+    if trimmed.is_empty()
+        || trimmed.contains('#')
+        || trimmed.contains('?')
+        || trimmed.bytes().any(|b| b.is_ascii_control())
+    {
+        return false;
+    }
+    if matches!(
+        trimmed,
+        "dev.qrybase:/oauth/callback" | "qrybase://oauth/callback"
+    ) {
+        return true;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("http://127.0.0.1:") || lower.starts_with("http://[::1]:") {
+        // Require numeric port followed by `/` path.
+        let after_scheme = &trimmed["http://".len()..];
+        let port_start = if after_scheme.starts_with("[::1]:") {
+            "[::1]:".len()
+        } else {
+            "127.0.0.1:".len()
+        };
+        let rest = &after_scheme[port_start..];
+        if let Some((port_str, path)) = rest.split_once('/') {
+            return port_str.parse::<u16>().is_ok_and(|p| p > 0) && !path.is_empty();
+        }
+    }
+    false
 }
 
 /// Generate a fresh RFC 7636 PKCE `S256` authorization URL for `origin`.
@@ -24,6 +70,19 @@ pub fn build_pkce_authorize_request(
     client_id: &str,
     redirect_uri: &str,
 ) -> QbResult<PkceLoginRequest> {
+    if client_id.trim().is_empty() || client_id.bytes().any(|b| b.is_ascii_control()) {
+        return Err(QbError::new(
+            ErrorCode::InvalidArgument,
+            "OAuth client_id must be non-empty",
+        ));
+    }
+    if !is_allowed_native_redirect_uri(redirect_uri) {
+        return Err(QbError::new(
+            ErrorCode::InvalidArgument,
+            "OAuth redirect_uri must be a registered native custom scheme or loopback callback",
+        ));
+    }
+
     let mut verifier_bytes = [0u8; 48];
     let mut state_bytes = [0u8; 24];
     aws_lc_rs::rand::fill(&mut verifier_bytes)
@@ -55,13 +114,105 @@ pub fn build_pkce_authorize_request(
     })
 }
 
+/// Validate an OAuth2 authorization callback URL:
+/// 1. Rejects OAuth error responses (`error` / `error_description`).
+/// 2. Enforces RFC 9207 `iss == expected_origin` (defends against Authorization Server Mix-Up).
+/// 3. Constant-time verifies `state == req.state` (defends against CSRF).
+/// 4. Returns the extracted authorization `code`.
+pub fn verify_pkce_callback(
+    expected_origin: &ServerOrigin,
+    req: &PkceLoginRequest,
+    callback_url: &str,
+) -> QbResult<String> {
+    let query = callback_url
+        .split_once('?')
+        .map(|(_, q)| q.split('#').next().unwrap_or(""))
+        .ok_or_else(|| {
+            QbError::new(
+                ErrorCode::AuthenticationFailed,
+                "OAuth callback URL missing query parameters",
+            )
+        })?;
+
+    let mut code: Option<String> = None;
+    let mut state: Option<String> = None;
+    let mut iss: Option<String> = None;
+    let mut oauth_err: Option<String> = None;
+    let mut oauth_err_desc: Option<String> = None;
+
+    for pair in query.split('&') {
+        if pair.is_empty() {
+            continue;
+        }
+        let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+        let val = percent_decode(v);
+        match k {
+            "code" => code = Some(val),
+            "state" => state = Some(val),
+            "iss" => iss = Some(val),
+            "error" => oauth_err = Some(val),
+            "error_description" => oauth_err_desc = Some(val),
+            _ => {}
+        }
+    }
+
+    if let Some(err) = oauth_err {
+        let desc = oauth_err_desc.unwrap_or_default();
+        return Err(QbError::new(
+            ErrorCode::AuthenticationFailed,
+            format!("OAuth provider returned error '{err}': {desc}"),
+        ));
+    }
+
+    let got_state = state.ok_or_else(|| {
+        QbError::new(
+            ErrorCode::AuthenticationFailed,
+            "OAuth callback missing state parameter",
+        )
+    })?;
+    if verify_slices_are_equal(got_state.as_bytes(), req.state.as_bytes()).is_err() {
+        return Err(QbError::new(
+            ErrorCode::AuthenticationFailed,
+            "OAuth state mismatch (CSRF protection)",
+        ));
+    }
+
+    let got_iss = iss.ok_or_else(|| {
+        QbError::new(
+            ErrorCode::AuthenticationFailed,
+            "OAuth callback missing RFC 9207 iss parameter",
+        )
+    })?;
+    let canonical_iss = ServerOrigin::parse(&got_iss).map_err(|_| {
+        QbError::new(
+            ErrorCode::AuthenticationFailed,
+            "OAuth callback RFC 9207 iss is not a valid origin",
+        )
+    })?;
+    if canonical_iss != *expected_origin {
+        return Err(QbError::new(
+            ErrorCode::AuthenticationFailed,
+            "OAuth RFC 9207 issuer mismatch (mix-up protection)",
+        ));
+    }
+
+    let got_code = code.filter(|c| !c.is_empty()).ok_or_else(|| {
+        QbError::new(
+            ErrorCode::AuthenticationFailed,
+            "OAuth callback missing authorization code",
+        )
+    })?;
+    Ok(got_code)
+}
+
 /// Evaluate whether a verified entitlement token unlocks `feature`.
 #[must_use]
 pub fn has_feature(claims: &EntitlementClaims, feature: FeatureCode) -> bool {
     claims.features.contains(&feature)
 }
 
-/// Fetch JWKS + device entitlement from `client` and cryptographically verify it offline.
+/// Fetch JWKS + device entitlement from `client` and cryptographically verify it offline,
+/// binding `iss`, `did` (`device_id`), `mid` (`machine_id_hash`), and online/offline max lease.
 pub async fn fetch_and_verify_entitlement(
     client: &CloudClient,
     bearer: &str,
@@ -74,11 +225,18 @@ pub async fn fetch_and_verify_entitlement(
     let ent = client
         .issue_entitlement(bearer, device_id, offline_requested)
         .await?;
+    let max_lease = if offline_requested {
+        MAX_OFFLINE_LEASE_SECS
+    } else {
+        MAX_ONLINE_LEASE_SECS
+    };
     verify_entitlement_jwt(
         &ent.token,
         &jwks.keys,
         client.origin().as_str(),
+        device_id,
         machine_id_hash,
+        max_lease,
         now_unix,
     )
 }
@@ -96,12 +254,43 @@ fn url_encode_minimal(raw: &str) -> String {
     out
 }
 
+fn percent_decode(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'+' {
+            out.push(b' ');
+            i += 1;
+        } else if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2]))
+        {
+            out.push((hi << 4) | lo);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn pkce_authorize_url_uses_s256_and_custom_selfhost_origin() {
+    fn pkce_authorize_url_uses_s256_redacts_debug_and_verifies_rfc9207_callback() {
         let origin = ServerOrigin::parse("https://qrybase.acme.internal").unwrap();
         let req =
             build_pkce_authorize_request(&origin, "qrybase-macos", "dev.qrybase:/oauth/callback")
@@ -112,5 +301,30 @@ mod tests {
         );
         assert!(req.authorize_url.contains("code_challenge_method=S256"));
         assert!(req.code_verifier.len() >= 43);
+        let dbg = format!("{req:?}");
+        assert!(!dbg.contains(&req.code_verifier));
+        assert!(!dbg.contains(&req.state));
+
+        // Reject arbitrary remote redirect_uri.
+        assert!(
+            build_pkce_authorize_request(&origin, "qrybase-macos", "https://evil.invalid/cb")
+                .is_err()
+        );
+
+        // Verify RFC 9207 callback succeeds on matching state+iss and rejects mix-up iss.
+        let ok_cb = format!(
+            "dev.qrybase:/oauth/callback?code=authcode123&state={}&iss=https%3A%2F%2Fqrybase.acme.internal",
+            req.state
+        );
+        assert_eq!(
+            verify_pkce_callback(&origin, &req, &ok_cb).unwrap(),
+            "authcode123"
+        );
+
+        let mixup_cb = format!(
+            "dev.qrybase:/oauth/callback?code=authcode123&state={}&iss=https%3A%2F%2Fevil.invalid",
+            req.state
+        );
+        assert!(verify_pkce_callback(&origin, &req, &mixup_cb).is_err());
     }
 }

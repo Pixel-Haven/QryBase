@@ -811,6 +811,18 @@ type PushSyncChangesParams struct {
 	DPoP DPoPParam `json:"DPoP"`
 }
 
+// ClearTeamScopeStoppedParams defines parameters for ClearTeamScopeStopped.
+type ClearTeamScopeStoppedParams struct {
+	// DPoP Compact Ed25519 JWS DPoP proof bound to HTTP method, URL, and access token hash
+	DPoP DPoPParam `json:"DPoP"`
+}
+
+// SetTeamScopeStoppedParams defines parameters for SetTeamScopeStopped.
+type SetTeamScopeStoppedParams struct {
+	// DPoP Compact Ed25519 JWS DPoP proof bound to HTTP method, URL, and access token hash
+	DPoP DPoPParam `json:"DPoP"`
+}
+
 // OauthRevokeFormdataRequestBody defines body for OauthRevoke for application/x-www-form-urlencoded ContentType.
 type OauthRevokeFormdataRequestBody = OAuthRevokeRequest
 
@@ -935,10 +947,10 @@ type ServerInterface interface {
 	PushSyncChanges(w http.ResponseWriter, r *http.Request, scope SyncScopeParam, params PushSyncChangesParams)
 	// Clear device key-verification stop state for a team scope
 	// (DELETE /v2/sync/scopes/{team_id}/stopped)
-	ClearTeamScopeStopped(w http.ResponseWriter, r *http.Request, teamId TeamIdParam)
+	ClearTeamScopeStopped(w http.ResponseWriter, r *http.Request, teamId TeamIdParam, params ClearTeamScopeStoppedParams)
 	// Report device key-verification stop state for a team scope
 	// (PUT /v2/sync/scopes/{team_id}/stopped)
-	SetTeamScopeStopped(w http.ResponseWriter, r *http.Request, teamId TeamIdParam)
+	SetTeamScopeStopped(w http.ResponseWriter, r *http.Request, teamId TeamIdParam, params SetTeamScopeStoppedParams)
 	// List teams the signed-in account belongs to
 	// (GET /v2/teams)
 	ListTeams(w http.ResponseWriter, r *http.Request)
@@ -1857,10 +1869,40 @@ func (siw *ServerInterfaceWrapper) ClearTeamScopeStopped(w http.ResponseWriter, 
 
 	ctx = context.WithValue(ctx, BearerAuthScopes, []string{})
 
+	ctx = context.WithValue(ctx, DpopProofScopes, []string{})
+
 	r = r.WithContext(ctx)
 
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ClearTeamScopeStoppedParams
+
+	headers := r.Header
+
+	// ------------- Required header parameter "DPoP" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("DPoP")]; found {
+		var DPoP DPoPParam
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "DPoP", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "DPoP", valueList[0], &DPoP, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "DPoP", Err: err})
+			return
+		}
+
+		params.DPoP = DPoP
+
+	} else {
+		err := fmt.Errorf("Header parameter DPoP is required, but not found")
+		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "DPoP", Err: err})
+		return
+	}
+
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		siw.Handler.ClearTeamScopeStopped(w, r, teamId)
+		siw.Handler.ClearTeamScopeStopped(w, r, teamId, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -1888,10 +1930,40 @@ func (siw *ServerInterfaceWrapper) SetTeamScopeStopped(w http.ResponseWriter, r 
 
 	ctx = context.WithValue(ctx, BearerAuthScopes, []string{})
 
+	ctx = context.WithValue(ctx, DpopProofScopes, []string{})
+
 	r = r.WithContext(ctx)
 
+	// Parameter object where we will unmarshal all parameters from the context
+	var params SetTeamScopeStoppedParams
+
+	headers := r.Header
+
+	// ------------- Required header parameter "DPoP" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("DPoP")]; found {
+		var DPoP DPoPParam
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "DPoP", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "DPoP", valueList[0], &DPoP, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "DPoP", Err: err})
+			return
+		}
+
+		params.DPoP = DPoP
+
+	} else {
+		err := fmt.Errorf("Header parameter DPoP is required, but not found")
+		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "DPoP", Err: err})
+		return
+	}
+
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		siw.Handler.SetTeamScopeStopped(w, r, teamId)
+		siw.Handler.SetTeamScopeStopped(w, r, teamId, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {

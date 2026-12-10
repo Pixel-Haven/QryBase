@@ -84,8 +84,8 @@
     </clipPath>
   </defs>
 
-  <!-- Apple HIG 824x824 icon tile centered inside 1024x1024 transparent canvas -->
-  <g transform="translate(100, 100) scale(0.8046875)" filter="url(#macos-drop)">
+  <!-- Apple HIG exact 824x824 icon tile (976 * 0.8442623 = 824) centered at [100..924] inside 1024x1024 transparent canvas -->
+  <g transform="translate(79.7377, 79.7377) scale(0.8442623)" filter="url(#macos-drop)">
     <g clip-path="url(#macos-clip)">
       <rect x="24" y="24" width="976" height="976" rx="220" fill="url(#bg-carbon)"/>
       <rect x="24" y="24" width="976" height="976" rx="220" fill="url(#bg-sheen)"/>
@@ -125,7 +125,7 @@
         <line x1="538" y1="562" x2="776" y2="734"
               stroke="#ECFDF5" stroke-width="3.5" stroke-linecap="round" opacity="0.92"/>
 
-        <g id="tier-top">
+        <g id="tier-top-group">
           <path d="M 270 432 L 462 544 C 493 562 531 562 562 544 L 754 432 L 754 460 L 562 572 C 531 590 493 590 462 572 L 270 460 Z"
                 fill="#000000" opacity="0.54"/>
           <path d="M 262 404 L 262 444 C 262 468 276 489 302 504 L 462 596 C 493 614 531 614 562 596 L 722 504 C 748 489 762 468 762 444 L 762 404 Z"

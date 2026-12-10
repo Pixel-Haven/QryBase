@@ -4,16 +4,199 @@
 //! indexes, foreign keys, and exact `data_size` / `index_size` / `total_size`
 //! table stats displayed in the right-hand `Details` inspector.
 
+use futures_util::TryStreamExt;
 use qb_core::{
     CellValue, ColumnInfo, ColumnMeta, ColumnType, ColumnarResultSet, DataModel, DatabaseInfo,
     DriverCapabilities, ErrorCode, ForeignKeyInfo, FunctionInfo, IndexInfo, QbError, QbResult,
-    SchemaInfo, TableInfo, TableStats, ViewInfo,
+    SchemaInfo, TableInfo, TableStats, TlsMode, ViewInfo,
 };
+use rustls_pki_types::pem::PemObject;
+use rustls_pki_types::{CertificateDer, ServerName};
 use std::collections::BTreeMap;
 use std::error::Error;
+use std::future::Future;
+use std::io;
+use std::path::Path;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::task::{Context, Poll};
 use std::time::Instant;
-use tokio_postgres::types::{FromSql, Type};
-use tokio_postgres::{Client, NoTls};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio_postgres::config::SslMode;
+use tokio_postgres::tls::{ChannelBinding, MakeTlsConnect, TlsConnect, TlsStream};
+use tokio_postgres::types::{FromSql, ToSql, Type};
+use tokio_postgres::{CancelToken, Client, NoTls};
+
+/// Clean-room `rustls` (`aws-lc-rs`) TLS adapter for `tokio-postgres`.
+#[derive(Clone)]
+struct RustlsMakeTlsConnect {
+    config: Arc<rustls::ClientConfig>,
+}
+
+struct RustlsTlsConnect {
+    server_name: ServerName<'static>,
+    config: Arc<rustls::ClientConfig>,
+}
+
+struct RustlsPgStream<S>(tokio_rustls::client::TlsStream<S>);
+
+impl<S: AsyncRead + AsyncWrite + Unpin> AsyncRead for RustlsPgStream<S> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.0).poll_read(cx, buf)
+    }
+}
+
+impl<S: AsyncRead + AsyncWrite + Unpin> AsyncWrite for RustlsPgStream<S> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.0).poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.0).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.0).poll_shutdown(cx)
+    }
+}
+
+impl<S: AsyncRead + AsyncWrite + Unpin> TlsStream for RustlsPgStream<S> {
+    fn channel_binding(&self) -> ChannelBinding {
+        ChannelBinding::none()
+    }
+}
+
+impl<S> TlsConnect<S> for RustlsTlsConnect
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    type Stream = RustlsPgStream<S>;
+    type Error = io::Error;
+    type Future = Pin<Box<dyn Future<Output = Result<Self::Stream, Self::Error>> + Send>>;
+
+    fn connect(self, stream: S) -> Self::Future {
+        let connector = tokio_rustls::TlsConnector::from(self.config);
+        Box::pin(async move {
+            let tls_stream = connector.connect(self.server_name, stream).await?;
+            Ok(RustlsPgStream(tls_stream))
+        })
+    }
+}
+
+impl<S> MakeTlsConnect<S> for RustlsMakeTlsConnect
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    type Stream = RustlsPgStream<S>;
+    type TlsConnect = RustlsTlsConnect;
+    type Error = io::Error;
+
+    fn make_tls_connect(&mut self, domain: &str) -> Result<Self::TlsConnect, Self::Error> {
+        let server_name = ServerName::try_from(domain.to_owned()).map_err(|e| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("invalid TLS host: {e}"),
+            )
+        })?;
+        Ok(RustlsTlsConnect {
+            server_name,
+            config: Arc::clone(&self.config),
+        })
+    }
+}
+
+fn build_rustls_client_config(ca_path: Option<&Path>) -> QbResult<Arc<rustls::ClientConfig>> {
+    let mut roots = rustls::RootCertStore::empty();
+    let native = rustls_native_certs::load_native_certs();
+    for cert in native.certs {
+        let _ = roots.add(cert);
+    }
+    if let Some(path) = ca_path {
+        let pem = std::fs::read(path).map_err(|e| {
+            QbError::new(
+                ErrorCode::TlsVerificationFailed,
+                format!("read TLS CA file: {e}"),
+            )
+        })?;
+        let mut added = 0usize;
+        for cert in CertificateDer::pem_slice_iter(&pem) {
+            let der = cert.map_err(|e| {
+                QbError::new(
+                    ErrorCode::TlsVerificationFailed,
+                    format!("parse TLS CA PEM: {e}"),
+                )
+            })?;
+            roots.add(der).map_err(|e| {
+                QbError::new(
+                    ErrorCode::TlsVerificationFailed,
+                    format!("add TLS CA cert: {e}"),
+                )
+            })?;
+            added += 1;
+        }
+        if added == 0 {
+            return Err(QbError::new(
+                ErrorCode::TlsVerificationFailed,
+                "TLS CA PEM file contains no certificates",
+            ));
+        }
+    }
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let cfg = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|e| QbError::new(ErrorCode::TlsVerificationFailed, format!("tls config: {e}")))?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    Ok(Arc::new(cfg))
+}
+
+fn classify_pg_error(e: &tokio_postgres::Error, context: &str, tls_required: bool) -> QbError {
+    if let Some(db) = e.as_db_error() {
+        let code_str = db.code().code();
+        let code = if code_str.starts_with("28") {
+            ErrorCode::AuthenticationFailed
+        } else if code_str == "42501" {
+            ErrorCode::PermissionDenied
+        } else {
+            ErrorCode::InvalidArgument
+        };
+        return QbError::new(code, format!("{context}: {e}"));
+    }
+    if e.is_closed() {
+        return QbError::new(ErrorCode::TransportFailed, format!("{context}: {e}"));
+    }
+    let msg = e.to_string();
+    let lower = msg.to_ascii_lowercase();
+    if tls_required
+        && (lower.contains("tls")
+            || lower.contains("ssl")
+            || lower.contains("certificate")
+            || lower.contains("handshake"))
+    {
+        return QbError::new(
+            ErrorCode::TlsVerificationFailed,
+            format!("{context}: {msg}"),
+        );
+    }
+    QbError::new(ErrorCode::TransportFailed, format!("{context}: {msg}"))
+}
+
+fn try_get_col<'a, T: FromSql<'a>>(row: &'a tokio_postgres::Row, idx: usize) -> QbResult<T> {
+    row.try_get(idx).map_err(|e| {
+        QbError::new(
+            ErrorCode::Internal,
+            format!("postgres column #{idx} decode error: {e}"),
+        )
+    })
+}
 
 /// Active PostgreSQL database session.
 pub struct PostgresDriver {
@@ -32,13 +215,28 @@ impl std::fmt::Debug for PostgresDriver {
 }
 
 impl PostgresDriver {
-    /// Connect to a PostgreSQL server via TCP connection string (credentials never logged).
+    /// Connect to a PostgreSQL server via TCP (`TlsMode::Prefer` default: negotiates TLS when
+    /// supported and falls back to plaintext for local development servers).
     pub async fn connect_tcp(
         host: &str,
         port: u16,
         user: &str,
         password: Option<&str>,
         database: &str,
+    ) -> QbResult<Self> {
+        Self::connect_tcp_with_tls(host, port, user, password, database, TlsMode::Prefer, None)
+            .await
+    }
+
+    /// Connect to a PostgreSQL server honoring explicit [`TlsMode`] and optional custom CA PEM.
+    pub async fn connect_tcp_with_tls(
+        host: &str,
+        port: u16,
+        user: &str,
+        password: Option<&str>,
+        database: &str,
+        tls_mode: TlsMode,
+        tls_ca_path: Option<&Path>,
     ) -> QbResult<Self> {
         let mut cfg = tokio_postgres::Config::new();
         cfg.host(host)
@@ -50,28 +248,63 @@ impl PostgresDriver {
             cfg.password(pw);
         }
 
-        let (client, connection) = cfg.connect(NoTls).await.map_err(|e| {
-            QbError::new(
-                ErrorCode::TransportFailed,
-                format!("postgres connect failed: {e}"),
-            )
-        })?;
-
-        tokio::spawn(async move {
-            let _ = connection.await;
-        });
+        let client = match tls_mode {
+            TlsMode::Disable => {
+                cfg.ssl_mode(SslMode::Disable);
+                let (client, connection) = cfg
+                    .connect(NoTls)
+                    .await
+                    .map_err(|e| classify_pg_error(&e, "postgres connect failed", false))?;
+                tokio::spawn(async move {
+                    let _ = connection.await;
+                });
+                client
+            }
+            TlsMode::Prefer => {
+                cfg.ssl_mode(SslMode::Prefer);
+                let tls_cfg = build_rustls_client_config(tls_ca_path)?;
+                let tls = RustlsMakeTlsConnect { config: tls_cfg };
+                let (client, connection) = cfg
+                    .connect(tls)
+                    .await
+                    .map_err(|e| classify_pg_error(&e, "postgres connect failed", false))?;
+                tokio::spawn(async move {
+                    let _ = connection.await;
+                });
+                client
+            }
+            TlsMode::Require | TlsMode::VerifyCa | TlsMode::VerifyFull => {
+                cfg.ssl_mode(SslMode::Require);
+                let tls_cfg = build_rustls_client_config(tls_ca_path)?;
+                let tls = RustlsMakeTlsConnect { config: tls_cfg };
+                let (client, connection) = cfg
+                    .connect(tls)
+                    .await
+                    .map_err(|e| classify_pg_error(&e, "postgres TLS connect failed", true))?;
+                tokio::spawn(async move {
+                    let _ = connection.await;
+                });
+                client
+            }
+        };
 
         let version_row = client
             .query_one("SHOW server_version", &[])
             .await
-            .map_err(|e| QbError::new(ErrorCode::TransportFailed, e.to_string()))?;
-        let server_version: String = version_row.get(0);
+            .map_err(|e| classify_pg_error(&e, "SHOW server_version failed", false))?;
+        let server_version: String = try_get_col(&version_row, 0)?;
 
         Ok(Self {
             client,
             server_version,
             database: database.to_owned(),
         })
+    }
+
+    /// Return a PostgreSQL query cancellation token (honoring `capabilities().supports_cancel`).
+    #[must_use]
+    pub fn cancel_token(&self) -> CancelToken {
+        self.client.cancel_token()
     }
 
     #[must_use]
@@ -111,13 +344,35 @@ impl PostgresDriver {
 
         let mut out = Vec::with_capacity(rows.len());
         for row in rows {
-            let name: String = row.get(0);
-            let size: Option<i64> = row.get(1);
+            let name: String = try_get_col(&row, 0)?;
+            let size: Option<i64> = try_get_col(&row, 1)?;
             out.push(DatabaseInfo {
                 is_default: name == self.database,
                 name,
                 size_bytes: size.and_then(|s| u64::try_from(s).ok()),
             });
+        }
+        Ok(out)
+    }
+
+    /// List accessible non-system PostgreSQL schemas (e.g. `public`, `analytics`, `app`).
+    pub async fn list_schemas(&self) -> QbResult<Vec<String>> {
+        let rows = self
+            .client
+            .query(
+                "SELECT nspname
+                 FROM pg_namespace
+                 WHERE nspname NOT LIKE 'pg_%'
+                   AND nspname <> 'information_schema'
+                 ORDER BY CASE WHEN nspname = 'public' THEN 0 ELSE 1 END, nspname ASC",
+                &[],
+            )
+            .await
+            .map_err(|e| classify_pg_error(&e, "list_schemas failed", false))?;
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            let name: String = try_get_col(&row, 0)?;
+            out.push(name);
         }
         Ok(out)
     }
@@ -172,13 +427,13 @@ impl PostgresDriver {
 
         let mut cols_by_table: BTreeMap<String, Vec<ColumnInfo>> = BTreeMap::new();
         for row in col_rows {
-            let tbl: String = row.get(0);
+            let tbl: String = try_get_col(&row, 0)?;
             cols_by_table.entry(tbl).or_default().push(ColumnInfo {
-                name: row.get(1),
-                data_type: row.get(2),
-                nullable: row.get(3),
-                default_expr: row.get(4),
-                is_primary_key: row.get(5),
+                name: try_get_col(&row, 1)?,
+                data_type: try_get_col(&row, 2)?,
+                nullable: try_get_col(&row, 3)?,
+                default_expr: try_get_col(&row, 4)?,
+                is_primary_key: try_get_col(&row, 5)?,
                 extra: None,
                 comment: None,
             });
@@ -226,15 +481,15 @@ impl PostgresDriver {
 
         let mut fks_by_table: BTreeMap<String, Vec<ForeignKeyInfo>> = BTreeMap::new();
         for row in fk_rows {
-            let tbl: String = row.get(0);
+            let tbl: String = try_get_col(&row, 0)?;
             fks_by_table.entry(tbl).or_default().push(ForeignKeyInfo {
-                name: row.get(1),
-                column: row.get(2),
-                ref_schema: row.get(3),
-                ref_table: row.get(4),
-                ref_column: row.get(5),
-                on_delete: row.get(6),
-                on_update: row.get(7),
+                name: try_get_col(&row, 1)?,
+                column: try_get_col(&row, 2)?,
+                ref_schema: try_get_col(&row, 3)?,
+                ref_table: try_get_col(&row, 4)?,
+                ref_column: try_get_col(&row, 5)?,
+                on_delete: try_get_col(&row, 6)?,
+                on_update: try_get_col(&row, 7)?,
             });
         }
 
@@ -247,9 +502,9 @@ impl PostgresDriver {
                         ix.indisprimary,
                         am.amname,
                         ARRAY(
-                            SELECT a.attname
+                            SELECT COALESCE(a.attname, pg_get_indexdef(ix.indexrelid, k.ord::int, true))
                             FROM unnest(ix.indkey) WITH ORDINALITY AS k(attnum, ord)
-                            JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = k.attnum
+                            LEFT JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = k.attnum AND k.attnum > 0
                             ORDER BY k.ord
                         )
                  FROM pg_index ix
@@ -261,28 +516,28 @@ impl PostgresDriver {
                 &[&schema_name],
             )
             .await
-            .map_err(|e| QbError::new(ErrorCode::Internal, e.to_string()))?;
+            .map_err(|e| classify_pg_error(&e, "introspect indexes failed", false))?;
 
         let mut idxs_by_table: BTreeMap<String, Vec<IndexInfo>> = BTreeMap::new();
         for row in idx_rows {
-            let tbl: String = row.get(0);
+            let tbl: String = try_get_col(&row, 0)?;
             idxs_by_table.entry(tbl).or_default().push(IndexInfo {
-                name: row.get(1),
-                is_unique: row.get(2),
-                is_primary: row.get(3),
-                index_type: row.get(4),
-                columns: row.get(5),
+                name: try_get_col(&row, 1)?,
+                is_unique: try_get_col(&row, 2)?,
+                is_primary: try_get_col(&row, 3)?,
+                index_type: try_get_col(&row, 4)?,
+                columns: try_get_col(&row, 5)?,
             });
         }
 
         let mut tables = Vec::with_capacity(table_rows.len());
         for row in table_rows {
-            let name: String = row.get(0);
-            let est: i64 = row.get(1);
-            let data_sz: i64 = row.get(2);
-            let idx_sz: i64 = row.get(3);
-            let tot_sz: i64 = row.get(4);
-            let comment: Option<String> = row.get(5);
+            let name: String = try_get_col(&row, 0)?;
+            let est: i64 = try_get_col(&row, 1)?;
+            let data_sz: i64 = try_get_col(&row, 2)?;
+            let idx_sz: i64 = try_get_col(&row, 3)?;
+            let tot_sz: i64 = try_get_col(&row, 4)?;
+            let comment: Option<String> = try_get_col(&row, 5)?;
             tables.push(TableInfo {
                 schema: schema_name.to_owned(),
                 columns: cols_by_table.remove(&name).unwrap_or_default(),
@@ -302,19 +557,23 @@ impl PostgresDriver {
         let view_rows = self
             .client
             .query(
-                "SELECT table_name, view_definition FROM information_schema.views WHERE table_schema = $1 ORDER BY table_name",
+                "SELECT c.relname, pg_get_viewdef(c.oid, true)
+                 FROM pg_class c
+                 JOIN pg_namespace n ON n.oid = c.relnamespace
+                 WHERE n.nspname = $1 AND c.relkind IN ('v', 'm')
+                 ORDER BY c.relname ASC",
                 &[&schema_name],
             )
             .await
-            .map_err(|e| QbError::new(ErrorCode::Internal, e.to_string()))?;
-        let views = view_rows
-            .into_iter()
-            .map(|r| ViewInfo {
+            .map_err(|e| classify_pg_error(&e, "introspect views failed", false))?;
+        let mut views = Vec::with_capacity(view_rows.len());
+        for r in view_rows {
+            views.push(ViewInfo {
                 schema: schema_name.to_owned(),
-                name: r.get(0),
-                definition: r.get(1),
-            })
-            .collect();
+                name: try_get_col(&r, 0)?,
+                definition: try_get_col(&r, 1)?,
+            });
+        }
 
         let fn_rows = self
             .client
@@ -329,16 +588,16 @@ impl PostgresDriver {
                 &[&schema_name],
             )
             .await
-            .map_err(|e| QbError::new(ErrorCode::Internal, e.to_string()))?;
-        let functions = fn_rows
-            .into_iter()
-            .map(|r| FunctionInfo {
+            .map_err(|e| classify_pg_error(&e, "introspect functions failed", false))?;
+        let mut functions = Vec::with_capacity(fn_rows.len());
+        for r in fn_rows {
+            functions.push(FunctionInfo {
                 schema: schema_name.to_owned(),
-                name: r.get(0),
-                arguments: r.get(1),
-                return_type: r.get(2),
-            })
-            .collect();
+                name: try_get_col(&r, 0)?,
+                arguments: try_get_col(&r, 1)?,
+                return_type: try_get_col(&r, 2)?,
+            });
+        }
 
         Ok(SchemaInfo {
             name: schema_name.to_owned(),
@@ -348,7 +607,8 @@ impl PostgresDriver {
         })
     }
 
-    /// Execute a SQL query and stream rows into typed columnar lanes.
+    /// Execute a SQL query and stream rows into typed columnar lanes without buffering the entire
+    /// result set past `max_rows`.
     pub async fn execute_query(
         &self,
         sql: &str,
@@ -359,14 +619,14 @@ impl PostgresDriver {
             .client
             .prepare(sql)
             .await
-            .map_err(|e| QbError::new(ErrorCode::InvalidArgument, e.to_string()))?;
+            .map_err(|e| classify_pg_error(&e, "postgres prepare failed", false))?;
 
         if stmt.columns().is_empty() {
             let affected = self
                 .client
                 .execute(&stmt, &[])
                 .await
-                .map_err(|e| QbError::new(ErrorCode::InvalidArgument, e.to_string()))?;
+                .map_err(|e| classify_pg_error(&e, "postgres execute failed", false))?;
             let mut rs = ColumnarResultSet::new(Vec::new());
             rs.affected_rows = Some(affected);
             rs.execution_time_ms = start.elapsed().as_millis() as u64;
@@ -385,14 +645,19 @@ impl PostgresDriver {
             })
             .collect();
 
-        let rows = self
+        let row_stream = self
             .client
-            .query(&stmt, &[])
+            .query_raw(&stmt, std::iter::empty::<&(dyn ToSql + Sync)>())
             .await
-            .map_err(|e| QbError::new(ErrorCode::InvalidArgument, e.to_string()))?;
+            .map_err(|e| classify_pg_error(&e, "postgres query failed", false))?;
+        futures_util::pin_mut!(row_stream);
 
         let mut rs = ColumnarResultSet::new(columns);
-        for row in rows {
+        while let Some(row) = row_stream
+            .try_next()
+            .await
+            .map_err(|e| classify_pg_error(&e, "postgres row stream failed", false))?
+        {
             if let Some(limit) = max_rows
                 && rs.row_count >= limit
             {
@@ -401,7 +666,7 @@ impl PostgresDriver {
             }
             let mut cells = Vec::with_capacity(stmt.columns().len());
             for (idx, col) in stmt.columns().iter().enumerate() {
-                cells.push(extract_pg_cell(&row, idx, col.type_()));
+                cells.push(extract_pg_cell(&row, idx, col.type_())?);
             }
             rs.push_row(cells);
         }
@@ -416,17 +681,17 @@ impl PostgresDriver {
             .client
             .transaction()
             .await
-            .map_err(|e| QbError::new(ErrorCode::Internal, e.to_string()))?;
+            .map_err(|e| classify_pg_error(&e, "postgres begin transaction failed", false))?;
         let mut total = 0u64;
-        for sql in statements {
+        for (idx, sql) in statements.iter().enumerate() {
             let n = tx.execute(sql, &[]).await.map_err(|e| {
-                QbError::new(ErrorCode::InvalidArgument, format!("{e} (SQL: {sql})"))
+                classify_pg_error(&e, &format!("statement #{} failed", idx + 1), false)
             })?;
             total += n;
         }
         tx.commit()
             .await
-            .map_err(|e| QbError::new(ErrorCode::Internal, e.to_string()))?;
+            .map_err(|e| classify_pg_error(&e, "postgres commit failed", false))?;
         Ok(total)
     }
 }
@@ -438,7 +703,9 @@ fn map_pg_type(ty: &Type) -> ColumnType {
         Type::BOOL => ColumnType::Bool,
         Type::BYTEA => ColumnType::Binary,
         Type::JSON | Type::JSONB => ColumnType::Json,
-        Type::TIMESTAMP | Type::TIMESTAMPTZ | Type::DATE => ColumnType::Timestamp,
+        Type::TIMESTAMP | Type::TIMESTAMPTZ | Type::DATE | Type::TIME | Type::TIMETZ => {
+            ColumnType::Timestamp
+        }
         Type::NUMERIC => ColumnType::Decimal,
         _ => ColumnType::Text,
     }
@@ -461,8 +728,16 @@ impl<'a> FromSql<'a> for UniversalPgCell {
             Type::FLOAT4 => CellValue::Float64(f64::from(<f32 as FromSql>::from_sql(ty, raw)?)),
             Type::FLOAT8 => CellValue::Float64(<f64 as FromSql>::from_sql(ty, raw)?),
             Type::UUID => CellValue::Text(<uuid::Uuid as FromSql>::from_sql(ty, raw)?.to_string()),
-            Type::JSON | Type::JSONB => {
-                CellValue::Json(<serde_json::Value as FromSql>::from_sql(ty, raw)?.to_string())
+            Type::JSON => {
+                let s = std::str::from_utf8(raw)?;
+                CellValue::Json(s.to_owned())
+            }
+            Type::JSONB => {
+                if raw.first().copied() != Some(1) {
+                    return Err("unsupported PostgreSQL JSONB wire version".into());
+                }
+                let s = std::str::from_utf8(&raw[1..])?;
+                CellValue::Json(s.to_owned())
             }
             Type::BYTEA => CellValue::Binary(raw.to_vec()),
             Type::TIMESTAMP | Type::TIMESTAMPTZ => {
@@ -477,33 +752,19 @@ impl<'a> FromSql<'a> for UniversalPgCell {
                 let micros = read_i64_be(raw)?;
                 CellValue::Timestamp(format_pg_time(micros))
             }
+            Type::TIMETZ => CellValue::Timestamp(decode_pg_timetz(raw)?),
+            Type::INTERVAL => CellValue::Text(decode_pg_interval(raw)?),
+            Type::MONEY => CellValue::Text(decode_pg_money(raw)?),
+            Type::MACADDR => CellValue::Text(decode_pg_macaddr(raw, 6)?),
+            Type::MACADDR8 => CellValue::Text(decode_pg_macaddr(raw, 8)?),
             Type::NUMERIC => CellValue::Decimal(decode_pg_numeric(raw)?),
             Type::INET | Type::CIDR => CellValue::Text(decode_pg_inet(raw)?),
-            Type::TEXT_ARRAY | Type::VARCHAR_ARRAY => {
-                let arr = <Vec<Option<String>> as FromSql>::from_sql(ty, raw)?;
-                CellValue::Text(format_pg_text_array(arr.iter().map(|v| v.as_deref())))
-            }
-            Type::INT4_ARRAY => {
-                let arr = <Vec<Option<i32>> as FromSql>::from_sql(ty, raw)?;
-                let strs: Vec<Option<String>> =
-                    arr.iter().map(|v| v.map(|n| n.to_string())).collect();
-                CellValue::Text(format_pg_text_array(strs.iter().map(|v| v.as_deref())))
-            }
-            Type::INT8_ARRAY => {
-                let arr = <Vec<Option<i64>> as FromSql>::from_sql(ty, raw)?;
-                let strs: Vec<Option<String>> =
-                    arr.iter().map(|v| v.map(|n| n.to_string())).collect();
-                CellValue::Text(format_pg_text_array(strs.iter().map(|v| v.as_deref())))
-            }
-            Type::UUID_ARRAY => {
-                let arr = <Vec<Option<uuid::Uuid>> as FromSql>::from_sql(ty, raw)?;
-                let strs: Vec<Option<String>> =
-                    arr.iter().map(|v| v.map(|u| u.to_string())).collect();
-                CellValue::Text(format_pg_text_array(strs.iter().map(|v| v.as_deref())))
+            _ if matches!(ty.kind(), tokio_postgres::types::Kind::Array(_)) => {
+                CellValue::Text(decode_pg_nd_array(ty, raw)?)
             }
             _ => match std::str::from_utf8(raw) {
-                Ok(s) => CellValue::Text(s.to_owned()),
-                Err(_) => CellValue::Binary(raw.to_vec()),
+                Ok(s) if !s.contains('\0') => CellValue::Text(s.to_owned()),
+                _ => CellValue::Binary(raw.to_vec()),
             },
         };
         Ok(Self(val))
@@ -514,11 +775,136 @@ impl<'a> FromSql<'a> for UniversalPgCell {
     }
 }
 
-fn extract_pg_cell(row: &tokio_postgres::Row, idx: usize, _ty: &Type) -> CellValue {
+fn extract_pg_cell(row: &tokio_postgres::Row, idx: usize, ty: &Type) -> QbResult<CellValue> {
     match row.try_get::<_, Option<UniversalPgCell>>(idx) {
-        Ok(Some(UniversalPgCell(cell))) => cell,
-        Ok(None) | Err(_) => CellValue::Null,
+        Ok(Some(UniversalPgCell(cell))) => Ok(cell),
+        Ok(None) => Ok(CellValue::Null),
+        Err(e) => Err(QbError::new(
+            ErrorCode::Internal,
+            format!(
+                "failed to decode postgres column #{idx} ({}): {e}",
+                ty.name()
+            ),
+        )),
     }
+}
+
+fn decode_pg_timetz(raw: &[u8]) -> Result<String, Box<dyn Error + Sync + Send>> {
+    if raw.len() != 12 {
+        return Err("invalid PostgreSQL TIMETZ payload length".into());
+    }
+    let micros = read_i64_be(&raw[0..8])?;
+    let tz_secs = read_i32_be(&raw[8..12])?;
+    // PostgreSQL TIMETZ offset is seconds west of UTC (positive = negative UTC offset).
+    let east = -tz_secs;
+    let sign = if east >= 0 { '+' } else { '-' };
+    let abs = east.unsigned_abs();
+    let hh = abs / 3600;
+    let mm = (abs % 3600) / 60;
+    Ok(format!("{}{sign}{hh:02}:{mm:02}", format_pg_time(micros)))
+}
+
+fn decode_pg_interval(raw: &[u8]) -> Result<String, Box<dyn Error + Sync + Send>> {
+    if raw.len() != 16 {
+        return Err("invalid PostgreSQL INTERVAL payload length".into());
+    }
+    let micros = read_i64_be(&raw[0..8])?;
+    let days = read_i32_be(&raw[8..12])?;
+    let months = read_i32_be(&raw[12..16])?;
+    let years = months / 12;
+    let rem_months = months % 12;
+    let mut parts = Vec::new();
+    if years != 0 {
+        parts.push(format!(
+            "{years} year{}",
+            if years.abs() == 1 { "" } else { "s" }
+        ));
+    }
+    if rem_months != 0 {
+        parts.push(format!(
+            "{rem_months} mon{}",
+            if rem_months.abs() == 1 { "" } else { "s" }
+        ));
+    }
+    if days != 0 {
+        parts.push(format!(
+            "{days} day{}",
+            if days.abs() == 1 { "" } else { "s" }
+        ));
+    }
+    if micros != 0 || parts.is_empty() {
+        let sign = if micros < 0 { "-" } else { "" };
+        parts.push(format!(
+            "{sign}{}",
+            format_pg_time(micros.unsigned_abs() as i64)
+        ));
+    }
+    Ok(parts.join(" "))
+}
+
+fn decode_pg_money(raw: &[u8]) -> Result<String, Box<dyn Error + Sync + Send>> {
+    let cents = read_i64_be(raw)?;
+    let sign = if cents < 0 { "-" } else { "" };
+    let abs = cents.unsigned_abs();
+    Ok(format!("{sign}{}.{:02}", abs / 100, abs % 100))
+}
+
+fn decode_pg_macaddr(raw: &[u8], expected: usize) -> Result<String, Box<dyn Error + Sync + Send>> {
+    if raw.len() != expected {
+        return Err("invalid PostgreSQL MACADDR payload length".into());
+    }
+    let parts: Vec<String> = raw.iter().map(|b| format!("{b:02x}")).collect();
+    Ok(parts.join(":"))
+}
+
+/// Generic N-dimensional PostgreSQL binary array decoder supporting arbitrary element types
+/// (including `TEXT[][]`, `INT4[][]`, `BOOL[]`, `FLOAT8[]`, `NUMERIC[]`, `UUID[]`, `JSONB[]`).
+fn decode_pg_nd_array(ty: &Type, raw: &[u8]) -> Result<String, Box<dyn Error + Sync + Send>> {
+    use postgres_protocol::types::array_from_sql;
+    use tokio_postgres::fallible_iterator::FallibleIterator;
+    use tokio_postgres::types::Kind;
+
+    let elem_ty = match ty.kind() {
+        Kind::Array(elem) => elem,
+        _ => return Err("expected PostgreSQL array type".into()),
+    };
+    let arr = array_from_sql(raw)?;
+    let mut dims = Vec::new();
+    let mut dim_iter = arr.dimensions();
+    while let Some(d) = dim_iter.next()? {
+        dims.push(usize::try_from(d.len).map_err(|_| "negative array dimension")?);
+    }
+    let mut flat = Vec::new();
+    let mut val_iter = arr.values();
+    while let Some(opt_bytes) = val_iter.next()? {
+        match opt_bytes {
+            None => flat.push(None),
+            Some(elem_raw) => {
+                let UniversalPgCell(cell) = UniversalPgCell::from_sql(elem_ty, elem_raw)?;
+                flat.push(Some(cell.display_text()));
+            }
+        }
+    }
+    if dims.is_empty() {
+        return Ok("{}".to_owned());
+    }
+    let mut cursor = 0usize;
+    Ok(format_nd_array(&dims, &flat, &mut cursor))
+}
+
+fn format_nd_array(dims: &[usize], flat: &[Option<String>], cursor: &mut usize) -> String {
+    if dims.len() == 1 {
+        let count = dims[0];
+        let end = (*cursor + count).min(flat.len());
+        let slice = &flat[*cursor..end];
+        *cursor = end;
+        return format_pg_text_array(slice.iter().map(|v| v.as_deref()));
+    }
+    let mut groups = Vec::with_capacity(dims[0]);
+    for _ in 0..dims[0] {
+        groups.push(format_nd_array(&dims[1..], flat, cursor));
+    }
+    format!("{{{}}}", groups.join(","))
 }
 
 fn read_i32_be(raw: &[u8]) -> Result<i32, Box<dyn Error + Sync + Send>> {
@@ -617,7 +1003,11 @@ fn format_pg_date(pg_days: i32) -> String {
         return "-infinity".to_owned();
     }
     let (y, m, d) = civil_from_days(i64::from(pg_days) + PG_EPOCH_UNIX_DAYS);
-    format!("{y:04}-{m:02}-{d:02}")
+    if y <= 0 {
+        format!("{:04}-{m:02}-{d:02} BC", 1 - y)
+    } else {
+        format!("{y:04}-{m:02}-{d:02}")
+    }
 }
 
 fn format_pg_time(micros: i64) -> String {
@@ -647,7 +1037,11 @@ fn format_pg_timestamp(pg_micros: i64, with_tz: bool) -> String {
     let (y, m, d) = civil_from_days(pg_days + PG_EPOCH_UNIX_DAYS);
     let time_part = format_pg_time(time_micros);
     let tz_suffix = if with_tz { "Z" } else { "" };
-    format!("{y:04}-{m:02}-{d:02} {time_part}{tz_suffix}")
+    if y <= 0 {
+        format!("{:04}-{m:02}-{d:02} {time_part}{tz_suffix} BC", 1 - y)
+    } else {
+        format!("{y:04}-{m:02}-{d:02} {time_part}{tz_suffix}")
+    }
 }
 
 /// Decode PostgreSQL binary `NUMERIC` (base-10000 digits) with exact decimal precision.

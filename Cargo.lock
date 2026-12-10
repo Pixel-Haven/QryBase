@@ -941,6 +941,7 @@ dependencies = [
  "qb-sql",
  "serde_json",
  "tokio",
+ "zeroize",
 ]
 
 [[package]]
@@ -977,10 +978,16 @@ dependencies = [
 name = "qb-driver-postgres"
 version = "0.1.0"
 dependencies = [
+ "futures-util",
+ "postgres-protocol",
  "qb-core",
+ "rustls",
+ "rustls-native-certs",
+ "rustls-pki-types",
  "serde_json",
  "tokio",
  "tokio-postgres",
+ "tokio-rustls",
  "uuid",
 ]
 
@@ -989,7 +996,11 @@ name = "qb-driver-redis"
 version = "0.1.0"
 dependencies = [
  "qb-core",
+ "rustls",
+ "rustls-native-certs",
+ "rustls-pki-types",
  "tokio",
+ "tokio-rustls",
 ]
 
 [[package]]
@@ -1076,6 +1087,7 @@ dependencies = [
 name = "qb-records"
 version = "0.1.0"
 dependencies = [
+ "qb-core",
  "serde",
  "serde_json",
 ]
@@ -1127,6 +1139,7 @@ dependencies = [
  "serde_json",
  "tokio",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]

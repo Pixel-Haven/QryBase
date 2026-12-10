@@ -47,6 +47,15 @@ public struct MobileRootView: View {
                     }
                 }
 
+                if !state.statusMessage.isEmpty && state.activeConnection == nil {
+                    Section {
+                        Text(state.statusMessage)
+                            .font(.system(size: 11.5, design: .monospaced))
+                            .foregroundStyle(state.isErrorStatus ? Color(hex: 0xE5484D) : t.muted)
+                    }
+                    .listRowBackground(t.panel)
+                }
+
                 if let tables = state.schema?.tables, !tables.isEmpty {
                     Section("Tables (\(tables.count))") {
                         ForEach(tables) { tbl in
@@ -109,6 +118,15 @@ public struct MobileRootView: View {
                     .pickerStyle(.segmented)
                     .padding(10)
 
+                    if !state.statusMessage.isEmpty && activeSection != .sql {
+                        Text(state.statusMessage)
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(state.isErrorStatus ? Color(hex: 0xE5484D) : t.muted)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 12)
+                            .padding(.bottom, 6)
+                    }
+
                     switch activeSection {
                     case .data:
                         List(Array(state.currentRows.enumerated()), id: \.offset) { idx, row in
@@ -153,6 +171,7 @@ public struct MobileRootView: View {
                         VStack(spacing: 8) {
                             TextEditor(text: $state.sqlText)
                                 .font(.system(size: 13, design: .monospaced))
+                                .autocorrectionDisabled(true)
                                 .scrollContentBackground(.hidden)
                                 .padding(8)
                                 .frame(minHeight: 120, maxHeight: 200)
@@ -211,6 +230,20 @@ public struct MobileRootView: View {
             }
         }
         .preferredColorScheme(state.isDarkMode ? .dark : .light)
+        .onOpenURL { url in state.handleDeepLink(url) }
+        .alert("Approve External Link", isPresented: $state.showDeepLinkApprovalModal) {
+            Button("Decline", role: .cancel) { state.dismissPendingDeepLink() }
+            Button("Approve") { state.approvePendingDeepLink() }
+        } message: {
+            switch state.pendingDeepLink {
+            case .share(let token, let origin):
+                Text("Open share \(token.prefix(10))…\(origin.map { " and switch server origin to \($0)?" } ?? "?")")
+            case .connect(_, let preview):
+                Text("Add connection \(preview.name) (\(preview.subtitle))?")
+            case nil:
+                Text("Approve external QryBase link?")
+            }
+        }
         .alert("Safe Mode Confirmation", isPresented: $state.showRawSQLSafeModeModal) {
             Button("Cancel", role: .cancel) {
                 state.pendingRawSQL = ""
@@ -220,11 +253,13 @@ public struct MobileRootView: View {
                 state.confirmPendingRawSQL()
             }
         } message: {
-            Text(state.pendingRawSafeMode?.reason ?? "Safe Mode requires confirmation before running this statement.")
+            let reason = state.pendingRawSafeMode?.reason ?? "Safe Mode requires confirmation."
+            let snippet = String(state.pendingRawSQL.prefix(180))
+            Text("\(reason)\n\nSQL:\n\(snippet)")
         }
         .sheet(isPresented: $showServerSheet) {
             VStack(alignment: .leading, spacing: 12) {
-                Text("QryBase Cloud / Self-Host").font(.headline)
+                Text("QryBase Cloud / Self-Host").font(.headline).foregroundStyle(t.text)
                 TextField("https://qrybase.acme.internal", text: $customOrigin)
                     .textFieldStyle(.roundedBorder)
                 if !originError.isEmpty {
@@ -255,11 +290,13 @@ public struct MobileRootView: View {
                 }
             }
             .padding(20)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .background(t.panel)
         }
         .sheet(isPresented: $state.showPasswordPromptModal) {
             let conn = state.passwordPromptConnection
             VStack(alignment: .leading, spacing: 12) {
-                Text("Authenticate \(conn?.name ?? "Database")").font(.headline)
+                Text("Authenticate \(conn?.name ?? "Database")").font(.headline).foregroundStyle(t.text)
                 Text("Passwords stay in memory / Suite qb1 E2EE vault and are never written as plaintext.")
                     .font(.system(size: 11.5))
                     .foregroundStyle(t.muted)
@@ -286,10 +323,15 @@ public struct MobileRootView: View {
                         state.openConnection(target, password: pw)
                     }
                     .buttonStyle(.borderedProminent)
-                    .tint(conn?.environment.accent ?? QryBasePalette.brandEmerald)
+                    .tint(conn?.environment.accent ?? t.emerald)
                 }
             }
             .padding(20)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .background(t.panel)
+            .onDisappear {
+                mobilePassword = ""
+            }
         }
     }
 }

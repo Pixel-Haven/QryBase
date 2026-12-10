@@ -4,7 +4,9 @@
 use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use qb_account::{build_pkce_authorize_request, fetch_and_verify_entitlement, has_feature};
+use qb_account::{
+    build_pkce_authorize_request, fetch_and_verify_entitlement, has_feature, verify_pkce_callback,
+};
 use qb_cloud_api::{CloudClient, RegisterDeviceBody, ServerOrigin};
 use qb_core::{ErrorCode, FeatureCode};
 use qb_keys::KeyBytes32;
@@ -45,20 +47,14 @@ async fn live_rust_to_go_e2ee_sync_and_entitlement_roundtrip() {
         .to_str()
         .unwrap()
         .to_owned();
-    let code = loc
-        .split("code=")
-        .nth(1)
-        .unwrap()
-        .split('&')
-        .next()
-        .unwrap();
+    let code = verify_pkce_callback(&origin, &pkce, &loc).unwrap();
 
     let tok_json: Value = no_redirect
         .post(format!("{}/oauth/token", origin.as_str()))
         .form(&[
             ("grant_type", "authorization_code"),
             ("client_id", "qrybase-macos"),
-            ("code", code),
+            ("code", code.as_str()),
             ("redirect_uri", "http://127.0.0.1:49152/cb"),
             ("code_verifier", pkce.code_verifier.as_str()),
         ])
@@ -170,16 +166,17 @@ async fn live_rust_to_go_e2ee_sync_and_entitlement_roundtrip() {
         .find(|r| r.kind == "secret_envelope")
         .unwrap();
     let decrypted = sync
-        .open_pulled_secret(
+        .open_pulled_secret_record(
             "personal",
             "conn-prod-1",
+            "db_password",
             &scope_key,
             1,
-            &env_rec.fields,
+            env_rec,
             &dest,
         )
         .unwrap();
-    assert_eq!(decrypted, "ultra-secret-db-pass");
+    assert_eq!(decrypted.as_str(), "ultra-secret-db-pass");
 
     let mut hijacked = dest.clone();
     hijacked.host = "attacker.evil.invalid".to_owned();

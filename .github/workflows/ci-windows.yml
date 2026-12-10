@@ -18,6 +18,8 @@ jobs:
 
       - name: Install pinned Rust toolchain
         uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.1"
 
       - uses: Swatinem/rust-cache@v2
 
@@ -27,8 +29,13 @@ jobs:
           dotnet-version: "9.0.x"
 
       - name: Build release qb_ffi.dll
-        run: cargo build --release -p qb-ffi
+        run: |
+          cargo build --release -p qb-ffi
+          if (-not (Test-Path "target/release/qb_ffi.dll")) {
+            Write-Error "Missing target/release/qb_ffi.dll"
+            exit 1
+          }
 
       - name: Build QryBase.App (x64)
         run: |
-          dotnet build windows/QryBase.App/QryBase.App.csproj -c Release -p:Platform=x64
+          dotnet build windows/QryBase.App/QryBase.App.csproj -c Release -p:Platform=x64 -p:RuntimeIdentifier=win-x64

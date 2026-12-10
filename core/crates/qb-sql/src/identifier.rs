@@ -20,8 +20,29 @@ pub fn quote_literal(val: &CellValue, dialect: SqlDialect) -> String {
         CellValue::Float64(v) => {
             if v.is_finite() {
                 v.to_string()
+            } else if v.is_nan() {
+                match dialect {
+                    SqlDialect::Postgres => "'NaN'::double precision".to_owned(),
+                    SqlDialect::Duckdb => "'NaN'::DOUBLE".to_owned(),
+                    SqlDialect::Clickhouse => "nan".to_owned(),
+                    _ => "NULL".to_owned(),
+                }
+            } else if v.is_sign_positive() {
+                match dialect {
+                    SqlDialect::Postgres => "'Infinity'::double precision".to_owned(),
+                    SqlDialect::Duckdb => "'Infinity'::DOUBLE".to_owned(),
+                    SqlDialect::Clickhouse => "inf".to_owned(),
+                    SqlDialect::Sqlite => "9e999".to_owned(),
+                    _ => "NULL".to_owned(),
+                }
             } else {
-                "NULL".to_owned()
+                match dialect {
+                    SqlDialect::Postgres => "'-Infinity'::double precision".to_owned(),
+                    SqlDialect::Duckdb => "'-Infinity'::DOUBLE".to_owned(),
+                    SqlDialect::Clickhouse => "-inf".to_owned(),
+                    SqlDialect::Sqlite => "-9e999".to_owned(),
+                    _ => "NULL".to_owned(),
+                }
             }
         }
         CellValue::Decimal(d) => {
@@ -47,14 +68,22 @@ pub fn quote_literal(val: &CellValue, dialect: SqlDialect) -> String {
             match dialect {
                 SqlDialect::Postgres => format!("'\\x{hex}'::bytea"),
                 SqlDialect::Sqlite | SqlDialect::Mysql => format!("X'{hex}'"),
-                _ => format!("0x{hex}"),
+                SqlDialect::Duckdb => format!("from_hex('{hex}')"),
+                SqlDialect::Clickhouse => format!("unhex('{hex}')"),
+                SqlDialect::Mssql => {
+                    if hex.is_empty() {
+                        "0x".to_owned()
+                    } else {
+                        format!("0x{hex}")
+                    }
+                }
             }
         }
     }
 }
 
 fn quote_string_literal(s: &str, dialect: SqlDialect) -> String {
-    if dialect == SqlDialect::Mysql {
+    if matches!(dialect, SqlDialect::Mysql | SqlDialect::Clickhouse) {
         format!("'{}'", s.replace('\\', "\\\\").replace('\'', "''"))
     } else {
         format!("'{}'", s.replace('\'', "''"))

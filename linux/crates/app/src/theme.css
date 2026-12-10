@@ -9,13 +9,19 @@ window,
 .qb-rail,
 .qb-footer {
   background-color: #191919;
-  color: #8E8E93;
+  color: #8E8E8E;
 }
 
 .qb-toolbar,
 .qb-sql-divider {
   background-color: #1D1D1D;
   border-bottom: 1px solid #333333;
+  padding: 6px 10px;
+}
+
+.qb-footer {
+  border-top: 1px solid #333333;
+  padding: 4px 10px;
 }
 
 .qb-panel {

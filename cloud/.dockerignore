@@ -1,0 +1,12 @@
+.git
+.gitignore
+.env
+.env.*
+deploy/
+bin/
+dist/
+*.test
+*.out
+coverage.txt
+coverage.html
+*.md

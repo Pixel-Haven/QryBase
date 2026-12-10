@@ -17,6 +17,7 @@ qb-keys.workspace = true
 qb-records.workspace = true
 serde_json.workspace = true
 uuid.workspace = true
+zeroize.workspace = true
 
 [dev-dependencies]
 base64.workspace = true

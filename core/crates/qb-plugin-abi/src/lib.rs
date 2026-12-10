@@ -8,9 +8,16 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use qb_core::{ErrorCode, QbError, QbResult};
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 
 /// Protocol version spoken over private Unix sockets / Windows named pipes.
 pub const PLUGIN_PROTOCOL_VERSION: u32 = 1;
+
+/// Required `schema_version` for signed plugin registry manifests (`plugins/v3.json`).
+pub const PLUGIN_MANIFEST_SCHEMA_VERSION: u32 = 3;
+
+/// Domain-separation prefix prepended to raw manifest bytes before Ed25519 signing/verification.
+pub const MANIFEST_SIGNATURE_DOMAIN: &[u8] = b"qrybase/v1/plugin_manifest\0";
 
 /// Maximum single length-prefixed RPC frame size (16 MiB).
 pub const MAX_RPC_FRAME_BYTES: usize = 16 * 1024 * 1024;
@@ -35,9 +42,103 @@ pub struct PluginRegistryManifest {
     pub plugins: Vec<PluginRegistryEntry>,
 }
 
-/// Verify an Ed25519 detached signature (`plugins/v3.json.sig`) over raw manifest bytes
-/// using PixelHaven's pinned public key (`QryBasePluginRegistryPublicEDKey`) or an
-/// enterprise self-hosted mirror public key.
+/// Build the domain-separated byte vector signed by `plugins/v3.json.sig`.
+#[must_use]
+pub fn manifest_signing_payload(manifest_bytes: &[u8]) -> Vec<u8> {
+    let mut payload = Vec::with_capacity(MANIFEST_SIGNATURE_DOMAIN.len() + manifest_bytes.len());
+    payload.extend_from_slice(MANIFEST_SIGNATURE_DOMAIN);
+    payload.extend_from_slice(manifest_bytes);
+    payload
+}
+
+fn validate_safe_token(value: &str, field: &str) -> QbResult<()> {
+    if value.is_empty() || value.len() > 128 {
+        return Err(QbError::new(
+            ErrorCode::InvalidArgument,
+            format!("plugin manifest field '{field}' must be 1..=128 characters"),
+        ));
+    }
+    if value.contains("..")
+        || !value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    {
+        return Err(QbError::new(
+            ErrorCode::InvalidArgument,
+            format!("plugin manifest field '{field}' contains unsafe characters"),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_manifest(manifest: &PluginRegistryManifest) -> QbResult<()> {
+    if manifest.schema_version != PLUGIN_MANIFEST_SCHEMA_VERSION {
+        return Err(QbError::new(
+            ErrorCode::InvalidArgument,
+            format!(
+                "unsupported plugin manifest schema_version {} (expected {PLUGIN_MANIFEST_SCHEMA_VERSION})",
+                manifest.schema_version
+            ),
+        ));
+    }
+    if manifest.published_at.trim().is_empty()
+        || manifest.published_at.chars().any(|c| c.is_control())
+    {
+        return Err(QbError::new(
+            ErrorCode::InvalidArgument,
+            "plugin manifest published_at is empty or invalid",
+        ));
+    }
+    let mut seen: HashSet<(&str, &str)> = HashSet::with_capacity(manifest.plugins.len());
+    for entry in &manifest.plugins {
+        validate_safe_token(&entry.id, "id")?;
+        validate_safe_token(&entry.version, "version")?;
+        validate_safe_token(&entry.engine, "engine")?;
+        validate_safe_token(&entry.target_triple, "target_triple")?;
+        if entry.display_name.trim().is_empty()
+            || entry.display_name.len() > 128
+            || entry.display_name.chars().any(|c| c.is_control())
+        {
+            return Err(QbError::new(
+                ErrorCode::InvalidArgument,
+                "plugin manifest display_name is invalid",
+            ));
+        }
+        if !entry.download_url.starts_with("https://")
+            || entry.download_url.len() <= "https://".len()
+            || entry
+                .download_url
+                .chars()
+                .any(|c| c.is_whitespace() || c.is_control())
+        {
+            return Err(QbError::new(
+                ErrorCode::InvalidArgument,
+                format!("plugin '{}' download_url must use https://", entry.id),
+            ));
+        }
+        let hex = entry.sha256_hex.trim();
+        if hex.len() != 64 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(QbError::new(
+                ErrorCode::InvalidArgument,
+                format!("plugin '{}' has invalid sha256_hex", entry.id),
+            ));
+        }
+        if !seen.insert((entry.id.as_str(), entry.target_triple.as_str())) {
+            return Err(QbError::new(
+                ErrorCode::InvalidArgument,
+                format!(
+                    "duplicate plugin entry for ({}, {})",
+                    entry.id, entry.target_triple
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Verify an Ed25519 detached signature (`plugins/v3.json.sig`) over domain-separated
+/// manifest bytes using PixelHaven's pinned public key (`QryBasePluginRegistryPublicEDKey`)
+/// or an enterprise self-hosted mirror public key, and validate all manifest invariants.
 pub fn verify_manifest_signature(
     manifest_bytes: &[u8],
     signature_b64url: &str,
@@ -51,20 +152,23 @@ pub fn verify_manifest_signature(
                 "invalid base64url manifest signature",
             )
         })?;
+    let payload = manifest_signing_payload(manifest_bytes);
     UnparsedPublicKey::new(&ED25519, registry_pub_key)
-        .verify(manifest_bytes, &sig)
+        .verify(&payload, &sig)
         .map_err(|_| {
             QbError::new(
                 ErrorCode::CryptoFailed,
                 "plugin registry Ed25519 signature verification failed",
             )
         })?;
-    serde_json::from_slice(manifest_bytes).map_err(|e| {
+    let manifest: PluginRegistryManifest = serde_json::from_slice(manifest_bytes).map_err(|e| {
         QbError::new(
             ErrorCode::InvalidArgument,
             format!("invalid plugin registry JSON: {e}"),
         )
-    })
+    })?;
+    validate_manifest(&manifest)?;
+    Ok(manifest)
 }
 
 /// Verify a downloaded plugin binary matches its signed SHA-256 digest before execution.
@@ -91,6 +195,19 @@ pub fn verify_binary_sha256(binary_bytes: &[u8], expected_hex: &str) -> QbResult
     Ok(())
 }
 
+/// Validate a plugin handshake protocol version before dispatching RPC requests.
+pub fn validate_handshake(protocol_version: u32) -> QbResult<()> {
+    if protocol_version != PLUGIN_PROTOCOL_VERSION {
+        return Err(QbError::new(
+            ErrorCode::InvalidArgument,
+            format!(
+                "incompatible plugin protocol version {protocol_version} (expected {PLUGIN_PROTOCOL_VERSION})"
+            ),
+        ));
+    }
+    Ok(())
+}
+
 /// RPC message envelope exchanged between `qrybase-core` and an isolated Tier-2 driver process.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
@@ -102,7 +219,7 @@ pub enum PluginRpcMessage {
     ExecuteQuery {
         request_id: u64,
         sql: String,
-        max_rows: Option<usize>,
+        max_rows: Option<u64>,
     },
     CancelQuery {
         request_id: u64,
@@ -164,6 +281,12 @@ mod tests {
     use super::*;
     use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
 
+    fn sign_manifest(kp: &Ed25519KeyPair, raw: &[u8]) -> String {
+        let payload = manifest_signing_payload(raw);
+        let sig = kp.sign(&payload);
+        URL_SAFE_NO_PAD.encode(sig.as_ref())
+    }
+
     #[test]
     fn verifies_signed_plugin_manifest_sha256_and_rpc_frames()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -199,15 +322,45 @@ mod tests {
         };
 
         let raw = serde_json::to_vec(&manifest)?;
-        let sig = kp.sign(&raw);
-        let sig_b64 = URL_SAFE_NO_PAD.encode(sig.as_ref());
+        let sig_b64 = sign_manifest(&kp, &raw);
 
         let verified = verify_manifest_signature(&raw, &sig_b64, &pub_arr)?;
         assert_eq!(verified.plugins[0].id, "oracle");
         assert!(verify_manifest_signature(b"{}", &sig_b64, &pub_arr).is_err());
 
+        // Raw non-domain-separated signature MUST fail verification.
+        let raw_sig = URL_SAFE_NO_PAD.encode(kp.sign(&raw).as_ref());
+        assert!(verify_manifest_signature(&raw, &raw_sig, &pub_arr).is_err());
+
+        // Reject path-traversal ID, http:// download URL, wrong schema_version, duplicate entry.
+        let mut bad_id = manifest.clone();
+        bad_id.plugins[0].id = "../../evil".to_owned();
+        let bad_id_raw = serde_json::to_vec(&bad_id)?;
+        assert!(
+            verify_manifest_signature(&bad_id_raw, &sign_manifest(&kp, &bad_id_raw), &pub_arr)
+                .is_err()
+        );
+
+        let mut bad_url = manifest.clone();
+        bad_url.plugins[0].download_url = "http://evil.example/plugin.tar.gz".to_owned();
+        let bad_url_raw = serde_json::to_vec(&bad_url)?;
+        assert!(
+            verify_manifest_signature(&bad_url_raw, &sign_manifest(&kp, &bad_url_raw), &pub_arr)
+                .is_err()
+        );
+
+        let mut dup = manifest.clone();
+        dup.plugins.push(manifest.plugins[0].clone());
+        let dup_raw = serde_json::to_vec(&dup)?;
+        assert!(
+            verify_manifest_signature(&dup_raw, &sign_manifest(&kp, &dup_raw), &pub_arr).is_err()
+        );
+
         verify_binary_sha256(fake_bin, &hex)?;
         assert!(verify_binary_sha256(b"tampered", &hex).is_err());
+
+        validate_handshake(PLUGIN_PROTOCOL_VERSION)?;
+        assert!(validate_handshake(99).is_err());
 
         let msg = PluginRpcMessage::Handshake {
             protocol_version: PLUGIN_PROTOCOL_VERSION,

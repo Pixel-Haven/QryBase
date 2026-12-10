@@ -18,7 +18,8 @@ modules:
     build-options:
       append-path: /usr/lib/sdk/rust-stable/bin
     build-commands:
-      - cargo build --manifest-path linux/Cargo.toml --release
+      # For Flathub air-gapped builds, vendor crates via flatpak-cargo-generator into cargo-sources.json
+      - cargo build --manifest-path linux/Cargo.toml --release --offline --locked
       - install -Dm755 linux/target/release/qrybase-linux /app/bin/qrybase-linux
       - install -Dm644 linux/packaging/dev.qrybase.QryBase.desktop /app/share/applications/dev.qrybase.QryBase.desktop
       - install -Dm644 brand/icons/qrybase-icon.svg /app/share/icons/hicolor/scalable/apps/dev.qrybase.QryBase.svg

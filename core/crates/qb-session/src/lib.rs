@@ -1,25 +1,69 @@
 //! Staged Primary-Key Diff Ledger, SQL Preview (`👁`), Safe Mode Commit Gate,
 //! Filter Bar SQL Builder, and `ByteLimitSink` (`ARCHITECTURE.md` §4).
 
-use qb_core::{CellValue, ColumnarResultSet, SafeModeLevel, StagedCellState};
+use qb_core::{
+    CellValue, ColumnarResultSet, ErrorCode, QbError, QbResult, SafeModeLevel, StagedCellState,
+};
 use qb_sql::{
-    SafeModeAction, SafeModeAssessment, SqlDialect, evaluate_safe_mode, quote_identifier,
-    quote_literal,
+    SafeModeAction, SafeModeAssessment, SqlDialect, SqlTokenKind, StatementSafetyClass,
+    evaluate_safe_mode, quote_identifier, quote_literal, tokenize,
 };
 use qb_storage::RewindEntry;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
 
-/// Stable primary-key identifier for a table row (`[(col_name, value)]`),
-/// ensuring staged edits survive sort, filter, and page changes.
+/// Stable, lossless primary-key identifier for a table row (`[(col_name, canonical_typed_key)]`),
+/// ensuring staged edits survive sort/filter/page changes and never collide on >16-byte binaries
+/// or `NULL` vs `"NULL"` strings.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct PrimaryKeyRef(pub Vec<(String, String)>);
+
+fn canonical_cell_key(val: &CellValue) -> String {
+    match val {
+        CellValue::Null => "null:".to_owned(),
+        CellValue::Int64(v) => format!("i64:{v}"),
+        CellValue::Float64(v) => format!("f64:{:016x}", v.to_bits()),
+        CellValue::Decimal(s) => format!("dec:{s}"),
+        CellValue::Text(s) => format!("txt:{s}"),
+        CellValue::Bool(b) => format!("bool:{b}"),
+        CellValue::Timestamp(s) => format!("ts:{s}"),
+        CellValue::Json(s) => format!("json:{s}"),
+        CellValue::Binary(bytes) => {
+            let mut hex = String::with_capacity(4 + bytes.len() * 2);
+            hex.push_str("bin:");
+            for &b in bytes {
+                use core::fmt::Write;
+                let _ = write!(&mut hex, "{b:02x}");
+            }
+            hex
+        }
+    }
+}
+
+/// Exact equality over [`CellValue`] using bitwise equality for `Float64` so `NaN == NaN`
+/// behaves deterministically during `stage_edit`, `undo`, and `redo`.
+fn cell_eq(a: &CellValue, b: &CellValue) -> bool {
+    match (a, b) {
+        (CellValue::Float64(x), CellValue::Float64(y)) => x.to_bits() == y.to_bits(),
+        _ => a == b,
+    }
+}
 
 impl PrimaryKeyRef {
     #[must_use]
     pub fn single(col: impl Into<String>, val: &CellValue) -> Self {
-        Self(vec![(col.into(), val.display_text())])
+        Self(vec![(col.into(), canonical_cell_key(val))])
+    }
+
+    #[must_use]
+    pub fn from_pairs(pairs: &[(String, CellValue)]) -> Self {
+        Self(
+            pairs
+                .iter()
+                .map(|(col, val)| (col.clone(), canonical_cell_key(val)))
+                .collect(),
+        )
     }
 }
 
@@ -46,6 +90,7 @@ enum LedgerAction {
     },
     InsertRow {
         temp_id: String,
+        prev_values: Option<BTreeMap<String, CellValue>>,
         values: BTreeMap<String, CellValue>,
     },
 }
@@ -123,6 +168,9 @@ impl PendingChangeLedger {
         old_value: CellValue,
         new_value: CellValue,
     ) {
+        if pk_values.is_empty() || self.deleted.contains_key(&pk) {
+            return;
+        }
         let col = column.into();
         let entry = self
             .modified
@@ -132,13 +180,13 @@ impl PendingChangeLedger {
             Some(existing) => (existing.old_value.clone(), existing.new_value.clone()),
             None => (old_value.clone(), old_value),
         };
-        if prev_value == new_value {
+        if cell_eq(&prev_value, &new_value) {
             if entry.1.is_empty() {
                 self.modified.remove(&pk);
             }
             return;
         }
-        if base_value == new_value {
+        if cell_eq(&base_value, &new_value) {
             entry.1.remove(&col);
             if entry.1.is_empty() {
                 self.modified.remove(&pk);
@@ -171,7 +219,7 @@ impl PendingChangeLedger {
         pk_values: Vec<(String, CellValue)>,
         original_row: BTreeMap<String, CellValue>,
     ) {
-        if self.deleted.contains_key(&pk) {
+        if pk_values.is_empty() || self.deleted.contains_key(&pk) {
             return;
         }
         self.deleted
@@ -191,15 +239,16 @@ impl PendingChangeLedger {
         values: BTreeMap<String, CellValue>,
     ) {
         let id = temp_id.into();
-        self.inserted.insert(id.clone(), values.clone());
+        let prev_values = self.inserted.insert(id.clone(), values.clone());
         self.undo_stack.push(LedgerAction::InsertRow {
             temp_id: id,
+            prev_values,
             values,
         });
         self.redo_stack.clear();
     }
 
-    /// Undo the most recent staged grid change (`⌘Z`).
+    /// Undo the most recent staged grid change (`⌥⌘Z`).
     pub fn undo(&mut self) -> bool {
         let Some(action) = self.undo_stack.pop() else {
             return false;
@@ -213,7 +262,7 @@ impl PendingChangeLedger {
                 prev_value,
                 ..
             } => {
-                if prev_value == base_value {
+                if cell_eq(prev_value, base_value) {
                     if let Some((_, cols)) = self.modified.get_mut(pk) {
                         cols.remove(column);
                         if cols.is_empty() {
@@ -237,15 +286,23 @@ impl PendingChangeLedger {
             LedgerAction::DeleteRow { pk, .. } => {
                 self.deleted.remove(pk);
             }
-            LedgerAction::InsertRow { temp_id, .. } => {
-                self.inserted.remove(temp_id);
+            LedgerAction::InsertRow {
+                temp_id,
+                prev_values,
+                ..
+            } => {
+                if let Some(prev) = prev_values {
+                    self.inserted.insert(temp_id.clone(), prev.clone());
+                } else {
+                    self.inserted.remove(temp_id);
+                }
             }
         }
         self.redo_stack.push(action);
         true
     }
 
-    /// Redo the last undone staged grid change (`⇧⌘Z`).
+    /// Redo the last undone staged grid change (`⇧⌥⌘Z`).
     pub fn redo(&mut self) -> bool {
         let Some(action) = self.redo_stack.pop() else {
             return false;
@@ -259,7 +316,7 @@ impl PendingChangeLedger {
                 new_value,
                 ..
             } => {
-                if new_value == base_value {
+                if cell_eq(new_value, base_value) {
                     if let Some((_, cols)) = self.modified.get_mut(pk) {
                         cols.remove(column);
                         if cols.is_empty() {
@@ -288,7 +345,9 @@ impl PendingChangeLedger {
                 self.deleted
                     .insert(pk.clone(), (pk_values.clone(), original_row.clone()));
             }
-            LedgerAction::InsertRow { temp_id, values } => {
+            LedgerAction::InsertRow {
+                temp_id, values, ..
+            } => {
                 self.inserted.insert(temp_id.clone(), values.clone());
             }
         }
@@ -331,18 +390,21 @@ impl PendingChangeLedger {
     /// Return a serializable snapshot of all staged edits, inserts, and deletes for UI sync.
     #[must_use]
     pub fn staged_snapshot(&self) -> StagedLedgerSnapshot {
+        let format_ui_pk = |pk_vals: &[(String, CellValue)]| -> String {
+            pk_vals
+                .iter()
+                .map(|(k, v)| format!("{k}={}", v.display_text()))
+                .collect::<Vec<_>>()
+                .join("&")
+        };
         let edits = self
             .modified
             .iter()
             .filter(|(pk, _)| !self.deleted.contains_key(*pk))
-            .flat_map(|(pk, (_, cols))| {
+            .flat_map(|(_, (pk_vals, cols))| {
+                let key_str = format_ui_pk(pk_vals);
                 cols.iter().map(move |(col, e)| StagedEditEntry {
-                    pk_key: pk
-                        .0
-                        .iter()
-                        .map(|(k, v)| format!("{k}={v}"))
-                        .collect::<Vec<_>>()
-                        .join("&"),
+                    pk_key: key_str.clone(),
                     column: col.clone(),
                     new_value: e.new_value.display_text(),
                 })
@@ -350,13 +412,8 @@ impl PendingChangeLedger {
             .collect();
         let deleted_pks = self
             .deleted
-            .keys()
-            .map(|pk| {
-                pk.0.iter()
-                    .map(|(k, v)| format!("{k}={v}"))
-                    .collect::<Vec<_>>()
-                    .join("&")
-            })
+            .values()
+            .map(|(pk_vals, _)| format_ui_pk(pk_vals))
             .collect();
         let inserted_rows = self
             .inserted
@@ -491,9 +548,22 @@ impl PendingChangeLedger {
             });
         }
 
-        // 2. INSERT statements for new rows.
-        for values in self.inserted.values() {
+        // 2. INSERT statements for new rows (supports `DEFAULT VALUES` when all columns use defaults).
+        for (temp_id, values) in &self.inserted {
             if values.is_empty() {
+                statements.push(format!("INSERT INTO {qualified_table} DEFAULT VALUES;"));
+                rewind_entries.push(RewindEntry {
+                    id: Uuid::now_v7().to_string(),
+                    connection_id: connection_id.to_owned(),
+                    database_name: database_name.to_owned(),
+                    table_name: table.to_owned(),
+                    primary_key_json: serde_json::to_string(temp_id).unwrap_or_default(),
+                    operation: "insert".to_owned(),
+                    before_json: None,
+                    after_json: Some("{}".to_owned()),
+                    rollback_sql: String::new(),
+                    committed_at: now_unix,
+                });
                 continue;
             }
             let cols: Vec<String> = values
@@ -506,6 +576,25 @@ impl PendingChangeLedger {
                 cols.join(", "),
                 vals.join(", ")
             ));
+            let rollback_where = format_pk_where(
+                &values
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect::<Vec<_>>(),
+                dialect,
+            );
+            rewind_entries.push(RewindEntry {
+                id: Uuid::now_v7().to_string(),
+                connection_id: connection_id.to_owned(),
+                database_name: database_name.to_owned(),
+                table_name: table.to_owned(),
+                primary_key_json: serde_json::to_string(temp_id).unwrap_or_default(),
+                operation: "insert".to_owned(),
+                before_json: None,
+                after_json: serde_json::to_string(values).ok(),
+                rollback_sql: format!("DELETE FROM {qualified_table} WHERE {rollback_where};"),
+                committed_at: now_unix,
+            });
         }
 
         // 3. DELETE statements for deleted rows (with full INSERT rollback for Data Rewind!).
@@ -546,7 +635,13 @@ impl PendingChangeLedger {
         let mut strictest = evaluate_safe_mode("SELECT 1", safe_mode, dialect);
         for sql in &statements {
             let candidate = evaluate_safe_mode(sql, safe_mode, dialect);
-            if action_rank(candidate.action) > action_rank(strictest.action) {
+            if (
+                action_rank(candidate.action),
+                safety_class_rank(candidate.safety_class),
+            ) > (
+                action_rank(strictest.action),
+                safety_class_rank(strictest.safety_class),
+            ) {
                 strictest = candidate;
             }
         }
@@ -567,15 +662,26 @@ fn action_rank(a: SafeModeAction) -> u8 {
     }
 }
 
+fn safety_class_rank(c: StatementSafetyClass) -> u8 {
+    match c {
+        StatementSafetyClass::ReadOnly => 0,
+        StatementSafetyClass::MutatingWithWhere => 1,
+        StatementSafetyClass::Ddl => 2,
+        StatementSafetyClass::MutatingWithoutWhere => 3,
+        StatementSafetyClass::Destructive => 4,
+    }
+}
+
 fn format_pk_where(pk_vals: &[(String, CellValue)], dialect: SqlDialect) -> String {
     pk_vals
         .iter()
         .map(|(col, val)| {
             let q = quote_identifier(col, dialect);
-            if val.is_null() {
+            let lit = quote_literal(val, dialect);
+            if val.is_null() || lit == "NULL" {
                 format!("{q} IS NULL")
             } else {
-                format!("{q} = {}", quote_literal(val, dialect))
+                format!("{q} = {lit}")
             }
         })
         .collect::<Vec<_>>()
@@ -619,7 +725,31 @@ pub struct TableBrowseQuery<'a> {
     pub dialect: SqlDialect,
 }
 
+/// Validate a raw WHERE predicate so stacked statements (`;`) cannot be injected into browse queries.
+pub fn validate_raw_where_predicate(raw: &str, dialect: SqlDialect) -> QbResult<()> {
+    for tok in tokenize(raw, dialect) {
+        if tok.kind == SqlTokenKind::Punctuation && tok.slice(raw) == ";" {
+            return Err(QbError::new(
+                ErrorCode::InvalidArgument,
+                "raw WHERE filter must be a single predicate without ';'",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Build a validated paginated table browsing query from Filter Bar chips + sort order,
+/// rejecting stacked `;` statements in `raw_where`.
+pub fn try_build_table_browse_query(params: &TableBrowseQuery<'_>) -> QbResult<String> {
+    if let Some(raw) = params.raw_where.filter(|w| !w.trim().is_empty()) {
+        validate_raw_where_predicate(raw, params.dialect)?;
+    }
+    Ok(build_table_browse_query(params))
+}
+
 /// Build a safe paginated table browsing query from Filter Bar chips + sort order.
+/// Wraps `raw_where` in `(\n...\n)` so trailing `--` comments cannot swallow `ORDER BY`/`LIMIT`,
+/// and truncates at any unquoted `;` token as defense in depth.
 #[must_use]
 pub fn build_table_browse_query(params: &TableBrowseQuery<'_>) -> String {
     let TableBrowseQuery {
@@ -643,11 +773,25 @@ pub fn build_table_browse_query(params: &TableBrowseQuery<'_>) -> String {
         _ => quote_identifier(table, dialect),
     };
 
-    let mut sql = format!("SELECT * FROM {qualified}");
+    let mut sql = if dialect == SqlDialect::Mssql && limit == 0 {
+        format!("SELECT TOP 0 * FROM {qualified}")
+    } else {
+        format!("SELECT * FROM {qualified}")
+    };
 
     if let Some(raw) = raw_where.filter(|w| !w.trim().is_empty()) {
-        sql.push_str(" WHERE ");
-        sql.push_str(raw.trim());
+        // Strip at the first unquoted `;` as defense in depth if caller bypassed `try_build_table_browse_query`.
+        let safe_raw = tokenize(raw, dialect)
+            .into_iter()
+            .find(|t| t.kind == SqlTokenKind::Punctuation && t.slice(raw) == ";")
+            .and_then(|t| raw.get(..t.byte_start))
+            .unwrap_or(raw)
+            .trim();
+        if !safe_raw.is_empty() {
+            sql.push_str(" WHERE (\n");
+            sql.push_str(safe_raw);
+            sql.push_str("\n)");
+        }
     } else if !filters.is_empty() {
         sql.push_str(" WHERE ");
         for (idx, rule) in filters.iter().enumerate() {
@@ -664,11 +808,14 @@ pub fn build_table_browse_query(params: &TableBrowseQuery<'_>) -> String {
                 FilterOp::Lt => format!("{col} < {lit}"),
                 FilterOp::Lte => format!("{col} <= {lit}"),
                 FilterOp::Contains => {
-                    let escaped = rule
+                    let mut escaped = rule
                         .value
                         .replace('\\', "\\\\")
                         .replace('%', "\\%")
                         .replace('_', "\\_");
+                    if dialect == SqlDialect::Mssql {
+                        escaped = escaped.replace('[', "\\[");
+                    }
                     let pat = quote_literal(&CellValue::Text(format!("%{escaped}%")), dialect);
                     let esc_lit = quote_literal(&CellValue::Text("\\".to_owned()), dialect);
                     if dialect == SqlDialect::Postgres {
@@ -688,44 +835,50 @@ pub fn build_table_browse_query(params: &TableBrowseQuery<'_>) -> String {
         sql.push_str(" ORDER BY ");
         sql.push_str(&quote_identifier(col, dialect));
         sql.push_str(if desc { " DESC" } else { " ASC" });
-    } else if dialect == SqlDialect::Mssql {
+    } else if dialect == SqlDialect::Mssql && limit > 0 {
         sql.push_str(" ORDER BY (SELECT NULL)");
     }
 
     if dialect == SqlDialect::Mssql {
-        sql.push_str(&format!(
-            " OFFSET {offset} ROWS FETCH NEXT {limit} ROWS ONLY"
-        ));
+        if limit > 0 {
+            sql.push_str(&format!(
+                " OFFSET {offset} ROWS FETCH NEXT {limit} ROWS ONLY"
+            ));
+        }
     } else {
         sql.push_str(&format!(" LIMIT {limit} OFFSET {offset}"));
     }
     sql
 }
 
-/// Memory-bounded streaming result sink protecting against OOM on huge accidental queries.
+/// Memory-bounded streaming result sink protecting against OOM on huge accidental queries ($O(1)$ per row).
 #[derive(Debug)]
 pub struct ByteLimitSink {
     result: ColumnarResultSet,
     max_bytes: usize,
+    current_bytes: usize,
     hidden_columns: BTreeSet<String>,
 }
 
 impl ByteLimitSink {
     #[must_use]
     pub fn new(result: ColumnarResultSet, max_bytes: usize) -> Self {
+        let current_bytes = result.approx_bytes();
         Self {
             result,
             max_bytes,
+            current_bytes,
             hidden_columns: BTreeSet::new(),
         }
     }
 
     pub fn push_row(&mut self, row: Vec<CellValue>) -> bool {
-        if self.result.approx_bytes() >= self.max_bytes {
+        let row_bytes: usize = row.iter().map(CellValue::approx_bytes).sum::<usize>() + row.len();
+        if self.current_bytes.saturating_add(row_bytes) > self.max_bytes {
             self.result.truncated = true;
-            self.result.spilled_to_disk = true;
             return false;
         }
+        self.current_bytes = self.current_bytes.saturating_add(row_bytes);
         self.result.push_row(row);
         true
     }

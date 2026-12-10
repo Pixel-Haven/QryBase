@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/mail"
 	"net/netip"
 	"regexp"
 	"strings"
@@ -29,12 +30,29 @@ var (
 	ErrForbidden        = errors.New("insufficient team role")
 	ErrStepUpRequired   = errors.New("fresh step-up authentication (max_age=0) is required")
 	ErrSlugConflict     = errors.New("team slug already exists")
+	ErrConflict         = errors.New("team member or active invitation already exists")
 	ErrLastOwner        = errors.New("cannot remove or demote the last team owner")
 	ErrSeatLimitReached = errors.New("team seat limit reached")
 	ErrInvalidInput     = errors.New("invalid team input")
 )
 
 var slugRegex = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$`)
+
+func validateTeamEmail(raw string) (string, error) {
+	trimmed := strings.ToLower(strings.TrimSpace(raw))
+	if trimmed == "" || len(trimmed) > 254 {
+		return "", fmt.Errorf("%w: valid email is required", ErrInvalidInput)
+	}
+	parsed, err := mail.ParseAddress(trimmed)
+	if err != nil || parsed.Name != "" || !strings.EqualFold(parsed.Address, trimmed) {
+		return "", fmt.Errorf("%w: valid email is required", ErrInvalidInput)
+	}
+	at := strings.LastIndexByte(trimmed, '@')
+	if at <= 0 || at >= len(trimmed)-1 || !strings.Contains(trimmed[at+1:], ".") {
+		return "", fmt.Errorf("%w: valid email domain is required", ErrInvalidInput)
+	}
+	return trimmed, nil
+}
 
 // Service manages teams, seats, RBAC members, and invitations.
 type Service struct {
@@ -247,6 +265,7 @@ func isValidTeamRole(r api.TeamRole) bool {
 }
 
 // UpdateMember updates a member's role or seat allocation (requires owner/admin + fresh step-up auth).
+// Acquires locks in strict (teams -> team_members) order and verifies callerRole inside the transaction.
 func (s *Service) UpdateMember(
 	ctx context.Context,
 	caller auth.Principal,
@@ -254,23 +273,11 @@ func (s *Service) UpdateMember(
 	req api.UpdateTeamMemberRequest,
 	ip *netip.Addr,
 ) (api.TeamMember, error) {
-	callerRole, err := s.requireRole(ctx, caller.AccountID, teamID)
-	if err != nil {
-		return api.TeamMember{}, err
-	}
-	if callerRole != api.Owner && callerRole != api.Admin {
-		return api.TeamMember{}, ErrForbidden
-	}
 	if time.Since(caller.AuthTime) > s.cfg.StepUpWindow {
 		return api.TeamMember{}, ErrStepUpRequired
 	}
-	if req.Role != nil {
-		if !isValidTeamRole(*req.Role) {
-			return api.TeamMember{}, fmt.Errorf("%w: invalid team role", ErrInvalidInput)
-		}
-		if *req.Role == api.Owner && callerRole != api.Owner {
-			return api.TeamMember{}, ErrForbidden
-		}
+	if req.Role != nil && !isValidTeamRole(*req.Role) {
+		return api.TeamMember{}, fmt.Errorf("%w: invalid team role", ErrInvalidInput)
 	}
 
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
@@ -279,16 +286,34 @@ func (s *Service) UpdateMember(
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
+	// Lock parent team row FIRST to match RemoveMember / CreateInvitation lock order.
+	var seatLimit *int
+	if err := tx.QueryRow(ctx, `SELECT seat_limit FROM teams WHERE id = $1 FOR UPDATE`, teamID).Scan(&seatLimit); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return api.TeamMember{}, ErrNotFound
+		}
+		return api.TeamMember{}, err
+	}
+
+	callerRole, err := requireRoleTx(ctx, tx, caller.AccountID, teamID)
+	if err != nil {
+		return api.TeamMember{}, err
+	}
+	if callerRole != api.Owner && callerRole != api.Admin {
+		return api.TeamMember{}, ErrForbidden
+	}
+	if req.Role != nil && *req.Role == api.Owner && callerRole != api.Owner {
+		return api.TeamMember{}, ErrForbidden
+	}
+
 	var currentRole string
 	var currentSeat bool
-	var seatLimit *int
 	err = tx.QueryRow(ctx, `
-		SELECT tm.role, tm.has_seat, t.seat_limit
-		FROM team_members tm
-		JOIN teams t ON t.id = tm.team_id
-		WHERE tm.team_id = $1 AND tm.id = $2
+		SELECT role, has_seat
+		FROM team_members
+		WHERE team_id = $1 AND id = $2
 		FOR UPDATE
-	`, teamID, memberID).Scan(&currentRole, &currentSeat, &seatLimit)
+	`, teamID, memberID).Scan(&currentRole, &currentSeat)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return api.TeamMember{}, ErrNotFound
 	}
@@ -358,13 +383,6 @@ func (s *Service) UpdateMember(
 
 // RemoveMember removes a member from a team (requires owner/admin + fresh step-up auth).
 func (s *Service) RemoveMember(ctx context.Context, caller auth.Principal, teamID, memberID uuid.UUID, ip *netip.Addr) error {
-	callerRole, err := s.requireRole(ctx, caller.AccountID, teamID)
-	if err != nil {
-		return err
-	}
-	if callerRole != api.Owner && callerRole != api.Admin {
-		return ErrForbidden
-	}
 	if time.Since(caller.AuthTime) > s.cfg.StepUpWindow {
 		return ErrStepUpRequired
 	}
@@ -375,14 +393,21 @@ func (s *Service) RemoveMember(ctx context.Context, caller auth.Principal, teamI
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	// Lock the parent team row first to serialize concurrent owner removals and prevent
-	// two owners from simultaneously removing each other.
+	// Lock the parent team row first to serialize concurrent owner removals and avoid deadlocks.
 	var lockedTeamID uuid.UUID
 	if err := tx.QueryRow(ctx, `SELECT id FROM teams WHERE id = $1 FOR UPDATE`, teamID).Scan(&lockedTeamID); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNotFound
 		}
 		return err
+	}
+
+	callerRole, err := requireRoleTx(ctx, tx, caller.AccountID, teamID)
+	if err != nil {
+		return err
+	}
+	if callerRole != api.Owner && callerRole != api.Admin {
+		return ErrForbidden
 	}
 
 	var targetRole string
@@ -430,7 +455,7 @@ func (s *Service) RemoveMember(ctx context.Context, caller auth.Principal, teamI
 	return nil
 }
 
-// ListInvitations returns pending invitations for teamID (owner/admin only).
+// ListInvitations returns active, non-expired pending invitations for teamID (owner/admin only).
 func (s *Service) ListInvitations(ctx context.Context, callerID, teamID uuid.UUID) ([]api.TeamInvitation, error) {
 	role, err := s.requireRole(ctx, callerID, teamID)
 	if err != nil {
@@ -443,7 +468,7 @@ func (s *Service) ListInvitations(ctx context.Context, callerID, teamID uuid.UUI
 	rows, err := s.pool.Query(ctx, `
 		SELECT id, team_id, email, role, expires_at, accepted_at, created_at
 		FROM team_invitations
-		WHERE team_id = $1 AND accepted_at IS NULL
+		WHERE team_id = $1 AND accepted_at IS NULL AND expires_at > NOW()
 		ORDER BY created_at DESC
 	`, teamID)
 	if err != nil {
@@ -462,29 +487,19 @@ func (s *Service) ListInvitations(ctx context.Context, callerID, teamID uuid.UUI
 	return out, rows.Err()
 }
 
-// CreateInvitation creates a pending 7-day invitation (owner/admin only).
+// CreateInvitation creates a pending 7-day invitation (owner/admin only), enforcing seat limits and uniqueness.
 func (s *Service) CreateInvitation(
 	ctx context.Context,
 	callerID, teamID uuid.UUID,
 	req api.CreateTeamInvitationRequest,
 	ip *netip.Addr,
 ) (api.TeamInvitation, error) {
-	role, err := s.requireRole(ctx, callerID, teamID)
-	if err != nil {
-		return api.TeamInvitation{}, err
-	}
-	if role != api.Owner && role != api.Admin {
-		return api.TeamInvitation{}, ErrForbidden
-	}
 	if !isValidTeamRole(req.Role) {
 		return api.TeamInvitation{}, fmt.Errorf("%w: invalid team role", ErrInvalidInput)
 	}
-	if req.Role == api.Owner && role != api.Owner {
-		return api.TeamInvitation{}, ErrForbidden
-	}
-	email := strings.ToLower(strings.TrimSpace(string(req.Email)))
-	if email == "" || !strings.Contains(email, "@") {
-		return api.TeamInvitation{}, fmt.Errorf("%w: valid email is required", ErrInvalidInput)
+	email, err := validateTeamEmail(string(req.Email))
+	if err != nil {
+		return api.TeamInvitation{}, err
 	}
 
 	rawToken, err := qbcrypto.RandomTokenBase64URL(32)
@@ -494,7 +509,75 @@ func (s *Service) CreateInvitation(
 	tokenHash := qbcrypto.SHA256Hex([]byte(rawToken))
 	expiresAt := time.Now().UTC().Add(7 * 24 * time.Hour)
 
-	row := s.pool.QueryRow(ctx, `
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return api.TeamInvitation{}, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var seatLimit *int
+	if err := tx.QueryRow(ctx, `SELECT seat_limit FROM teams WHERE id = $1 FOR UPDATE`, teamID).Scan(&seatLimit); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return api.TeamInvitation{}, ErrNotFound
+		}
+		return api.TeamInvitation{}, err
+	}
+
+	role, err := requireRoleTx(ctx, tx, callerID, teamID)
+	if err != nil {
+		return api.TeamInvitation{}, err
+	}
+	if role != api.Owner && role != api.Admin {
+		return api.TeamInvitation{}, ErrForbidden
+	}
+	if req.Role == api.Owner && role != api.Owner {
+		return api.TeamInvitation{}, ErrForbidden
+	}
+
+	// Reject duplicate member or active pending invitation for the same email.
+	var alreadyMember bool
+	if err := tx.QueryRow(ctx, `
+		SELECT EXISTS(
+			SELECT 1
+			FROM team_members tm
+			JOIN accounts a ON a.id = tm.account_id
+			WHERE tm.team_id = $1 AND a.email = $2
+		)
+	`, teamID, email).Scan(&alreadyMember); err != nil {
+		return api.TeamInvitation{}, err
+	}
+	if alreadyMember {
+		return api.TeamInvitation{}, ErrConflict
+	}
+	var alreadyInvited bool
+	if err := tx.QueryRow(ctx, `
+		SELECT EXISTS(
+			SELECT 1
+			FROM team_invitations
+			WHERE team_id = $1 AND email = $2 AND accepted_at IS NULL AND expires_at > NOW()
+		)
+	`, teamID, email).Scan(&alreadyInvited); err != nil {
+		return api.TeamInvitation{}, err
+	}
+	if alreadyInvited {
+		return api.TeamInvitation{}, ErrConflict
+	}
+
+	if seatLimit != nil {
+		var used, pending int
+		if err := tx.QueryRow(ctx, `
+			SELECT
+				(SELECT COUNT(*) FROM team_members WHERE team_id = $1 AND has_seat = TRUE),
+				(SELECT COUNT(*) FROM team_invitations WHERE team_id = $1 AND accepted_at IS NULL AND expires_at > NOW())
+		`, teamID).Scan(&used, &pending); err != nil {
+			return api.TeamInvitation{}, err
+		}
+		if used+pending >= *seatLimit {
+			return api.TeamInvitation{}, ErrSeatLimitReached
+		}
+	}
+
+	row := tx.QueryRow(ctx, `
 		INSERT INTO team_invitations (team_id, email, role, token_hash, invited_by, expires_at)
 		VALUES ($1, $2, $3, $4, $5, $6)
 		RETURNING id, team_id, email, role, expires_at, accepted_at, created_at
@@ -502,6 +585,9 @@ func (s *Service) CreateInvitation(
 
 	inv, err := scanInvitation(row)
 	if err != nil {
+		return api.TeamInvitation{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
 		return api.TeamInvitation{}, err
 	}
 
@@ -516,9 +602,23 @@ func (s *Service) CreateInvitation(
 	return inv, nil
 }
 
-// RevokeInvitation deletes a pending invitation (owner/admin only).
+// RevokeInvitation deletes a pending invitation atomically (owner/admin only).
 func (s *Service) RevokeInvitation(ctx context.Context, callerID, teamID, invitationID uuid.UUID, ip *netip.Addr) error {
-	role, err := s.requireRole(ctx, callerID, teamID)
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var lockedTeamID uuid.UUID
+	if err := tx.QueryRow(ctx, `SELECT id FROM teams WHERE id = $1 FOR UPDATE`, teamID).Scan(&lockedTeamID); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		return err
+	}
+
+	role, err := requireRoleTx(ctx, tx, callerID, teamID)
 	if err != nil {
 		return err
 	}
@@ -526,8 +626,8 @@ func (s *Service) RevokeInvitation(ctx context.Context, callerID, teamID, invita
 		return ErrForbidden
 	}
 	var invRole string
-	if err := s.pool.QueryRow(ctx, `
-		SELECT role FROM team_invitations WHERE team_id = $1 AND id = $2 AND accepted_at IS NULL
+	if err := tx.QueryRow(ctx, `
+		SELECT role FROM team_invitations WHERE team_id = $1 AND id = $2 AND accepted_at IS NULL FOR UPDATE
 	`, teamID, invitationID).Scan(&invRole); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNotFound
@@ -537,7 +637,7 @@ func (s *Service) RevokeInvitation(ctx context.Context, callerID, teamID, invita
 	if invRole == string(api.Owner) && role != api.Owner {
 		return ErrForbidden
 	}
-	tag, err := s.pool.Exec(ctx, `
+	tag, err := tx.Exec(ctx, `
 		DELETE FROM team_invitations WHERE team_id = $1 AND id = $2 AND accepted_at IS NULL
 	`, teamID, invitationID)
 	if err != nil {
@@ -545,6 +645,9 @@ func (s *Service) RevokeInvitation(ctx context.Context, callerID, teamID, invita
 	}
 	if tag.RowsAffected() == 0 {
 		return ErrNotFound
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return err
 	}
 	_ = s.audit.Record(ctx, audit.Event{
 		ActorAccountID: &callerID,
@@ -557,9 +660,23 @@ func (s *Service) RevokeInvitation(ctx context.Context, callerID, teamID, invita
 	return nil
 }
 
-// ResendInvitation refreshes the expiry and token hash on a pending invitation.
-func (s *Service) ResendInvitation(ctx context.Context, callerID, teamID, invitationID uuid.UUID) (api.TeamInvitation, error) {
-	role, err := s.requireRole(ctx, callerID, teamID)
+// ResendInvitation refreshes the expiry and token hash on a pending invitation atomically.
+func (s *Service) ResendInvitation(ctx context.Context, callerID, teamID, invitationID uuid.UUID, ip *netip.Addr) (api.TeamInvitation, error) {
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return api.TeamInvitation{}, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var lockedTeamID uuid.UUID
+	if err := tx.QueryRow(ctx, `SELECT id FROM teams WHERE id = $1 FOR UPDATE`, teamID).Scan(&lockedTeamID); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return api.TeamInvitation{}, ErrNotFound
+		}
+		return api.TeamInvitation{}, err
+	}
+
+	role, err := requireRoleTx(ctx, tx, callerID, teamID)
 	if err != nil {
 		return api.TeamInvitation{}, err
 	}
@@ -567,8 +684,8 @@ func (s *Service) ResendInvitation(ctx context.Context, callerID, teamID, invita
 		return api.TeamInvitation{}, ErrForbidden
 	}
 	var invRole string
-	if err := s.pool.QueryRow(ctx, `
-		SELECT role FROM team_invitations WHERE team_id = $1 AND id = $2 AND accepted_at IS NULL
+	if err := tx.QueryRow(ctx, `
+		SELECT role FROM team_invitations WHERE team_id = $1 AND id = $2 AND accepted_at IS NULL FOR UPDATE
 	`, teamID, invitationID).Scan(&invRole); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return api.TeamInvitation{}, ErrNotFound
@@ -585,7 +702,7 @@ func (s *Service) ResendInvitation(ctx context.Context, callerID, teamID, invita
 	tokenHash := qbcrypto.SHA256Hex([]byte(rawToken))
 	expiresAt := time.Now().UTC().Add(7 * 24 * time.Hour)
 
-	row := s.pool.QueryRow(ctx, `
+	row := tx.QueryRow(ctx, `
 		UPDATE team_invitations
 		SET token_hash = $3, expires_at = $4
 		WHERE team_id = $1 AND id = $2 AND accepted_at IS NULL
@@ -595,12 +712,52 @@ func (s *Service) ResendInvitation(ctx context.Context, callerID, teamID, invita
 	if errors.Is(err, pgx.ErrNoRows) {
 		return api.TeamInvitation{}, ErrNotFound
 	}
-	return inv, err
+	if err != nil {
+		return api.TeamInvitation{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return api.TeamInvitation{}, err
+	}
+	_ = s.audit.Record(ctx, audit.Event{
+		ActorAccountID: &callerID,
+		Action:         "team.invitation_resent",
+		TargetType:     "team_invitation",
+		TargetID:       inv.InvitationId.String(),
+		Metadata:       map[string]any{"team_id": teamID.String(), "role": inv.Role},
+		IP:             ip,
+	})
+	return inv, nil
 }
 
-// AddMember adds an account directly to a team (used by invitation acceptance and tests).
+// AddMember adds an account directly to a team (used by invitation acceptance and tests), enforcing seat limits.
 func (s *Service) AddMember(ctx context.Context, teamID, accountID uuid.UUID, role api.TeamRole, hasSeat bool) (api.TeamMember, error) {
-	row := s.pool.QueryRow(ctx, `
+	if !isValidTeamRole(role) {
+		return api.TeamMember{}, fmt.Errorf("%w: invalid team role", ErrInvalidInput)
+	}
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return api.TeamMember{}, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var seatLimit *int
+	if err := tx.QueryRow(ctx, `SELECT seat_limit FROM teams WHERE id = $1 FOR UPDATE`, teamID).Scan(&seatLimit); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return api.TeamMember{}, ErrNotFound
+		}
+		return api.TeamMember{}, err
+	}
+	if hasSeat && seatLimit != nil {
+		var used int
+		if err := tx.QueryRow(ctx, `SELECT COUNT(*) FROM team_members WHERE team_id = $1 AND has_seat = TRUE`, teamID).Scan(&used); err != nil {
+			return api.TeamMember{}, err
+		}
+		if used >= *seatLimit {
+			return api.TeamMember{}, ErrSeatLimitReached
+		}
+	}
+
+	row := tx.QueryRow(ctx, `
 		INSERT INTO team_members (team_id, account_id, role, has_seat)
 		VALUES ($1, $2, $3, $4)
 		RETURNING id, team_id, account_id,
@@ -608,21 +765,43 @@ func (s *Service) AddMember(ctx context.Context, teamID, accountID uuid.UUID, ro
 		          (SELECT display_name FROM accounts WHERE id = $2),
 		          role, has_seat, invited_by, joined_at
 	`, teamID, accountID, string(role), hasSeat)
-	return scanMember(row)
+	m, err := scanMember(row)
+	if err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+			return api.TeamMember{}, ErrConflict
+		}
+		return api.TeamMember{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return api.TeamMember{}, err
+	}
+	return m, nil
 }
 
+// requireRole returns ErrNotFound uniformly when the caller is not a member of teamID
+// to eliminate cross-tenant team UUID existence oracles.
 func (s *Service) requireRole(ctx context.Context, accountID, teamID uuid.UUID) (api.TeamRole, error) {
 	var role string
 	err := s.pool.QueryRow(ctx, `
 		SELECT role FROM team_members WHERE team_id = $1 AND account_id = $2
 	`, teamID, accountID).Scan(&role)
 	if errors.Is(err, pgx.ErrNoRows) {
-		// Check whether team exists at all to return 404 vs 403 cleanly.
-		var exists bool
-		if qErr := s.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM teams WHERE id = $1)`, teamID).Scan(&exists); qErr == nil && !exists {
-			return "", ErrNotFound
-		}
-		return "", ErrForbidden
+		return "", ErrNotFound
+	}
+	if err != nil {
+		return "", err
+	}
+	return api.TeamRole(role), nil
+}
+
+func requireRoleTx(ctx context.Context, tx pgx.Tx, accountID, teamID uuid.UUID) (api.TeamRole, error) {
+	var role string
+	err := tx.QueryRow(ctx, `
+		SELECT role FROM team_members WHERE team_id = $1 AND account_id = $2
+	`, teamID, accountID).Scan(&role)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", ErrNotFound
 	}
 	if err != nil {
 		return "", err

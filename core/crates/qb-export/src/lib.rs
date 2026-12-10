@@ -39,7 +39,12 @@ pub fn export_result_set<W: Write>(
                 if c > 0 {
                     write!(writer, "{delim}").map_err(map_io)?;
                 }
-                write!(writer, "{}", escape_delimited(&col.name, delim)).map_err(map_io)?;
+                write!(
+                    writer,
+                    "{}",
+                    escape_delimited(&neutralize_spreadsheet_formula(&col.name, false), delim)
+                )
+                .map_err(map_io)?;
             }
             writeln!(writer).map_err(map_io)?;
 
@@ -49,12 +54,21 @@ pub fn export_result_set<W: Write>(
                         write!(writer, "{delim}").map_err(map_io)?;
                     }
                     let cell = result.cell(r, c).unwrap_or(CellValue::Null);
+                    let is_numeric = matches!(
+                        cell,
+                        CellValue::Int64(_) | CellValue::Float64(_) | CellValue::Decimal(_)
+                    );
                     let text = if cell.is_null() {
                         String::new()
                     } else {
-                        cell.display_text()
+                        lossless_cell_text(&cell)
                     };
-                    write!(writer, "{}", escape_delimited(&text, delim)).map_err(map_io)?;
+                    write!(
+                        writer,
+                        "{}",
+                        escape_delimited(&neutralize_spreadsheet_formula(&text, is_numeric), delim)
+                    )
+                    .map_err(map_io)?;
                 }
                 writeln!(writer).map_err(map_io)?;
             }
@@ -93,16 +107,33 @@ pub fn export_result_set<W: Write>(
             }
         }
         ExportFormat::SqlInsert => {
+            if result.columns.is_empty() {
+                return Ok(());
+            }
             let target_tbl = if table_name.trim().is_empty() {
                 "export_table"
             } else {
-                table_name
+                table_name.trim()
             };
-            let tbl = quote_identifier(target_tbl, dialect);
-            let cols: Vec<String> = result
-                .columns
+            // Preserve `schema.table` qualification when provided cleanly as two identifiers.
+            let tbl = if let Some((s, t)) = target_tbl.split_once('.')
+                && !s.is_empty()
+                && !t.is_empty()
+                && !t.contains('.')
+                && dialect != SqlDialect::Sqlite
+            {
+                format!(
+                    "{}.{}",
+                    quote_identifier(s, dialect),
+                    quote_identifier(t, dialect)
+                )
+            } else {
+                quote_identifier(target_tbl, dialect)
+            };
+            let unique_cols = unique_json_column_keys(result);
+            let cols: Vec<String> = unique_cols
                 .iter()
-                .map(|c| quote_identifier(&c.name, dialect))
+                .map(|c| quote_identifier(c, dialect))
                 .collect();
             let col_list = cols.join(", ");
             for r in 0..result.row_count {
@@ -126,12 +157,7 @@ pub fn export_result_set<W: Write>(
             }
             write!(writer, "|").map_err(map_io)?;
             for col in &result.columns {
-                write!(
-                    writer,
-                    " {} |",
-                    col.name.replace('|', "\\|").replace(['\n', '\r'], " ")
-                )
-                .map_err(map_io)?;
+                write!(writer, " {} |", escape_markdown_cell(&col.name)).map_err(map_io)?;
             }
             writeln!(writer).map_err(map_io)?;
             write!(writer, "|").map_err(map_io)?;
@@ -142,13 +168,8 @@ pub fn export_result_set<W: Write>(
             for r in 0..result.row_count {
                 write!(writer, "|").map_err(map_io)?;
                 for c in 0..result.columns.len() {
-                    let s = result
-                        .cell(r, c)
-                        .unwrap_or(CellValue::Null)
-                        .display_text()
-                        .replace('|', "\\|")
-                        .replace(['\n', '\r'], " ");
-                    write!(writer, " {s} |").map_err(map_io)?;
+                    let s = lossless_cell_text(&result.cell(r, c).unwrap_or(CellValue::Null));
+                    write!(writer, " {} |", escape_markdown_cell(&s)).map_err(map_io)?;
                 }
                 writeln!(writer).map_err(map_io)?;
             }
@@ -162,7 +183,7 @@ pub fn export_result_set<W: Write>(
             for r in 0..result.row_count {
                 write!(writer, "<tr>").map_err(map_io)?;
                 for c in 0..result.columns.len() {
-                    let s = result.cell(r, c).unwrap_or(CellValue::Null).display_text();
+                    let s = lossless_cell_text(&result.cell(r, c).unwrap_or(CellValue::Null));
                     write!(writer, "<td>{}</td>", escape_html(&s)).map_err(map_io)?;
                 }
                 writeln!(writer, "</tr>").map_err(map_io)?;
@@ -173,17 +194,40 @@ pub fn export_result_set<W: Write>(
     Ok(())
 }
 
+/// Lossless string encoding of a [`CellValue`] for data exports (full hex for `Binary`,
+/// never truncated to the 16-byte UI preview).
+fn lossless_cell_text(cell: &CellValue) -> String {
+    match cell {
+        CellValue::Binary(bytes) => {
+            let mut out = String::with_capacity(2 + bytes.len() * 2);
+            out.push_str("\\x");
+            for &b in bytes {
+                use core::fmt::Write;
+                let _ = write!(&mut out, "{b:02x}");
+            }
+            out
+        }
+        other => other.display_text(),
+    }
+}
+
+/// Reserve all distinct original column names first so duplicate-suffix generation never steals
+/// the name of a subsequent real column (e.g. `["id", "id", "id_2"]` -> `["id", "id_3", "id_2"]`).
 fn unique_json_column_keys(result: &ColumnarResultSet) -> Vec<String> {
-    let mut seen = std::collections::HashSet::with_capacity(result.columns.len());
+    let original_names: std::collections::HashSet<&str> =
+        result.columns.iter().map(|c| c.name.as_str()).collect();
+    let mut assigned = std::collections::HashSet::with_capacity(result.columns.len());
     let mut out = Vec::with_capacity(result.columns.len());
     for col in &result.columns {
-        if seen.insert(col.name.clone()) {
+        if assigned.insert(col.name.clone()) {
             out.push(col.name.clone());
         } else {
             let mut n = 2usize;
             loop {
                 let candidate = format!("{}_{n}", col.name);
-                if seen.insert(candidate.clone()) {
+                if !original_names.contains(candidate.as_str())
+                    && assigned.insert(candidate.clone())
+                {
                     out.push(candidate);
                     break;
                 }
@@ -194,12 +238,35 @@ fn unique_json_column_keys(result: &ColumnarResultSet) -> Vec<String> {
     out
 }
 
+/// Defend spreadsheet consumers (Excel, Calc, Sheets) against CSV/TSV formula injection (`=`, `+`, `-`, `@`, `\t`, `\r`).
+fn neutralize_spreadsheet_formula(s: &str, is_numeric: bool) -> String {
+    if is_numeric || s.is_empty() {
+        return s.to_owned();
+    }
+    if matches!(
+        s.as_bytes().first().copied(),
+        Some(b'=' | b'+' | b'-' | b'@' | b'\t' | b'\r')
+    ) {
+        format!("'{s}")
+    } else {
+        s.to_owned()
+    }
+}
+
 fn escape_delimited(s: &str, delim: char) -> String {
     if s.contains(delim) || s.contains('"') || s.contains('\n') || s.contains('\r') {
         format!("\"{}\"", s.replace('"', "\"\""))
     } else {
         s.to_owned()
     }
+}
+
+fn escape_markdown_cell(s: &str) -> String {
+    s.replace('\\', "\\\\")
+        .replace('|', "\\|")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace(['\n', '\r'], " ")
 }
 
 fn escape_html(s: &str) -> String {
@@ -214,7 +281,17 @@ fn cell_to_json(cell: CellValue) -> serde_json::Value {
     match cell {
         CellValue::Null => serde_json::Value::Null,
         CellValue::Int64(v) => serde_json::json!(v),
-        CellValue::Float64(v) => serde_json::json!(v),
+        CellValue::Float64(v) => {
+            if v.is_finite() {
+                serde_json::json!(v)
+            } else if v.is_nan() {
+                serde_json::Value::String("NaN".to_owned())
+            } else if v.is_sign_positive() {
+                serde_json::Value::String("Infinity".to_owned())
+            } else {
+                serde_json::Value::String("-Infinity".to_owned())
+            }
+        }
         CellValue::Bool(b) => serde_json::json!(b),
         CellValue::Decimal(s) | CellValue::Text(s) | CellValue::Timestamp(s) => {
             serde_json::Value::String(s)
@@ -222,7 +299,9 @@ fn cell_to_json(cell: CellValue) -> serde_json::Value {
         CellValue::Json(raw) => {
             serde_json::from_str(&raw).unwrap_or(serde_json::Value::String(raw))
         }
-        CellValue::Binary(b) => serde_json::Value::String(CellValue::Binary(b).display_text()),
+        CellValue::Binary(b) => {
+            serde_json::Value::String(lossless_cell_text(&CellValue::Binary(b)))
+        }
     }
 }
 

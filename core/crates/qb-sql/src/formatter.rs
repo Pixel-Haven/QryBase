@@ -47,7 +47,7 @@ pub fn beautify_sql(src: &str, dialect: SqlDialect) -> String {
                 }
                 let raw = tok.slice(src);
                 out.push_str(raw);
-                if raw.starts_with("--") {
+                if raw.starts_with("--") || raw.starts_with('#') {
                     out.push('\n');
                     need_space = false;
                 } else {

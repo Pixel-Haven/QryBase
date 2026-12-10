@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -31,7 +32,9 @@ func Up(ctx context.Context, pool *pgxpool.Pool) (int, error) {
 		return 0, fmt.Errorf("acquire migration advisory lock: %w", err)
 	}
 	defer func() {
-		_, _ = conn.Exec(context.WithoutCancel(ctx), "SELECT pg_advisory_unlock($1)", migrationLockID)
+		unlockCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		_, _ = conn.Exec(unlockCtx, "SELECT pg_advisory_unlock($1)", migrationLockID)
 	}()
 
 	if _, err := conn.Exec(ctx, `
@@ -48,6 +51,12 @@ func Up(ctx context.Context, pool *pgxpool.Pool) (int, error) {
 		return 0, fmt.Errorf("list embedded migrations: %w", err)
 	}
 	sort.Strings(entries)
+
+	rollback := func(tx pgx.Tx) {
+		rbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		_ = tx.Rollback(rbCtx)
+	}
 
 	applied := 0
 	for _, name := range entries {
@@ -72,11 +81,11 @@ func Up(ctx context.Context, pool *pgxpool.Pool) (int, error) {
 			return applied, fmt.Errorf("begin migration %s: %w", version, err)
 		}
 		if _, err := tx.Exec(ctx, string(sqlBytes)); err != nil {
-			_ = tx.Rollback(ctx)
+			rollback(tx)
 			return applied, fmt.Errorf("execute migration %s: %w", version, err)
 		}
 		if _, err := tx.Exec(ctx, "INSERT INTO schema_migrations (version) VALUES ($1)", version); err != nil {
-			_ = tx.Rollback(ctx)
+			rollback(tx)
 			return applied, fmt.Errorf("record migration %s: %w", version, err)
 		}
 		if err := tx.Commit(ctx); err != nil {

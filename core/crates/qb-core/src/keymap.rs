@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 
 /// Canonical workbench actions mapped to TablePlus default muscle-memory shortcuts (`DESIGN_SYSTEM.md` §3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -28,8 +29,8 @@ pub enum ActionId {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KeyBinding {
     pub action: ActionId,
-    pub macos: &'static str,
-    pub windows_linux: &'static str,
+    pub macos: Cow<'static, str>,
+    pub windows_linux: Cow<'static, str>,
 }
 
 /// Default 1:1 TablePlus keymap shipped out of the box across macOS, Linux, and Windows.
@@ -38,93 +39,93 @@ pub const fn default_tableplus_keymap() -> &'static [KeyBinding] {
     &[
         KeyBinding {
             action: ActionId::OpenAnything,
-            macos: "Cmd+P",
-            windows_linux: "Ctrl+P",
+            macos: Cow::Borrowed("Cmd+P"),
+            windows_linux: Cow::Borrowed("Ctrl+P"),
         },
         KeyBinding {
             action: ActionId::OpenDatabase,
-            macos: "Cmd+K",
-            windows_linux: "Ctrl+K",
+            macos: Cow::Borrowed("Cmd+K"),
+            windows_linux: Cow::Borrowed("Ctrl+K"),
         },
         KeyBinding {
             action: ActionId::SwitchConnection,
-            macos: "Shift+Cmd+K",
-            windows_linux: "Ctrl+Shift+K",
+            macos: Cow::Borrowed("Shift+Cmd+K"),
+            windows_linux: Cow::Borrowed("Ctrl+Shift+K"),
         },
         KeyBinding {
             action: ActionId::NewSqlTab,
-            macos: "Cmd+E",
-            windows_linux: "Ctrl+E",
+            macos: Cow::Borrowed("Cmd+E"),
+            windows_linux: Cow::Borrowed("Ctrl+E"),
         },
         KeyBinding {
             action: ActionId::RunCurrentQuery,
-            macos: "Cmd+Enter",
-            windows_linux: "Ctrl+Enter",
+            macos: Cow::Borrowed("Cmd+Enter"),
+            windows_linux: Cow::Borrowed("Ctrl+Enter"),
         },
         KeyBinding {
             action: ActionId::RunAllQueries,
-            macos: "Shift+Cmd+Enter",
-            windows_linux: "Ctrl+Shift+Enter",
+            macos: Cow::Borrowed("Shift+Cmd+Enter"),
+            windows_linux: Cow::Borrowed("Ctrl+Shift+Enter"),
         },
         KeyBinding {
             action: ActionId::BeautifySql,
-            macos: "Cmd+I",
-            windows_linux: "Ctrl+I",
+            macos: Cow::Borrowed("Cmd+I"),
+            windows_linux: Cow::Borrowed("Ctrl+I"),
         },
         KeyBinding {
             action: ActionId::CommitStagedChanges,
-            macos: "Cmd+S",
-            windows_linux: "Ctrl+S",
+            macos: Cow::Borrowed("Cmd+S"),
+            windows_linux: Cow::Borrowed("Ctrl+S"),
         },
         KeyBinding {
             action: ActionId::DiscardStagedChanges,
-            macos: "Shift+Cmd+Backspace",
-            windows_linux: "Ctrl+Shift+Backspace",
+            macos: Cow::Borrowed("Shift+Cmd+Backspace"),
+            windows_linux: Cow::Borrowed("Ctrl+Shift+Backspace"),
         },
         KeyBinding {
             action: ActionId::ShowDataView,
-            macos: "Ctrl+Cmd+[",
-            windows_linux: "Ctrl+Alt+[",
+            macos: Cow::Borrowed("Ctrl+Cmd+["),
+            windows_linux: Cow::Borrowed("Ctrl+Alt+["),
         },
         KeyBinding {
             action: ActionId::ShowStructureView,
-            macos: "Ctrl+Cmd+]",
-            windows_linux: "Ctrl+Alt+]",
+            macos: Cow::Borrowed("Ctrl+Cmd+]"),
+            windows_linux: Cow::Borrowed("Ctrl+Alt+]"),
         },
         KeyBinding {
             action: ActionId::ToggleRightInspector,
-            macos: "Space",
-            windows_linux: "Space",
+            macos: Cow::Borrowed("Space"),
+            windows_linux: Cow::Borrowed("Space"),
         },
         KeyBinding {
             action: ActionId::ToggleLeftSidebar,
-            macos: "Cmd+0",
-            windows_linux: "Ctrl+0",
+            macos: Cow::Borrowed("Cmd+0"),
+            windows_linux: Cow::Borrowed("Ctrl+0"),
         },
         KeyBinding {
             action: ActionId::DuplicateRow,
-            macos: "Cmd+D",
-            windows_linux: "Ctrl+D",
+            macos: Cow::Borrowed("Cmd+D"),
+            windows_linux: Cow::Borrowed("Ctrl+D"),
         },
         KeyBinding {
             action: ActionId::Refresh,
-            macos: "Cmd+R",
-            windows_linux: "Ctrl+R",
+            macos: Cow::Borrowed("Cmd+R"),
+            windows_linux: Cow::Borrowed("Ctrl+R"),
         },
         KeyBinding {
             action: ActionId::CancelQuery,
-            macos: "Cmd+.",
-            windows_linux: "Ctrl+.",
+            macos: Cow::Borrowed("Cmd+."),
+            windows_linux: Cow::Borrowed("Ctrl+."),
         },
         KeyBinding {
             action: ActionId::TruncateTable,
-            macos: "Alt+Backspace",
-            windows_linux: "Alt+Backspace",
+            macos: Cow::Borrowed("Alt+Backspace"),
+            windows_linux: Cow::Borrowed("Alt+Backspace"),
         },
         KeyBinding {
             action: ActionId::DeleteTable,
-            macos: "Cmd+Backspace",
-            windows_linux: "Ctrl+Backspace",
+            macos: Cow::Borrowed("Cmd+Backspace"),
+            windows_linux: Cow::Borrowed("Ctrl+Backspace"),
         },
     ]
 }

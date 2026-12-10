@@ -1,4 +1,22 @@
+# QryBase Self-Hosted Caddy Reverse Proxy (Automatic HTTPS)
+# When enabling `--profile tls`, set in .env:
+#   PUBLIC_API_ORIGIN=https://{$CADDY_DOMAIN}
+#   PUBLIC_SHARE_ORIGIN=https://{$CADDY_DOMAIN}
+#   PUBLIC_ACCOUNT_ORIGIN=https://{$CADDY_DOMAIN}
+#   CLIENT_IP_MODE=xff
+#   TRUSTED_PROXY_CIDRS=172.16.0.0/12,10.0.0.0/8
+
 {$CADDY_DOMAIN:localhost} {
 	encode zstd gzip
-	reverse_proxy qrybase-cloud:8080
+
+	header {
+		Strict-Transport-Security "max-age=63072000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "no-referrer"
+		-Server
+	}
+
+	reverse_proxy qrybase-cloud:8080 {
+		header_up X-Forwarded-Proto {scheme}
+	}
 }

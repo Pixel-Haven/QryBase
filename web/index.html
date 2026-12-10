@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>QryBase by PixelHaven — Query at native speed. Own the base.</title>
   <meta name="description" content="Open-source, clean-room native multi-engine database workbench for macOS, iOS, Linux, and Windows with self-hostable zero-knowledge Suite qb1 E2EE sync.">
-  <link rel="stylesheet" href="styles.css?v=3">
+  <link rel="stylesheet" href="styles.css?v=5">
 </head>
 <body>
   <header class="topbar">
@@ -150,7 +150,7 @@ WHERE o.status = 'paid'
 GROUP BY u.email
 ORDER BY revenue DESC;</pre>
                 <div style="background:var(--qb-toolbar);border-top:1px solid var(--qb-border);border-bottom:1px solid var(--qb-border);padding:6px 10px;display:flex;justify-content:space-between;align-items:center;">
-                  <span class="mono" style="font-size:11px;color:var(--qb-muted);">3 rows in 1.2 ms · Safe Mode active</span>
+                  <span id="demo-sql-status" class="mono" style="font-size:11px;color:var(--qb-muted);">3 rows in 1.2 ms · Safe Mode active</span>
                   <div style="display:flex;gap:6px;">
                     <button id="demo-beautify" class="btn btn-sm" type="button">Beautify ⌘I</button>
                     <button id="demo-run-sql" class="btn btn-sm btn-primary" type="button">Run Current ⌘↩</button>
@@ -288,13 +288,13 @@ COMMIT;</pre>
         <span class="engine-pill" data-tier="tier1"><span class="engine-dot" style="background:#F59E0B;"></span>ClickHouse</span>
         <span class="engine-pill" data-tier="tier1"><span class="engine-dot" style="background:#10B981;"></span>MongoDB</span>
         <span class="engine-pill" data-tier="tier1"><span class="engine-dot" style="background:#06B6D4;"></span>Cassandra &amp; ScyllaDB</span>
-        <span class="engine-pill" data-tier="tier2"><span class="engine-dot" style="background:#8E8E93;"></span>Oracle Database (Plugin)</span>
-        <span class="engine-pill" data-tier="tier2"><span class="engine-dot" style="background:#8E8E93;"></span>Snowflake (Plugin)</span>
-        <span class="engine-pill" data-tier="tier2"><span class="engine-dot" style="background:#8E8E93;"></span>Google BigQuery &amp; Spanner (Plugin)</span>
-        <span class="engine-pill" data-tier="tier2"><span class="engine-dot" style="background:#8E8E93;"></span>AWS DynamoDB &amp; Redshift (Plugin)</span>
-        <span class="engine-pill" data-tier="tier2"><span class="engine-dot" style="background:#8E8E93;"></span>Elasticsearch / OpenSearch (Plugin)</span>
-        <span class="engine-pill" data-tier="tier2"><span class="engine-dot" style="background:#8E8E93;"></span>Apache Kafka &amp; Neo4j (Plugin)</span>
-        <span class="engine-pill" data-tier="tier2"><span class="engine-dot" style="background:#8E8E93;"></span>Cloudflare D1 / Qdrant (Plugin)</span>
+        <span class="engine-pill" data-tier="tier2"><span class="engine-dot" style="background:#8E8E8E;"></span>Oracle Database (Plugin)</span>
+        <span class="engine-pill" data-tier="tier2"><span class="engine-dot" style="background:#8E8E8E;"></span>Snowflake (Plugin)</span>
+        <span class="engine-pill" data-tier="tier2"><span class="engine-dot" style="background:#8E8E8E;"></span>Google BigQuery &amp; Spanner (Plugin)</span>
+        <span class="engine-pill" data-tier="tier2"><span class="engine-dot" style="background:#8E8E8E;"></span>AWS DynamoDB &amp; Redshift (Plugin)</span>
+        <span class="engine-pill" data-tier="tier2"><span class="engine-dot" style="background:#8E8E8E;"></span>Elasticsearch / OpenSearch (Plugin)</span>
+        <span class="engine-pill" data-tier="tier2"><span class="engine-dot" style="background:#8E8E8E;"></span>Apache Kafka &amp; Neo4j (Plugin)</span>
+        <span class="engine-pill" data-tier="tier2"><span class="engine-dot" style="background:#8E8E8E;"></span>Cloudflare D1 / Qdrant (Plugin)</span>
       </div>
     </section>
 
@@ -462,6 +462,6 @@ dotnet build windows/QryBase.App</pre>
     </div>
   </footer>
 
-  <script src="site.js?v=3"></script>
+  <script src="site.js?v=5"></script>
 </body>
 </html>

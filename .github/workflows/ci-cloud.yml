@@ -40,7 +40,7 @@ jobs:
 
       - name: Verify gofmt
         run: |
-          UNFORMATTED="$(gofmt -l $(find . -name '*.go' ! -name '*.gen.go'))"
+          UNFORMATTED="$(find . -name '*.go' ! -name '*.gen.go' -exec gofmt -l {} +)"
           if [ -n "$UNFORMATTED" ]; then
             echo "Unformatted Go files:"
             echo "$UNFORMATTED"
@@ -50,8 +50,11 @@ jobs:
       - name: golangci-lint
         uses: golangci/golangci-lint-action@v7
         with:
-          version: v2.1.6
+          version: v2.11.4
           working-directory: cloud
+
+      - name: Verify golangci-lint config schema
+        run: golangci-lint config verify
 
       - name: Build binary
         run: go build ./cmd/qrybase-cloud

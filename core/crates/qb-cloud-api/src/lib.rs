@@ -31,8 +31,16 @@ pub const SHARE_MAX_SNAPSHOT_BYTES: usize = 8_388_608;
 pub const SHARE_MAX_COLUMNS: usize = 100;
 
 /// Validated server origin supporting PixelHaven Cloud and self-hosted deployments.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+/// Deserialization routes through [`ServerOrigin::parse`] so untrusted JSON cannot bypass validation.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
 pub struct ServerOrigin(String);
+
+impl<'de> Deserialize<'de> for ServerOrigin {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = String::deserialize(deserializer)?;
+        Self::parse(&raw).map_err(serde::de::Error::custom)
+    }
+}
 
 impl ServerOrigin {
     /// Default PixelHaven hosted QryBase Cloud origin.
@@ -41,48 +49,67 @@ impl ServerOrigin {
         Self(DEFAULT_CLOUD_API_ORIGIN.to_owned())
     }
 
-    /// Parse and normalize an API origin.
+    /// Parse and canonicalize an API origin (`scheme://lowercase-host[:non-default-port]`).
     ///
     /// Permits `https://` for all hosts, and `http://` only for loopback testing
-    /// (`localhost` or `127.0.0.1`). Strips trailing slashes.
+    /// (`localhost`, `127.0.0.1`, or `[::1]`). Rejects paths, query/fragment, userinfo,
+    /// backslashes, control characters, and invalid ports.
     pub fn parse(raw: &str) -> QbResult<Self> {
         let trimmed = raw.trim().trim_end_matches('/');
-        let Some((scheme, rest)) = trimmed.split_once("://") else {
+        if trimmed.is_empty()
+            || trimmed.contains('\\')
+            || trimmed.bytes().any(|b| b.is_ascii_control())
+        {
             return Err(QbError::new(
                 ErrorCode::InvalidOrigin,
-                "server origin must use https:// (or http:// on loopback for local development)",
+                "server origin contains invalid characters",
             ));
-        };
-        if rest.is_empty()
-            || rest.contains('/')
-            || rest.contains('?')
-            || rest.contains('#')
-            || rest.contains('@')
-            || rest.chars().any(char::is_whitespace)
+        }
+        let parsed = reqwest::Url::parse(trimmed).map_err(|_| {
+            QbError::new(
+                ErrorCode::InvalidOrigin,
+                "server origin must be a valid https:// (or loopback http://) URL",
+            )
+        })?;
+        if !parsed.username().is_empty()
+            || parsed.password().is_some()
+            || (parsed.path() != "/" && !parsed.path().is_empty())
+            || parsed.query().is_some()
+            || parsed.fragment().is_some()
+            || trimmed.contains('?')
+            || trimmed.contains('#')
         {
             return Err(QbError::new(
                 ErrorCode::InvalidOrigin,
                 "server origin must contain only scheme, host, and optional port",
             ));
         }
-
-        let scheme_low = scheme.to_ascii_lowercase();
-        let host_low = rest.to_ascii_lowercase();
-        let is_loopback_host = host_low == "localhost"
-            || host_low.starts_with("localhost:")
-            || host_low == "127.0.0.1"
-            || host_low.starts_with("127.0.0.1:")
-            || host_low == "[::1]"
-            || host_low.starts_with("[::1]:");
-
+        let scheme_low = parsed.scheme().to_ascii_lowercase();
+        let Some(host_str) = parsed.host_str() else {
+            return Err(QbError::new(
+                ErrorCode::InvalidOrigin,
+                "server origin must include a host",
+            ));
+        };
+        let host_low = host_str.to_ascii_lowercase();
+        if host_low.is_empty() || host_low == "." {
+            return Err(QbError::new(
+                ErrorCode::InvalidOrigin,
+                "server origin host is invalid",
+            ));
+        }
+        let is_loopback_host = matches!(host_low.as_str(), "localhost" | "127.0.0.1" | "[::1]");
         if scheme_low != "https" && !(scheme_low == "http" && is_loopback_host) {
             return Err(QbError::new(
                 ErrorCode::InvalidOrigin,
                 "server origin must use https:// (or http:// on loopback for local development)",
             ));
         }
-
-        Ok(Self(format!("{scheme_low}://{rest}")))
+        let canonical = match parsed.port() {
+            Some(port) => format!("{scheme_low}://{host_low}:{port}"),
+            None => format!("{scheme_low}://{host_low}"),
+        };
+        Ok(Self(canonical))
     }
 
     #[must_use]
@@ -144,6 +171,20 @@ pub struct DeviceResponse {
     pub install_id: String,
     pub platform: String,
     pub name: String,
+    #[serde(default)]
+    pub app_version: String,
+    #[serde(default)]
+    pub os_version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_device_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dsk_public_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dek_public_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_seen_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -159,10 +200,30 @@ pub struct EntitlementTokenResponse {
 pub struct SyncScopeDescriptor {
     pub scope: String,
     pub scope_type: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team_id: Option<String>,
     pub role: String,
     pub epoch: i64,
     pub horizon: i64,
     pub stopped: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SyncLimits {
+    #[serde(default)]
+    pub max_changes_per_push: i64,
+    #[serde(default)]
+    pub max_record_bytes: i64,
+    #[serde(default)]
+    pub max_body_bytes: i64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SyncPolicies {
+    #[serde(default)]
+    pub password_sync: bool,
+    #[serde(default)]
+    pub history_sync: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -170,6 +231,10 @@ pub struct SyncScopesResponse {
     pub scopes: Vec<SyncScopeDescriptor>,
     pub poll_interval_seconds: i64,
     pub idempotency_retention_seconds: i64,
+    #[serde(default)]
+    pub limits: SyncLimits,
+    #[serde(default)]
+    pub policies: SyncPolicies,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -180,6 +245,14 @@ pub struct SyncRecordWire {
     pub revision: i64,
     pub fields: Map<String, Value>,
     pub deleted: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deleted_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_by: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_device: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -236,11 +309,16 @@ pub struct CloudClient {
 }
 
 impl CloudClient {
-    /// Construct a client targeting `origin` (uses `rustls` + `aws-lc-rs`, zero OpenSSL/ring).
+    /// Construct a client targeting `origin` (uses `rustls` + `aws-lc-rs`, disables automatic
+    /// redirects so `DPoP`/`Idempotency-Key`/`Authorization` never leak cross-origin, and enforces
+    /// `https_only(true)` for non-loopback `https://` origins).
     pub fn new(origin: ServerOrigin) -> QbResult<Self> {
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let https_only = origin.as_str().starts_with("https://");
         let http = reqwest::Client::builder()
             .user_agent("QryBase/0.1.0")
+            .redirect(reqwest::redirect::Policy::none())
+            .https_only(https_only)
             .connect_timeout(std::time::Duration::from_secs(10))
             .timeout(std::time::Duration::from_secs(30))
             .build()
@@ -353,7 +431,7 @@ impl CloudClient {
             .send()
             .await
             .map_err(|e| QbError::new(ErrorCode::TransportFailed, e.to_string()))?;
-        decode_or_problem(resp).await
+        decode_or_problem_capped(resp, MAX_SYNC_RESPONSE_BYTES).await
     }
 
     pub async fn push_sync_changes(
@@ -365,20 +443,119 @@ impl CloudClient {
         req: &SyncPushRequest,
     ) -> QbResult<SyncPushResponse> {
         validate_path_segment(scope, "scope")?;
+        if !(8..=128).contains(&idempotency_key.len())
+            || idempotency_key.bytes().any(|b| b.is_ascii_control())
+        {
+            return Err(QbError::new(
+                ErrorCode::InvalidArgument,
+                "Idempotency-Key must be 8..=128 printable bytes",
+            ));
+        }
+        if req.changes.is_empty() || req.changes.len() > SYNC_MAX_CHANGES_PER_PUSH {
+            return Err(QbError::new(
+                ErrorCode::InvalidArgument,
+                format!("sync push batch must contain 1..={SYNC_MAX_CHANGES_PER_PUSH} changes"),
+            ));
+        }
+        for ch in &req.changes {
+            if let Some(patch) = &ch.patch {
+                let rec_bytes = serde_json::to_vec(patch).map_err(|e| {
+                    QbError::new(ErrorCode::InvalidArgument, format!("serialize record: {e}"))
+                })?;
+                if rec_bytes.len() > SYNC_MAX_RECORD_BYTES {
+                    return Err(QbError::new(
+                        ErrorCode::InvalidArgument,
+                        "sync record exceeds 256 KiB limit",
+                    ));
+                }
+            }
+        }
+        let body_bytes = serde_json::to_vec(req).map_err(|e| {
+            QbError::new(
+                ErrorCode::InvalidArgument,
+                format!("serialize push body: {e}"),
+            )
+        })?;
+        if body_bytes.len() > SYNC_MAX_BODY_BYTES {
+            return Err(QbError::new(
+                ErrorCode::InvalidArgument,
+                "sync push request body exceeds 4 MiB limit",
+            ));
+        }
         let url = format!("{}/v2/sync/scopes/{scope}/changes", self.origin.as_str());
         let resp = self
             .http
             .post(url)
             .bearer_auth(bearer)
+            .header("Content-Type", "application/json")
             .header("Idempotency-Key", idempotency_key)
             .header("DPoP", dpop_proof)
-            .json(req)
+            .body(body_bytes)
             .send()
             .await
             .map_err(|e| QbError::new(ErrorCode::TransportFailed, e.to_string()))?;
-        decode_or_problem(resp).await
+        decode_or_problem_capped(resp, MAX_SYNC_RESPONSE_BYTES).await
+    }
+
+    /// Record a key-verification stop state for the current device on `team_id`.
+    pub async fn set_team_stopped(
+        &self,
+        bearer: &str,
+        dpop_proof: &str,
+        team_id: &str,
+        reason: &str,
+    ) -> QbResult<()> {
+        validate_path_segment(team_id, "team_id")?;
+        let url = format!("{}/v2/sync/scopes/{team_id}/stopped", self.origin.as_str());
+        let resp = self
+            .http
+            .put(url)
+            .bearer_auth(bearer)
+            .header("DPoP", dpop_proof)
+            .json(&serde_json::json!({ "reason": reason }))
+            .send()
+            .await
+            .map_err(|e| QbError::new(ErrorCode::TransportFailed, e.to_string()))?;
+        ensure_success_or_problem(resp).await
+    }
+
+    /// Clear the current device's key-verification stop state on `team_id`.
+    pub async fn clear_team_stopped(
+        &self,
+        bearer: &str,
+        dpop_proof: &str,
+        team_id: &str,
+    ) -> QbResult<()> {
+        validate_path_segment(team_id, "team_id")?;
+        let url = format!("{}/v2/sync/scopes/{team_id}/stopped", self.origin.as_str());
+        let resp = self
+            .http
+            .delete(url)
+            .bearer_auth(bearer)
+            .header("DPoP", dpop_proof)
+            .send()
+            .await
+            .map_err(|e| QbError::new(ErrorCode::TransportFailed, e.to_string()))?;
+        ensure_success_or_problem(resp).await
+    }
+
+    /// Revoke the current DPoP-authenticated device's E2EE sync key-device binding.
+    pub async fn revoke_key_device(&self, bearer: &str, dpop_proof: &str) -> QbResult<()> {
+        let url = format!("{}/v2/sync/key-device", self.origin.as_str());
+        let resp = self
+            .http
+            .delete(url)
+            .bearer_auth(bearer)
+            .header("DPoP", dpop_proof)
+            .send()
+            .await
+            .map_err(|e| QbError::new(ErrorCode::TransportFailed, e.to_string()))?;
+        ensure_success_or_problem(resp).await
     }
 }
+
+const MAX_DEFAULT_RESPONSE_BYTES: usize = 1024 * 1024;
+const MAX_SYNC_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
 
 fn validate_path_segment(seg: &str, label: &str) -> QbResult<()> {
     if seg.is_empty()
@@ -389,6 +566,7 @@ fn validate_path_segment(seg: &str, label: &str) -> QbResult<()> {
         || seg.contains('?')
         || seg.contains('#')
         || seg.contains('%')
+        || seg.bytes().any(|b| b.is_ascii_control())
         || seg.chars().any(char::is_whitespace)
     {
         return Err(QbError::new(
@@ -412,30 +590,84 @@ fn percent_encode_query(raw: &str) -> String {
     out
 }
 
+async fn read_bounded_body(mut resp: reqwest::Response, max_bytes: usize) -> QbResult<Vec<u8>> {
+    if let Some(len) = resp.content_length()
+        && len > max_bytes as u64
+    {
+        return Err(QbError::new(
+            ErrorCode::TransportFailed,
+            format!("server response exceeds {max_bytes}-byte cap"),
+        ));
+    }
+    let mut buf = Vec::new();
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|e| QbError::new(ErrorCode::TransportFailed, e.to_string()))?
+    {
+        if buf.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(QbError::new(
+                ErrorCode::TransportFailed,
+                format!("server response exceeds {max_bytes}-byte cap"),
+            ));
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    Ok(buf)
+}
+
 async fn decode_or_problem<T: serde::de::DeserializeOwned>(resp: reqwest::Response) -> QbResult<T> {
+    decode_or_problem_capped(resp, MAX_DEFAULT_RESPONSE_BYTES).await
+}
+
+async fn decode_or_problem_capped<T: serde::de::DeserializeOwned>(
+    resp: reqwest::Response,
+    max_bytes: usize,
+) -> QbResult<T> {
     let status = resp.status();
     let retry_after = resp
         .headers()
         .get("retry-after")
         .and_then(|v| v.to_str().ok())
         .map(str::to_owned);
-    let bytes = resp
-        .bytes()
-        .await
-        .map_err(|e| QbError::new(ErrorCode::TransportFailed, e.to_string()))?;
+    let bytes = read_bounded_body(resp, max_bytes).await?;
 
     if status.is_success() {
         return serde_json::from_slice(&bytes)
             .map_err(|e| QbError::new(ErrorCode::Internal, format!("decode response JSON: {e}")));
     }
 
-    let problem = ProblemDetails::from_json_slice(&bytes).ok();
+    Err(problem_to_error(status, &bytes, retry_after.as_deref()))
+}
+
+async fn ensure_success_or_problem(resp: reqwest::Response) -> QbResult<()> {
+    let status = resp.status();
+    let retry_after = resp
+        .headers()
+        .get("retry-after")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
+    let bytes = read_bounded_body(resp, MAX_DEFAULT_RESPONSE_BYTES).await?;
+    if status.is_success() {
+        return Ok(());
+    }
+    Err(problem_to_error(status, &bytes, retry_after.as_deref()))
+}
+
+fn problem_to_error(
+    status: reqwest::StatusCode,
+    bytes: &[u8],
+    retry_after: Option<&str>,
+) -> QbError {
+    let problem = ProblemDetails::from_json_slice(bytes).ok();
     let code = match (status.as_u16(), problem.as_ref().map(|p| p.code.as_str())) {
+        (400 | 413, _) => ErrorCode::InvalidArgument,
         (401, _) => ErrorCode::AuthenticationFailed,
         (403, _) => ErrorCode::PermissionDenied,
         (404, _) => ErrorCode::NotFound,
         (409, _) => ErrorCode::Conflict,
         (422, Some("cursor_expired")) => ErrorCode::CursorExpired,
+        (422, Some("epoch_mismatch")) => ErrorCode::Conflict,
         (429, _) => ErrorCode::RateLimited,
         _ => ErrorCode::Internal,
     };
@@ -444,9 +676,13 @@ async fn decode_or_problem<T: serde::de::DeserializeOwned>(resp: reqwest::Respon
         |p| format!("{}: {}", p.code, p.detail),
     );
     if let Some(ra) = retry_after {
-        detail.push_str(&format!(" (Retry-After: {ra}s)"));
+        if ra.trim().chars().all(|c| c.is_ascii_digit()) {
+            detail.push_str(&format!(" (Retry-After: {}s)", ra.trim()));
+        } else {
+            detail.push_str(&format!(" (Retry-After: {})", ra.trim()));
+        }
     }
-    Err(QbError::new(code, detail))
+    QbError::new(code, detail)
 }
 
 #[cfg(test)]

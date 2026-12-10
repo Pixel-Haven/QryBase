@@ -2,29 +2,54 @@
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: {{ .Release.Name }}-qrybase-cloud
+  name: {{ include "qrybase-cloud.fullname" . }}
   labels:
-    app.kubernetes.io/name: qrybase-cloud
-    app.kubernetes.io/instance: {{ .Release.Name }}
+    {{- include "qrybase-cloud.labels" . | nindent 4 }}
 spec:
   podSelector:
     matchLabels:
-      app.kubernetes.io/name: qrybase-cloud
+      app.kubernetes.io/name: {{ include "qrybase-cloud.name" . }}
       app.kubernetes.io/instance: {{ .Release.Name }}
   policyTypes:
     - Ingress
     - Egress
   ingress:
-    - ports:
+    - {{- if .Values.networkPolicy.ingressNamespaceSelector }}
+      from:
+        - namespaceSelector:
+            {{- toYaml .Values.networkPolicy.ingressNamespaceSelector | nindent 12 }}
+      {{- end }}
+      ports:
         - protocol: TCP
           port: 8080
   egress:
-    # Always allow DNS resolution and in-cluster PostgreSQL 18 traffic.
-    - ports:
+    # DNS resolution (standard port 53 + non-root CoreDNS port 5353) scoped to kube-system
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
         - protocol: UDP
           port: 53
         - protocol: TCP
           port: 53
+        - protocol: UDP
+          port: 5353
+        - protocol: TCP
+          port: 5353
+    # PostgreSQL 18 traffic
+    - {{- if or .Values.networkPolicy.postgresNamespaceSelector .Values.networkPolicy.postgresPodSelector }}
+      to:
+        - {{- if .Values.networkPolicy.postgresNamespaceSelector }}
+          namespaceSelector:
+            {{- toYaml .Values.networkPolicy.postgresNamespaceSelector | nindent 12 }}
+          {{- end }}
+          {{- if .Values.networkPolicy.postgresPodSelector }}
+          podSelector:
+            {{- toYaml .Values.networkPolicy.postgresPodSelector | nindent 12 }}
+          {{- end }}
+      {{- end }}
+      ports:
         - protocol: TCP
           port: 5432
 {{- if .Values.networkPolicy.allowExternalEgress }}

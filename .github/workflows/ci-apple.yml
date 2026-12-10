@@ -9,15 +9,20 @@ concurrency:
   group: ci-apple-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  MACOSX_DEPLOYMENT_TARGET: "14.0"
+
 jobs:
   macos-build-test:
-    name: Build libqb_ffi.a + Swift 6 QryBaseMac & QryBaseKitTests
+    name: Build libqb_ffi.a + Swift 6 QryBaseMac, QryBaseMobile & QryBaseKitTests
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
 
       - name: Install pinned Rust toolchain
         uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.1"
 
       - uses: Swatinem/rust-cache@v2
 
@@ -31,5 +36,9 @@ jobs:
         working-directory: apple
         run: swift test
 
-      - name: Bundle standalone QryBase.app
+      - name: Build QryBaseMobile library target
+        working-directory: apple
+        run: swift build --target QryBaseMobile
+
+      - name: Bundle and codesign-verify standalone QryBase.app
         run: ./apple/Scripts/bundle-macos-app.sh

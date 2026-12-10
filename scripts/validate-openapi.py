@@ -54,16 +54,29 @@ REQUIRED_PATHS = {
 }
 
 
-def resolve_ref(doc: dict, ref: str) -> bool:
+def resolve_ref_target(doc: dict, ref: str):
     if not ref.startswith("#/"):
-        return False
+        return None
     cur = doc
     for part in ref[2:].split("/"):
         part = part.replace("~1", "/").replace("~0", "~")
         if not isinstance(cur, dict) or part not in cur:
-            return False
+            return None
         cur = cur[part]
-    return True
+    return cur
+
+
+def resolve_ref(doc: dict, ref: str) -> bool:
+    return resolve_ref_target(doc, ref) is not None
+
+
+def extract_path_param_names(doc: dict, params_list: list) -> set[str]:
+    names: set[str] = set()
+    for p in params_list:
+        resolved = resolve_ref_target(doc, p["$ref"]) if isinstance(p, dict) and "$ref" in p else p
+        if isinstance(resolved, dict) and resolved.get("in") == "path" and isinstance(resolved.get("name"), str):
+            names.add(resolved["name"])
+    return names
 
 
 def walk_refs(node, refs: list[str]) -> None:
@@ -103,13 +116,7 @@ def main() -> int:
     http_methods = {"get", "post", "put", "patch", "delete", "head", "options"}
     for path_key, path_item in paths.items():
         path_vars = set(re.findall(r"\{([^}]+)\}", path_key))
-        shared_params = {
-            (doc["components"]["parameters"][p["$ref"].split("/")[-1]]["name"]
-             if "$ref" in p else p["name"])
-            for p in path_item.get("parameters", [])
-            if (doc["components"]["parameters"][p["$ref"].split("/")[-1]]["in"]
-                if "$ref" in p else p["in"]) == "path"
-        }
+        shared_params = extract_path_param_names(doc, path_item.get("parameters", []))
         for method, op in path_item.items():
             if method not in http_methods:
                 continue
@@ -120,13 +127,7 @@ def main() -> int:
                 errors.append(f"duplicate operationId: {op_id}")
             else:
                 seen_op_ids.add(op_id)
-            op_params = {
-                (doc["components"]["parameters"][p["$ref"].split("/")[-1]]["name"]
-                 if "$ref" in p else p["name"])
-                for p in op.get("parameters", [])
-                if (doc["components"]["parameters"][p["$ref"].split("/")[-1]]["in"]
-                    if "$ref" in p else p["in"]) == "path"
-            }
+            op_params = extract_path_param_names(doc, op.get("parameters", []))
             declared = shared_params | op_params
             if declared != path_vars:
                 errors.append(

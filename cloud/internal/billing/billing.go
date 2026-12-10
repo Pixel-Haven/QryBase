@@ -11,6 +11,7 @@ import "github.com/pixelhaven/qrybase/cloud/internal/api"
 type Provider interface {
 	Enabled() bool
 	PricingCatalog() api.PricingCatalog
+	ResolveEntitlements(offlineRequested bool) (features []api.FeatureCode, maxOffline bool)
 }
 
 // DisabledProvider is used when PROFILE=selfhosted.
@@ -18,6 +19,11 @@ type DisabledProvider struct{}
 
 // Enabled always returns false for self-hosted deployments.
 func (DisabledProvider) Enabled() bool { return false }
+
+// ResolveEntitlements unlocks all 12 canonical features and allows 366-day air-gapped offline leases in PROFILE=selfhosted.
+func (DisabledProvider) ResolveEntitlements(offlineRequested bool) ([]api.FeatureCode, bool) {
+	return AllFeatureCodes(), offlineRequested
+}
 
 // PricingCatalog reports the self-hosted unlocked capability set.
 func (DisabledProvider) PricingCatalog() api.PricingCatalog {
@@ -35,10 +41,17 @@ func (DisabledProvider) PricingCatalog() api.PricingCatalog {
 }
 
 // SaasCatalogProvider provides the default PixelHaven Managed Cloud plan matrix.
+// Fails CLOSED to the Free tier until an external billing subscription record grants a paid plan.
 type SaasCatalogProvider struct{}
 
 // Enabled returns true for PROFILE=saas.
 func (SaasCatalogProvider) Enabled() bool { return true }
+
+// ResolveEntitlements fails closed to the Free tier (empty paid feature set, 14-day online lease cap)
+// until a verified paid subscription is attached to the account.
+func (SaasCatalogProvider) ResolveEntitlements(_ bool) ([]api.FeatureCode, bool) {
+	return []api.FeatureCode{}, false
+}
 
 // PricingCatalog returns Free, Pro, and Team plan capabilities for QryBase Cloud.
 func (SaasCatalogProvider) PricingCatalog() api.PricingCatalog {

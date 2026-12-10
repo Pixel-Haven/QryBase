@@ -1,4 +1,75 @@
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+mod f64_serde {
+    use super::*;
+    use serde::de;
+
+    pub fn serialize<S: Serializer>(val: &f64, serializer: S) -> Result<S::Ok, S::Error> {
+        if val.is_nan() {
+            serializer.serialize_str("NaN")
+        } else if val.is_infinite() {
+            if val.is_sign_positive() {
+                serializer.serialize_str("Infinity")
+            } else {
+                serializer.serialize_str("-Infinity")
+            }
+        } else {
+            serializer.serialize_f64(*val)
+        }
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<f64, D::Error> {
+        struct F64Visitor;
+        impl<'de> de::Visitor<'de> for F64Visitor {
+            type Value = f64;
+            fn expecting(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+                f.write_str("a float or NaN/Infinity/-Infinity string")
+            }
+            fn visit_f64<E: de::Error>(self, v: f64) -> Result<f64, E> {
+                Ok(v)
+            }
+            fn visit_i64<E: de::Error>(self, v: i64) -> Result<f64, E> {
+                Ok(v as f64)
+            }
+            fn visit_u64<E: de::Error>(self, v: u64) -> Result<f64, E> {
+                Ok(v as f64)
+            }
+            fn visit_str<E: de::Error>(self, v: &str) -> Result<f64, E> {
+                match v {
+                    "NaN" | "nan" => Ok(f64::NAN),
+                    "Infinity" | "+Infinity" | "inf" | "+inf" => Ok(f64::INFINITY),
+                    "-Infinity" | "-inf" => Ok(f64::NEG_INFINITY),
+                    other => other
+                        .parse::<f64>()
+                        .map_err(|_| E::custom(format!("invalid float string: {other}"))),
+                }
+            }
+        }
+        deserializer.deserialize_any(F64Visitor)
+    }
+}
+
+mod vec_f64_serde {
+    use super::*;
+    use serde::ser::SerializeSeq;
+
+    pub fn serialize<S: Serializer>(vals: &[f64], serializer: S) -> Result<S::Ok, S::Error> {
+        let mut seq = serializer.serialize_seq(Some(vals.len()))?;
+        for v in vals {
+            #[derive(Serialize)]
+            struct Wrap(#[serde(with = "f64_serde")] f64);
+            seq.serialize_element(&Wrap(*v))?;
+        }
+        seq.end()
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<f64>, D::Error> {
+        #[derive(Deserialize)]
+        struct Wrap(#[serde(with = "f64_serde")] f64);
+        let wrapped = Vec::<Wrap>::deserialize(deserializer)?;
+        Ok(wrapped.into_iter().map(|w| w.0).collect())
+    }
+}
 
 /// Canonical column data category for typed columnar storage and grid formatting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -30,7 +101,7 @@ pub struct ColumnMeta {
 pub enum CellValue {
     Null,
     Int64(i64),
-    Float64(f64),
+    Float64(#[serde(with = "f64_serde")] f64),
     Decimal(String),
     Text(String),
     Bool(bool),
@@ -57,6 +128,17 @@ impl CellValue {
     pub const fn is_null(&self) -> bool {
         matches!(self, Self::Null)
     }
+
+    /// Approximate byte size of a single cell value (used by `ByteLimitSink` and `Mixed` lanes).
+    #[must_use]
+    pub fn approx_bytes(&self) -> usize {
+        match self {
+            Self::Null | Self::Bool(_) => 1,
+            Self::Int64(_) | Self::Float64(_) => 8,
+            Self::Decimal(s) | Self::Text(s) | Self::Timestamp(s) | Self::Json(s) => s.len(),
+            Self::Binary(b) => b.len(),
+        }
+    }
 }
 
 fn hex_preview(bytes: &[u8], max_bytes: usize) -> String {
@@ -72,7 +154,9 @@ fn hex_preview(bytes: &[u8], max_bytes: usize) -> String {
     out
 }
 
-/// Typed columnar lane avoiding per-cell heap boxing (`ARCHITECTURE.md` §4.1).
+/// Typed columnar lane avoiding per-cell heap boxing (`ARCHITECTURE.md` §4.1),
+/// automatically widening to `Mixed` when a dynamically typed engine (such as SQLite)
+/// emits heterogeneous values so data is never silently zeroed or truncated.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum TypedColumnLane {
     Int64 {
@@ -80,6 +164,7 @@ pub enum TypedColumnLane {
         nulls: Vec<bool>,
     },
     Float64 {
+        #[serde(with = "vec_f64_serde")]
         values: Vec<f64>,
         nulls: Vec<bool>,
     },
@@ -94,6 +179,9 @@ pub enum TypedColumnLane {
     Binary {
         values: Vec<Vec<u8>>,
         nulls: Vec<bool>,
+    },
+    Mixed {
+        values: Vec<CellValue>,
     },
 }
 
@@ -126,9 +214,74 @@ impl TypedColumnLane {
         }
     }
 
+    fn widen_to_mixed(&mut self) {
+        let converted: Vec<CellValue> = match self {
+            Self::Mixed { .. } => return,
+            Self::Int64 { values, nulls } => values
+                .iter()
+                .zip(nulls.iter())
+                .map(|(&v, &n)| {
+                    if n {
+                        CellValue::Null
+                    } else {
+                        CellValue::Int64(v)
+                    }
+                })
+                .collect(),
+            Self::Float64 { values, nulls } => values
+                .iter()
+                .zip(nulls.iter())
+                .map(|(&v, &n)| {
+                    if n {
+                        CellValue::Null
+                    } else {
+                        CellValue::Float64(v)
+                    }
+                })
+                .collect(),
+            Self::Bool { values, nulls } => values
+                .iter()
+                .zip(nulls.iter())
+                .map(|(&v, &n)| {
+                    if n {
+                        CellValue::Null
+                    } else {
+                        CellValue::Bool(v)
+                    }
+                })
+                .collect(),
+            Self::Text { values, nulls } => values
+                .drain(..)
+                .zip(nulls.iter())
+                .map(|(v, &n)| {
+                    if n {
+                        CellValue::Null
+                    } else {
+                        CellValue::Text(v)
+                    }
+                })
+                .collect(),
+            Self::Binary { values, nulls } => values
+                .drain(..)
+                .zip(nulls.iter())
+                .map(|(v, &n)| {
+                    if n {
+                        CellValue::Null
+                    } else {
+                        CellValue::Binary(v)
+                    }
+                })
+                .collect(),
+        };
+        *self = Self::Mixed { values: converted };
+    }
+
     /// Push a [`CellValue`] into this typed column lane.
     pub fn push(&mut self, cell: CellValue) {
         match (self, cell) {
+            (Self::Mixed { values }, cell) => {
+                values.push(cell);
+            }
             (Self::Int64 { values, nulls }, CellValue::Int64(v)) => {
                 values.push(v);
                 nulls.push(false);
@@ -139,6 +292,10 @@ impl TypedColumnLane {
             }
             (Self::Float64 { values, nulls }, CellValue::Float64(v)) => {
                 values.push(v);
+                nulls.push(false);
+            }
+            (Self::Float64 { values, nulls }, CellValue::Int64(v)) => {
+                values.push(v as f64);
                 nulls.push(false);
             }
             (Self::Float64 { values, nulls }, CellValue::Null) => {
@@ -153,6 +310,23 @@ impl TypedColumnLane {
                 values.push(false);
                 nulls.push(true);
             }
+            (Self::Bool { values, nulls }, CellValue::Int64(v)) if v == 0 || v == 1 => {
+                values.push(v != 0);
+                nulls.push(false);
+            }
+            (Self::Bool { values, nulls }, CellValue::Text(s))
+                if matches!(
+                    s.trim().to_ascii_lowercase().as_str(),
+                    "true" | "t" | "1" | "yes" | "false" | "f" | "0" | "no"
+                ) =>
+            {
+                let truthy = matches!(
+                    s.trim().to_ascii_lowercase().as_str(),
+                    "true" | "t" | "1" | "yes"
+                );
+                values.push(truthy);
+                nulls.push(false);
+            }
             (Self::Binary { values, nulls }, CellValue::Binary(v)) => {
                 values.push(v);
                 nulls.push(false);
@@ -165,43 +339,23 @@ impl TypedColumnLane {
                 values.push(String::new());
                 nulls.push(true);
             }
-            (Self::Text { values, nulls }, other) => {
-                values.push(other.display_text());
+            (
+                Self::Text { values, nulls },
+                CellValue::Text(s)
+                | CellValue::Decimal(s)
+                | CellValue::Timestamp(s)
+                | CellValue::Json(s),
+            ) => {
+                values.push(s);
                 nulls.push(false);
             }
             (lane, other) => {
-                // Graceful fallback if driver emits mixed-type SQLite value into a typed column.
-                match lane {
-                    Self::Int64 { values, nulls } => {
-                        values.push(other.display_text().parse::<i64>().unwrap_or(0));
-                        nulls.push(other.is_null());
-                    }
-                    Self::Float64 { values, nulls } => {
-                        values.push(other.display_text().parse::<f64>().unwrap_or(0.0));
-                        nulls.push(other.is_null());
-                    }
-                    Self::Bool { values, nulls } => {
-                        let truthy = match &other {
-                            CellValue::Bool(v) => *v,
-                            CellValue::Int64(v) => *v != 0,
-                            CellValue::Float64(v) => *v != 0.0 && !v.is_nan(),
-                            CellValue::Text(s) | CellValue::Decimal(s) => matches!(
-                                s.trim().to_ascii_lowercase().as_str(),
-                                "true" | "t" | "1" | "yes"
-                            ),
-                            _ => false,
-                        };
-                        values.push(truthy);
-                        nulls.push(other.is_null());
-                    }
-                    Self::Binary { values, nulls } => {
-                        values.push(other.display_text().into_bytes());
-                        nulls.push(other.is_null());
-                    }
-                    Self::Text { values, nulls } => {
-                        values.push(other.display_text());
-                        nulls.push(other.is_null());
-                    }
+                // Dynamically typed engines (SQLite) or computed expressions (e.g., BLOB or Int64
+                // in an untyped column): widen to `Mixed` so values are never silently zeroed
+                // or truncated to a 16-byte preview.
+                lane.widen_to_mixed();
+                if let Self::Mixed { values } = lane {
+                    values.push(other);
                 }
             }
         }
@@ -215,6 +369,7 @@ impl TypedColumnLane {
             | Self::Bool { nulls, .. }
             | Self::Text { nulls, .. }
             | Self::Binary { nulls, .. } => nulls.len(),
+            Self::Mixed { values } => values.len(),
         }
     }
 
@@ -267,6 +422,7 @@ impl TypedColumnLane {
                     })
                 }
             }
+            Self::Mixed { values } => values.get(row).cloned(),
         }
     }
 
@@ -283,6 +439,7 @@ impl TypedColumnLane {
             Self::Binary { values, nulls } => {
                 values.iter().map(Vec::len).sum::<usize>() + nulls.len()
             }
+            Self::Mixed { values } => values.iter().map(CellValue::approx_bytes).sum(),
         }
     }
 }

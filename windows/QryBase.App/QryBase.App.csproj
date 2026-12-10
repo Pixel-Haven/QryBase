@@ -12,6 +12,7 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <PublishAot>true</PublishAot>
     <Platforms>x64;ARM64</Platforms>
+    <RuntimeIdentifiers>win-x64;win-arm64</RuntimeIdentifiers>
     <ApplicationIcon>..\..\brand\icons\generated\QryBase.ico</ApplicationIcon>
   </PropertyGroup>
 
@@ -20,9 +21,15 @@
     <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.26100.1742" />
   </ItemGroup>
 
+  <PropertyGroup>
+    <QbFfiNativePath Condition="'$(Platform)' == 'ARM64' and Exists('..\..\target\aarch64-pc-windows-msvc\release\qb_ffi.dll')">..\..\target\aarch64-pc-windows-msvc\release\qb_ffi.dll</QbFfiNativePath>
+    <QbFfiNativePath Condition="'$(QbFfiNativePath)' == '' and '$(Platform)' == 'x64' and Exists('..\..\target\x86_64-pc-windows-msvc\release\qb_ffi.dll')">..\..\target\x86_64-pc-windows-msvc\release\qb_ffi.dll</QbFfiNativePath>
+    <QbFfiNativePath Condition="'$(QbFfiNativePath)' == '' and Exists('..\..\target\release\qb_ffi.dll')">..\..\target\release\qb_ffi.dll</QbFfiNativePath>
+  </PropertyGroup>
+
   <ItemGroup>
     <Content Include="Assets\*.png" />
-    <Content Include="..\..\target\release\qb_ffi.dll" Condition="Exists('..\..\target\release\qb_ffi.dll')">
+    <Content Include="$(QbFfiNativePath)" Condition="'$(QbFfiNativePath)' != ''">
       <Link>qb_ffi.dll</Link>
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>

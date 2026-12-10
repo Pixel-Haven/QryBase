@@ -525,6 +525,7 @@
           "400": { "$ref": "#/components/responses/ProblemError" },
           "401": { "$ref": "#/components/responses/ProblemError" },
           "403": { "$ref": "#/components/responses/ProblemError" },
+          "404": { "$ref": "#/components/responses/ProblemError" },
           "409": { "$ref": "#/components/responses/ProblemError" },
           "413": { "$ref": "#/components/responses/ProblemError" },
           "422": { "$ref": "#/components/responses/ProblemError" },
@@ -540,7 +541,10 @@
         "tags": ["Sync"],
         "summary": "Report device key-verification stop state for a team scope",
         "operationId": "setTeamScopeStopped",
-        "security": [{ "bearerAuth": [] }],
+        "security": [{ "bearerAuth": [], "dpopProof": [] }],
+        "parameters": [
+          { "$ref": "#/components/parameters/DPoPParam" }
+        ],
         "requestBody": {
           "required": true,
           "content": {
@@ -558,21 +562,27 @@
               }
             }
           },
+          "400": { "$ref": "#/components/responses/ProblemError" },
           "401": { "$ref": "#/components/responses/ProblemError" },
           "403": { "$ref": "#/components/responses/ProblemError" },
-          "404": { "$ref": "#/components/responses/ProblemError" }
+          "404": { "$ref": "#/components/responses/ProblemError" },
+          "429": { "$ref": "#/components/responses/RateLimitedError" }
         }
       },
       "delete": {
         "tags": ["Sync"],
         "summary": "Clear device key-verification stop state for a team scope",
         "operationId": "clearTeamScopeStopped",
-        "security": [{ "bearerAuth": [] }],
+        "security": [{ "bearerAuth": [], "dpopProof": [] }],
+        "parameters": [
+          { "$ref": "#/components/parameters/DPoPParam" }
+        ],
         "responses": {
           "204": { "description": "Stop state cleared" },
           "401": { "$ref": "#/components/responses/ProblemError" },
           "403": { "$ref": "#/components/responses/ProblemError" },
-          "404": { "$ref": "#/components/responses/ProblemError" }
+          "404": { "$ref": "#/components/responses/ProblemError" },
+          "429": { "$ref": "#/components/responses/RateLimitedError" }
         }
       }
     },

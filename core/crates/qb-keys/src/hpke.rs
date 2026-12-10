@@ -8,7 +8,7 @@ use aws_lc_rs::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
 use aws_lc_rs::agreement::{self, EphemeralPrivateKey, PrivateKey, UnparsedPublicKey, X25519};
 use aws_lc_rs::hkdf::{HKDF_SHA256, KeyType, Salt};
 use qb_core::{ErrorCode, QbError, QbResult};
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 const KEM_SUITE_ID: &[u8] = b"KEM\x00\x20";
 const HPKE_SUITE_ID: &[u8] = b"HPKE\x00\x20\x00\x01\x00\x02";
@@ -101,8 +101,9 @@ pub fn seal_base(
     result
 }
 
-/// Deterministic HPKE Base Mode seal using a caller-supplied ephemeral X25519 secret (for KAT vectors).
-pub fn seal_base_deterministic(
+/// Deterministic HPKE Base Mode seal using a caller-supplied ephemeral X25519 secret (test KAT vectors only).
+#[cfg(test)]
+pub(crate) fn seal_base_deterministic(
     ephemeral_secret: &[u8; 32],
     recipient_pub: &[u8; 32],
     info: &[u8],
@@ -127,13 +128,14 @@ pub fn seal_base_deterministic(
 }
 
 /// Single-shot HPKE Base Mode open (`DHKEM(X25519, HKDF-SHA256)`, `HKDF-SHA256`, `AES-256-GCM`).
+/// Returns a [`Zeroizing<Vec<u8>>`] so unwrapped key material is scrubbed automatically on drop.
 pub fn open_base(
     recipient: &X25519Keypair,
     enc: &[u8; 32],
     info: &[u8],
     aad: &[u8],
     ciphertext: &[u8],
-) -> QbResult<Vec<u8>> {
+) -> QbResult<Zeroizing<Vec<u8>>> {
     let priv_key = PrivateKey::from_private_key(&X25519, recipient.secret_bytes())
         .map_err(|_| QbError::new(ErrorCode::CryptoFailed, "invalid recipient X25519 key"))?;
     let peer = UnparsedPublicKey::new(&X25519, enc);
@@ -178,7 +180,7 @@ pub fn open_base(
     };
     let plain_len = plain.len();
     buf.truncate(plain_len);
-    Ok(buf)
+    Ok(Zeroizing::new(buf))
 }
 
 fn seal_from_dh(
@@ -345,7 +347,7 @@ mod tests {
 
         let ct = seal_base(recipient.public_bytes(), info, aad, &secret_scope_key).unwrap();
         let opened = open_base(&recipient, &ct.enc, info, aad, &ct.ciphertext).unwrap();
-        assert_eq!(opened, secret_scope_key);
+        assert_eq!(opened.as_slice(), secret_scope_key);
 
         // Wrong AAD must fail AEAD verification.
         assert!(open_base(&recipient, &ct.enc, info, b"tampered-aad", &ct.ciphertext).is_err());
@@ -367,9 +369,19 @@ mod tests {
             hex_to_bytes("3948cfe0ad1ddb695d780e59077195da6c56506b027329794ab02bca80815c4d");
         let expected_enc =
             hex_to_bytes("37fda3567bdbd628e88668c3c8d7e97d1d1253b6d4ea6d44c150f741f1bf4431");
+        let expected_shared_secret =
+            hex_to_bytes("fe0e18c9f024ce43799ae393c7e8fe8fce9d218875e8227b0187c04e7d2ea1fc");
 
         let recipient = X25519Keypair::from_secret(KeyBytes32::new(sk_r)).unwrap();
         assert_eq!(recipient.public_bytes(), expected_pk_r.as_slice());
+
+        // Independently verify RFC 9180 Appendix A.1.1 shared_secret derivation!
+        let eph_priv = PrivateKey::from_private_key(&X25519, &sk_e).unwrap();
+        let peer = UnparsedPublicKey::new(&X25519, recipient.public_bytes());
+        let dh = agreement::agree(&eph_priv, peer, (), |s| Ok::<_, ()>(s.to_vec())).unwrap();
+        let enc_arr: [u8; 32] = expected_enc.as_slice().try_into().unwrap();
+        let shared = extract_and_expand(&dh, &enc_arr, recipient.public_bytes()).unwrap();
+        assert_eq!(shared.as_slice(), expected_shared_secret.as_slice());
 
         let info = hex_to_bytes("4f6465206f6e2061204772656369616e2055726e");
         let aad = hex_to_bytes("436f756e742d30");
@@ -380,6 +392,6 @@ mod tests {
         assert_eq!(sealed.enc.as_slice(), expected_enc.as_slice());
 
         let opened = open_base(&recipient, &sealed.enc, &info, &aad, &sealed.ciphertext).unwrap();
-        assert_eq!(opened, pt);
+        assert_eq!(opened.as_slice(), pt.as_slice());
     }
 }

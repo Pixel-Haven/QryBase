@@ -2,6 +2,7 @@
 name = "qrybase-linux"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.89"
 license = "Apache-2.0"
 description = "Native Linux GTK 4 + libadwaita desktop client directly linking qrybase-core."
 
@@ -13,3 +14,10 @@ qb-driver-sqlite = { path = "../../../core/crates/drivers/sqlite" }
 qb-export = { path = "../../../core/crates/qb-export" }
 qb-session = { path = "../../../core/crates/qb-session" }
 qb-sql = { path = "../../../core/crates/qb-sql" }
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"

@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/pixelhaven/qrybase/cloud/internal/api"
@@ -26,6 +27,7 @@ var (
 	ErrDeviceLimitReached = errors.New("account device limit reached")
 	ErrInvalidKey         = errors.New("invalid base64url 32-byte public key")
 	ErrInvalidInput       = errors.New("invalid device fields")
+	ErrConflict           = errors.New("device key or key_device_id is already registered to another active device")
 )
 
 func isValidPlatform(p api.Platform) bool {
@@ -35,6 +37,14 @@ func isValidPlatform(p api.Platform) bool {
 	default:
 		return false
 	}
+}
+
+func mapDevicePGError(err error) error {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+		return ErrConflict
+	}
+	return err
 }
 
 // Service manages device registration, updates, and revocation.
@@ -79,13 +89,27 @@ func (s *Service) Register(ctx context.Context, accountID uuid.UUID, req api.Reg
 	if !isValidPlatform(req.Platform) {
 		return api.Device{}, fmt.Errorf("%w: unsupported platform %q", ErrInvalidInput, req.Platform)
 	}
+	if req.InstallId == uuid.Nil {
+		return api.Device{}, fmt.Errorf("%w: install_id must be a non-nil UUID", ErrInvalidInput)
+	}
+	if req.KeyDeviceId != nil && *req.KeyDeviceId == uuid.Nil {
+		return api.Device{}, fmt.Errorf("%w: key_device_id must be a non-nil UUID", ErrInvalidInput)
+	}
 	name := strings.TrimSpace(req.Name)
 	if len(name) == 0 || len(name) > 120 {
 		return api.Device{}, fmt.Errorf("%w: name must be 1..120 characters", ErrInvalidInput)
 	}
 	machineIDHash := strings.TrimSpace(req.MachineIdHash)
-	if len(machineIDHash) == 0 || len(machineIDHash) > 128 {
-		return api.Device{}, fmt.Errorf("%w: machine_id_hash must be 1..128 characters", ErrInvalidInput)
+	if len(machineIDHash) < 16 || len(machineIDHash) > 128 {
+		return api.Device{}, fmt.Errorf("%w: machine_id_hash must be 16..128 characters", ErrInvalidInput)
+	}
+	appVersion := strings.TrimSpace(req.AppVersion)
+	if len(appVersion) == 0 || len(appVersion) > 64 {
+		return api.Device{}, fmt.Errorf("%w: app_version must be 1..64 characters", ErrInvalidInput)
+	}
+	osVersion := strings.TrimSpace(req.OsVersion)
+	if len(osVersion) == 0 || len(osVersion) > 64 {
+		return api.Device{}, fmt.Errorf("%w: os_version must be 1..64 characters", ErrInvalidInput)
 	}
 	if err := validateOptionalKey32(req.DskPublicKey); err != nil {
 		return api.Device{}, err
@@ -151,12 +175,12 @@ func (s *Service) Register(ctx context.Context, accountID uuid.UUID, req api.Reg
 		RETURNING id, machine_id_hash, install_id, platform, name, app_version, os_version,
 		          key_device_id, dsk_public_key, dek_public_key, revoked_at, created_at, last_seen_at
 	`, accountID, machineIDHash, req.InstallId, string(req.Platform),
-		name, strings.TrimSpace(req.AppVersion), strings.TrimSpace(req.OsVersion),
+		name, appVersion, osVersion,
 		req.KeyDeviceId, req.DskPublicKey, req.DekPublicKey)
 
 	dev, err := scanDevice(row)
 	if err != nil {
-		return api.Device{}, fmt.Errorf("upsert device: %w", err)
+		return api.Device{}, fmt.Errorf("upsert device: %w", mapDevicePGError(err))
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return api.Device{}, err
@@ -175,7 +199,10 @@ func (s *Service) Register(ctx context.Context, accountID uuid.UUID, req api.Reg
 }
 
 // Update updates mutable metadata or Suite qb1 device public keys.
-func (s *Service) Update(ctx context.Context, accountID, deviceID uuid.UUID, req api.UpdateDeviceRequest) (api.Device, error) {
+func (s *Service) Update(ctx context.Context, accountID, deviceID uuid.UUID, req api.UpdateDeviceRequest, ip *netip.Addr) (api.Device, error) {
+	if req.KeyDeviceId != nil && *req.KeyDeviceId == uuid.Nil {
+		return api.Device{}, fmt.Errorf("%w: key_device_id must be a non-nil UUID", ErrInvalidInput)
+	}
 	var trimmedName *string
 	if req.Name != nil {
 		n := strings.TrimSpace(*req.Name)
@@ -183,6 +210,22 @@ func (s *Service) Update(ctx context.Context, accountID, deviceID uuid.UUID, req
 			return api.Device{}, fmt.Errorf("%w: name must be 1..120 characters", ErrInvalidInput)
 		}
 		trimmedName = &n
+	}
+	var trimmedAppVer *string
+	if req.AppVersion != nil {
+		v := strings.TrimSpace(*req.AppVersion)
+		if len(v) == 0 || len(v) > 64 {
+			return api.Device{}, fmt.Errorf("%w: app_version must be 1..64 characters", ErrInvalidInput)
+		}
+		trimmedAppVer = &v
+	}
+	var trimmedOSVer *string
+	if req.OsVersion != nil {
+		v := strings.TrimSpace(*req.OsVersion)
+		if len(v) == 0 || len(v) > 64 {
+			return api.Device{}, fmt.Errorf("%w: os_version must be 1..64 characters", ErrInvalidInput)
+		}
+		trimmedOSVer = &v
 	}
 	if err := validateOptionalKey32(req.DskPublicKey); err != nil {
 		return api.Device{}, err
@@ -203,7 +246,7 @@ func (s *Service) Update(ctx context.Context, accountID, deviceID uuid.UUID, req
 		WHERE id = $1 AND account_id = $2 AND revoked_at IS NULL
 		RETURNING id, machine_id_hash, install_id, platform, name, app_version, os_version,
 		          key_device_id, dsk_public_key, dek_public_key, revoked_at, created_at, last_seen_at
-	`, deviceID, accountID, trimmedName, req.AppVersion, req.OsVersion,
+	`, deviceID, accountID, trimmedName, trimmedAppVer, trimmedOSVer,
 		req.KeyDeviceId, req.DskPublicKey, req.DekPublicKey)
 
 	dev, err := scanDevice(row)
@@ -211,8 +254,19 @@ func (s *Service) Update(ctx context.Context, accountID, deviceID uuid.UUID, req
 		return api.Device{}, ErrNotFound
 	}
 	if err != nil {
-		return api.Device{}, fmt.Errorf("update device: %w", err)
+		return api.Device{}, fmt.Errorf("update device: %w", mapDevicePGError(err))
 	}
+	_ = s.audit.Record(ctx, audit.Event{
+		ActorAccountID: &accountID,
+		ActorDeviceID:  &deviceID,
+		Action:         "device.updated",
+		TargetType:     "device",
+		TargetID:       deviceID.String(),
+		Metadata: map[string]any{
+			"keys_updated": req.DskPublicKey != nil || req.DekPublicKey != nil || req.KeyDeviceId != nil,
+		},
+		IP: ip,
+	})
 	return dev, nil
 }
 
@@ -304,11 +358,24 @@ func (s *Service) GetActive(ctx context.Context, accountID, deviceID uuid.UUID) 
 }
 
 func validateOptionalKey32(k *string) error {
-	if k == nil || *k == "" {
+	if k == nil {
 		return nil
 	}
-	raw, err := base64.RawURLEncoding.DecodeString(*k)
+	if len(*k) != 43 {
+		return ErrInvalidKey
+	}
+	raw, err := base64.RawURLEncoding.Strict().DecodeString(*k)
 	if err != nil || len(raw) != ed25519.PublicKeySize {
+		return ErrInvalidKey
+	}
+	allZero := true
+	for _, b := range raw {
+		if b != 0 {
+			allZero = false
+			break
+		}
+	}
+	if allZero {
 		return ErrInvalidKey
 	}
 	return nil

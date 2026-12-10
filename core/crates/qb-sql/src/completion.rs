@@ -55,7 +55,22 @@ pub fn complete_sql(
     }
     let prefix_src = src.get(..safe_end).unwrap_or("");
     let tokens = tokenize(prefix_src, dialect);
-    let aliases = extract_table_aliases(src, dialect);
+
+    // Do not fire spurious autocomplete popups while typing inside comments or string literals.
+    if let Some(last_raw) = tokens.last()
+        && matches!(
+            last_raw.kind,
+            SqlTokenKind::Comment | SqlTokenKind::StringLiteral
+        )
+    {
+        return Vec::new();
+    }
+
+    // Scope table alias extraction to the current SQL statement so aliases from other statements
+    // in a multi-statement editor script do not leak across statements.
+    let current_stmt = crate::splitter::statement_at_cursor(src, safe_end, dialect);
+    let alias_src = current_stmt.as_ref().map_or(src, |s| s.text.as_str());
+    let aliases = extract_table_aliases(alias_src, dialect);
 
     // Determine the partial word being typed and the preceding non-whitespace token.
     let mut partial = "";
@@ -77,6 +92,13 @@ pub fn complete_sql(
                 if non_ws.len() >= 2 {
                     dot_qualifier = Some(non_ws[non_ws.len() - 2].slice(prefix_src));
                 }
+            } else if matches!(
+                last.kind,
+                SqlTokenKind::Punctuation | SqlTokenKind::Operator
+            ) {
+                // Immediately after `,`, `(`, `=`, `+`, etc. with no trailing space:
+                // treat `partial` as empty so completions still trigger cleanly.
+                prev_non_ws = last.slice(prefix_src);
             } else {
                 partial = last.slice(prefix_src);
                 if non_ws.len() >= 3 && non_ws[non_ws.len() - 2].slice(prefix_src) == "." {
@@ -96,24 +118,48 @@ pub fn complete_sql(
         let clean_qual = qual.trim_matches(['"', '`', '[', ']']);
         let qual_lc = clean_qual.to_ascii_lowercase();
         let resolved_table = aliases.get(&qual_lc).map(String::as_str);
-        let has_exact_match = tables.iter().any(|t| {
-            resolved_table.is_some_and(|rt| t.name.eq_ignore_ascii_case(rt))
-                || t.name.eq_ignore_ascii_case(clean_qual)
-        });
-        for table in tables {
-            let matches_exact = resolved_table.is_some_and(|t| table.name.eq_ignore_ascii_case(t))
-                || table.name.eq_ignore_ascii_case(clean_qual);
-            let matches_prefix =
-                !has_exact_match && table.name.to_ascii_lowercase().starts_with(&qual_lc);
-            if matches_exact || matches_prefix {
-                for col in &table.columns {
-                    if let Some(score) = fuzzy_score(&col.name, partial) {
-                        items.push(CompletionItem {
-                            label: col.name.clone(),
-                            detail: Some(format!("{} ({})", col.data_type, table.name)),
-                            kind: CompletionKind::Column,
-                            score: score + 200,
-                        });
+        // Check if qualifier matches a schema name (`SELECT * FROM public.`).
+        let schema_tables: Vec<&TableInfo> = tables
+            .iter()
+            .filter(|t| !t.schema.is_empty() && t.schema.eq_ignore_ascii_case(clean_qual))
+            .collect();
+        if resolved_table.is_none()
+            && !tables
+                .iter()
+                .any(|t| t.name.eq_ignore_ascii_case(clean_qual))
+            && !schema_tables.is_empty()
+        {
+            for table in schema_tables {
+                if let Some(score) = fuzzy_score(&table.name, partial) {
+                    items.push(CompletionItem {
+                        label: table.name.clone(),
+                        detail: Some(format!("{}.{}", table.schema, table.name)),
+                        kind: CompletionKind::Table,
+                        score: score + 300,
+                    });
+                }
+            }
+        } else {
+            let has_exact_match = tables.iter().any(|t| {
+                resolved_table.is_some_and(|rt| t.name.eq_ignore_ascii_case(rt))
+                    || t.name.eq_ignore_ascii_case(clean_qual)
+            });
+            for table in tables {
+                let matches_exact = resolved_table
+                    .is_some_and(|t| table.name.eq_ignore_ascii_case(t))
+                    || table.name.eq_ignore_ascii_case(clean_qual);
+                let matches_prefix =
+                    !has_exact_match && table.name.to_ascii_lowercase().starts_with(&qual_lc);
+                if matches_exact || matches_prefix {
+                    for col in &table.columns {
+                        if let Some(score) = fuzzy_score(&col.name, partial) {
+                            items.push(CompletionItem {
+                                label: col.name.clone(),
+                                detail: Some(format!("{} ({})", col.data_type, table.name)),
+                                kind: CompletionKind::Column,
+                                score: score + 200,
+                            });
+                        }
                     }
                 }
             }
@@ -175,10 +221,13 @@ fn extract_table_aliases(
     let mut i = 0;
     while i + 2 < non_ws.len() {
         let kw = non_ws[i].slice(src);
-        if kw.eq_ignore_ascii_case("FROM") || kw.eq_ignore_ascii_case("JOIN") {
+        if kw.eq_ignore_ascii_case("FROM")
+            || kw.eq_ignore_ascii_case("JOIN")
+            || kw.eq_ignore_ascii_case("UPDATE")
+        {
             let mut tbl_idx = i + 1;
-            // Handle schema-qualified table names like `FROM public.users u`.
-            if tbl_idx + 2 < non_ws.len() && non_ws[tbl_idx + 1].slice(src) == "." {
+            // Handle 2-part (`public.users u`) and 3-part (`db.public.users u`) table names.
+            while tbl_idx + 2 < non_ws.len() && non_ws[tbl_idx + 1].slice(src) == "." {
                 tbl_idx += 2;
             }
             if tbl_idx + 1 >= non_ws.len() {

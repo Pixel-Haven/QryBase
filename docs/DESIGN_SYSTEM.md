@@ -33,7 +33,7 @@
   --qb-dark-hover:        #2A2A2A; /* Subtle row/button hover */
   --qb-dark-border:       #333333; /* 1px crisp neutral hairline divider */
   --qb-dark-text:         #E5E5E5; /* Primary UI & grid ink */
-  --qb-dark-muted:        #8E8E93; /* Secondary labels, SQL types, metadata */
+  --qb-dark-muted:        #8E8E8E; /* Secondary labels, SQL types, metadata (pure neutral R=G=B) */
   --qb-dark-null:         #555555; /* Muted NULL / EMPTY cell placeholders */
 
   /* Pure Neutral Light Mode (R = G = B) */
