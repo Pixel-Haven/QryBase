@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" fill="none">
+  <title>QryBase Monochrome Glyph — Concept B</title>
+  <!-- Top isometric hollow ring -->
+  <path d="M 32 8 L 54 20.5 L 32 33 L 10 20.5 Z"
+        stroke="currentColor" stroke-width="4.5" stroke-linejoin="round"/>
+  <!-- Middle stacked tier chevron -->
+  <path d="M 10 31.5 L 32 44 L 44.5 36.8"
+        stroke="currentColor" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- Bottom stacked tier chevron -->
+  <path d="M 10 42.5 L 32 55 L 40.5 50.2"
+        stroke="currentColor" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- Q Query Beam tail -->
+  <path d="M 38 39 L 55 51"
+        stroke="currentColor" stroke-width="5.2" stroke-linecap="round"/>
+</svg>
