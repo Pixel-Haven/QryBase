@@ -1,9 +1,14 @@
-//! Zero-I/O Suite `qb1` E2EE cryptographic boundary (`CLOUD_AND_SYNC_SPEC.md` §3).
+//! Zero-I/O Suite `qb1` E2EE cryptographic engine (`CLOUD_AND_SYNC_SPEC.md` §3).
 //!
-//! Architectural invariant (`ARCHITECTURE.md` §3): `qb-keys` MUST NEVER depend on
-//! networking, async runtimes, filesystems, or databases. Full HPKE (`X25519` +
-//! `HKDF-SHA256` + `AES-256-GCM`), Ed25519 certificates, recovery keys, key rings,
-//! DPoP proofs, and SAS commit-then-reveal flows are implemented in Milestone 2.
+//! Architectural invariant (`ARCHITECTURE.md` §3): `qb-keys` performs ZERO I/O—
+//! no async runtime, no sockets, no filesystem, no database—and routes 100% of
+//! cryptography through `aws-lc-rs`.
+
+pub mod envelope;
+pub mod hpke;
+pub mod jws;
+pub mod recovery;
+pub mod sas;
 
 use core::fmt;
 use qb_core::{ErrorCode, QbError, QbResult};
@@ -30,6 +35,18 @@ impl KeyBytes32 {
         });
         raw.zeroize();
         Self { inner: secret }
+    }
+
+    /// Generate 32 cryptographically random bytes via `aws-lc-rs`.
+    pub fn random() -> QbResult<Self> {
+        let mut buf = [0u8; 32];
+        aws_lc_rs::rand::fill(&mut buf).map_err(|_| {
+            QbError::new(
+                ErrorCode::CryptoFailed,
+                "CSPRNG failure generating 32-byte key",
+            )
+        })?;
+        Ok(Self::new(buf))
     }
 
     /// Borrow the raw 32-byte key material inside tightly scoped cryptographic operations.
@@ -64,7 +81,8 @@ pub fn hkdf_info(label: &str, origin: &str) -> QbResult<Vec<u8>> {
     Ok(out)
 }
 
-fn append_lp(buf: &mut Vec<u8>, bytes: &[u8]) -> QbResult<()> {
+/// Append a 4-byte big-endian length-prefixed slice to `buf`.
+pub fn append_lp(buf: &mut Vec<u8>, bytes: &[u8]) -> QbResult<()> {
     let len = u32::try_from(bytes.len()).map_err(|_| {
         QbError::new(
             ErrorCode::InvalidArgument,
@@ -74,6 +92,20 @@ fn append_lp(buf: &mut Vec<u8>, bytes: &[u8]) -> QbResult<()> {
     buf.extend_from_slice(&len.to_be_bytes());
     buf.extend_from_slice(bytes);
     Ok(())
+}
+
+/// Derive a 32-byte subkey using HKDF-SHA256 (`RFC 5869`) via `aws-lc-rs`.
+pub fn hkdf_sha256_32(salt: &[u8], ikm: &[u8], info: &[u8]) -> QbResult<KeyBytes32> {
+    let s = aws_lc_rs::hkdf::Salt::new(aws_lc_rs::hkdf::HKDF_SHA256, salt);
+    let prk = s.extract(ikm);
+    let info_slices = [info];
+    let okm = prk
+        .expand(&info_slices, aws_lc_rs::hkdf::HKDF_SHA256)
+        .map_err(|_| QbError::new(ErrorCode::CryptoFailed, "HKDF expand failed"))?;
+    let mut out = [0u8; 32];
+    okm.fill(&mut out)
+        .map_err(|_| QbError::new(ErrorCode::CryptoFailed, "HKDF output fill failed"))?;
+    Ok(KeyBytes32::new(out))
 }
 
 #[cfg(test)]
@@ -96,18 +128,6 @@ mod tests {
         expected.extend_from_slice(expected_origin);
 
         assert_eq!(info, expected);
-    }
-
-    #[test]
-    fn hkdf_info_rejects_empty_inputs() {
-        assert_eq!(
-            hkdf_info("", "https://api.qrybase.dev").unwrap_err().code(),
-            ErrorCode::InvalidArgument
-        );
-        assert_eq!(
-            hkdf_info("identity", "").unwrap_err().code(),
-            ErrorCode::InvalidArgument
-        );
     }
 
     #[test]

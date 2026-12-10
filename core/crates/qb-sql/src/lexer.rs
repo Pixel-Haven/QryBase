@@ -1,0 +1,466 @@
+use qb_core::EngineKind;
+use serde::{Deserialize, Serialize};
+
+/// SQL dialect affecting quoting, comments, and batch delimiters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SqlDialect {
+    #[default]
+    Postgres,
+    Mysql,
+    Sqlite,
+    Duckdb,
+    Mssql,
+    Clickhouse,
+}
+
+impl From<EngineKind> for SqlDialect {
+    fn from(engine: EngineKind) -> Self {
+        match engine {
+            EngineKind::Mysql => Self::Mysql,
+            EngineKind::Sqlite => Self::Sqlite,
+            EngineKind::Duckdb => Self::Duckdb,
+            EngineKind::Mssql => Self::Mssql,
+            EngineKind::Clickhouse => Self::Clickhouse,
+            _ => Self::Postgres,
+        }
+    }
+}
+
+/// Syntax-highlighting token category mapped directly to native editors (`window_abi`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[repr(u8)]
+#[serde(rename_all = "snake_case")]
+pub enum SqlTokenKind {
+    Whitespace = 0,
+    Keyword = 1,
+    Function = 2,
+    Identifier = 3,
+    StringLiteral = 4,
+    NumberLiteral = 5,
+    Comment = 6,
+    Operator = 7,
+    Punctuation = 8,
+    Parameter = 9,
+}
+
+/// Token with both UTF-8 byte offsets and UTF-16 code-unit spans (for AppKit/Direct2D).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SqlToken {
+    pub kind: SqlTokenKind,
+    pub byte_start: usize,
+    pub byte_end: usize,
+    pub utf16_start: usize,
+    pub utf16_len: usize,
+}
+
+impl SqlToken {
+    #[must_use]
+    pub fn slice<'a>(&self, src: &'a str) -> &'a str {
+        src.get(self.byte_start..self.byte_end).unwrap_or("")
+    }
+}
+
+const KEYWORDS: &[&str] = &[
+    "ADD",
+    "ALL",
+    "ALTER",
+    "AND",
+    "AS",
+    "ASC",
+    "BEGIN",
+    "BETWEEN",
+    "BY",
+    "CASE",
+    "CAST",
+    "CHECK",
+    "COALESCE",
+    "COLUMN",
+    "COMMIT",
+    "CONFLICT",
+    "CONSTRAINT",
+    "CREATE",
+    "CROSS",
+    "CURRENT_DATE",
+    "CURRENT_TIMESTAMP",
+    "DATABASE",
+    "DEFAULT",
+    "DELETE",
+    "DESC",
+    "DISTINCT",
+    "DO",
+    "DROP",
+    "ELSE",
+    "END",
+    "EXCEPT",
+    "EXISTS",
+    "EXPLAIN",
+    "FALSE",
+    "FETCH",
+    "FILTER",
+    "FOR",
+    "FOREIGN",
+    "FROM",
+    "FULL",
+    "FUNCTION",
+    "GRANT",
+    "GROUP",
+    "HAVING",
+    "IF",
+    "ILIKE",
+    "IN",
+    "INDEX",
+    "INNER",
+    "INSERT",
+    "INTERSECT",
+    "INTO",
+    "IS",
+    "JOIN",
+    "KEY",
+    "LEFT",
+    "LIKE",
+    "LIMIT",
+    "NOT",
+    "NULL",
+    "OFFSET",
+    "ON",
+    "OR",
+    "ORDER",
+    "OUTER",
+    "OVER",
+    "PARTITION",
+    "PRIMARY",
+    "REFERENCES",
+    "RETURNING",
+    "REVOKE",
+    "RIGHT",
+    "ROLLBACK",
+    "SCHEMA",
+    "SELECT",
+    "SET",
+    "SHOW",
+    "TABLE",
+    "THEN",
+    "TRANSACTION",
+    "TRUE",
+    "TRUNCATE",
+    "UNION",
+    "UNIQUE",
+    "UPDATE",
+    "USING",
+    "VALUES",
+    "VIEW",
+    "WHEN",
+    "WHERE",
+    "WITH",
+];
+
+const BUILTIN_FUNCTIONS: &[&str] = &[
+    "AVG",
+    "COUNT",
+    "MAX",
+    "MIN",
+    "SUM",
+    "NOW",
+    "LOWER",
+    "UPPER",
+    "TRIM",
+    "SUBSTRING",
+    "CONCAT",
+    "COALESCE",
+    "NULLIF",
+    "JSON_AGG",
+    "JSONB_BUILD_OBJECT",
+    "DATE_TRUNC",
+    "EXTRACT",
+    "ROW_NUMBER",
+    "RANK",
+    "DENSE_RANK",
+    "UUIDV7",
+];
+
+/// Tokenize SQL text cleanly with dialect-specific quoting, comments, and UTF-16 spans.
+#[must_use]
+pub fn tokenize(src: &str, dialect: SqlDialect) -> Vec<SqlToken> {
+    let bytes = src.as_bytes();
+    let len = bytes.len();
+    let mut i = 0usize;
+    let mut utf16_pos = 0usize;
+    let mut tokens = Vec::new();
+
+    while i < len {
+        let start = i;
+        let utf16_start = utf16_pos;
+        let b = bytes[i];
+
+        let kind = if b.is_ascii_whitespace() {
+            while i < len && bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            SqlTokenKind::Whitespace
+        } else if b == b'-' && i + 1 < len && bytes[i + 1] == b'-' {
+            i += 2;
+            while i < len && bytes[i] != b'\n' {
+                i += 1;
+            }
+            SqlTokenKind::Comment
+        } else if dialect == SqlDialect::Mysql && b == b'#' {
+            i += 1;
+            while i < len && bytes[i] != b'\n' {
+                i += 1;
+            }
+            SqlTokenKind::Comment
+        } else if b == b'/' && i + 1 < len && bytes[i + 1] == b'*' {
+            i += 2;
+            let mut depth = 1usize;
+            while i < len && depth > 0 {
+                if bytes[i] == b'/' && i + 1 < len && bytes[i + 1] == b'*' {
+                    depth += 1;
+                    i += 2;
+                } else if bytes[i] == b'*' && i + 1 < len && bytes[i + 1] == b'/' {
+                    depth -= 1;
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            SqlTokenKind::Comment
+        } else if b == b'\'' {
+            i += 1;
+            while i < len {
+                if bytes[i] == b'\'' {
+                    i += 1;
+                    if i < len && bytes[i] == b'\'' {
+                        i += 1;
+                        continue;
+                    }
+                    break;
+                }
+                if dialect == SqlDialect::Mysql && bytes[i] == b'\\' && i + 1 < len {
+                    i += 2;
+                    continue;
+                }
+                i += 1;
+            }
+            SqlTokenKind::StringLiteral
+        } else if b == b'"' {
+            i += 1;
+            while i < len {
+                if bytes[i] == b'"' {
+                    i += 1;
+                    if i < len && bytes[i] == b'"' {
+                        i += 1;
+                        continue;
+                    }
+                    break;
+                }
+                i += 1;
+            }
+            SqlTokenKind::Identifier
+        } else if dialect == SqlDialect::Mysql && b == b'`' {
+            i += 1;
+            while i < len {
+                if bytes[i] == b'`' {
+                    i += 1;
+                    if i < len && bytes[i] == b'`' {
+                        i += 1;
+                        continue;
+                    }
+                    break;
+                }
+                i += 1;
+            }
+            SqlTokenKind::Identifier
+        } else if dialect == SqlDialect::Mssql && b == b'[' {
+            i += 1;
+            while i < len && bytes[i] != b']' {
+                i += 1;
+            }
+            if i < len {
+                i += 1;
+            }
+            SqlTokenKind::Identifier
+        } else if dialect == SqlDialect::Postgres && b == b'$' {
+            if let Some(end_idx) = scan_dollar_quote(bytes, i) {
+                i = end_idx;
+                SqlTokenKind::StringLiteral
+            } else if i + 1 < len && bytes[i + 1].is_ascii_digit() {
+                i += 1;
+                while i < len && bytes[i].is_ascii_digit() {
+                    i += 1;
+                }
+                SqlTokenKind::Parameter
+            } else {
+                i += 1;
+                SqlTokenKind::Operator
+            }
+        } else if b == b'?' || (b == b':' && i + 1 < len && is_ident_start(bytes[i + 1])) {
+            i += 1;
+            while i < len && is_ident_continue(bytes[i]) {
+                i += 1;
+            }
+            SqlTokenKind::Parameter
+        } else if b.is_ascii_digit() {
+            if b == b'0' && i + 1 < len && (bytes[i + 1] == b'x' || bytes[i + 1] == b'X') {
+                i += 2;
+                while i < len && bytes[i].is_ascii_hexdigit() {
+                    i += 1;
+                }
+            } else {
+                while i < len && bytes[i].is_ascii_digit() {
+                    i += 1;
+                }
+                if i < len && bytes[i] == b'.' && i + 1 < len && bytes[i + 1].is_ascii_digit() {
+                    i += 1;
+                    while i < len && bytes[i].is_ascii_digit() {
+                        i += 1;
+                    }
+                }
+            }
+            SqlTokenKind::NumberLiteral
+        } else if is_ident_start(b) {
+            i += 1;
+            while i < len && is_ident_continue(bytes[i]) {
+                i += 1;
+            }
+            let word = src.get(start..i).unwrap_or("");
+            let upper = word.to_ascii_uppercase();
+            if is_keyword(&upper) {
+                SqlTokenKind::Keyword
+            } else if is_builtin_function(&upper) && next_non_ws_is_lparen(bytes, i) {
+                SqlTokenKind::Function
+            } else {
+                SqlTokenKind::Identifier
+            }
+        } else if matches!(b, b'(' | b')' | b',' | b';' | b'.') {
+            i += 1;
+            SqlTokenKind::Punctuation
+        } else if b.is_ascii() {
+            i += 1;
+            // Combine common 2-char SQL operators (`!=`, `<>`, `<=`, `>=`, `||`, `::`, `->`, `->>`).
+            if i < len
+                && matches!(
+                    (b, bytes[i]),
+                    (b'!', b'=')
+                        | (b'<', b'>')
+                        | (b'<', b'=')
+                        | (b'>', b'=')
+                        | (b'|', b'|')
+                        | (b':', b':')
+                        | (b'-', b'>')
+                )
+            {
+                i += 1;
+                if b == b'-' && i < len && bytes[i] == b'>' {
+                    i += 1;
+                }
+            }
+            SqlTokenKind::Operator
+        } else {
+            // Advance safely over multi-byte UTF-8 character boundary.
+            if let Some(ch) = src.get(i..).and_then(|s| s.chars().next()) {
+                i += ch.len_utf8();
+            } else {
+                i += 1;
+            }
+            SqlTokenKind::Identifier
+        };
+
+        let slice = src.get(start..i).unwrap_or("");
+        let utf16_len = slice.encode_utf16().count();
+        utf16_pos += utf16_len;
+
+        tokens.push(SqlToken {
+            kind,
+            byte_start: start,
+            byte_end: i,
+            utf16_start,
+            utf16_len,
+        });
+    }
+
+    tokens
+}
+
+fn scan_dollar_quote(bytes: &[u8], start: usize) -> Option<usize> {
+    let mut j = start + 1;
+    while j < bytes.len() && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_') {
+        j += 1;
+    }
+    if j >= bytes.len() || bytes[j] != b'$' {
+        return None;
+    }
+    let tag = &bytes[start..=j];
+    let mut k = j + 1;
+    while k + tag.len() <= bytes.len() {
+        if &bytes[k..k + tag.len()] == tag {
+            return Some(k + tag.len());
+        }
+        k += 1;
+    }
+    Some(bytes.len())
+}
+
+fn is_ident_start(b: u8) -> bool {
+    b.is_ascii_alphabetic() || b == b'_'
+}
+
+fn is_ident_continue(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_' || b == b'$'
+}
+
+fn next_non_ws_is_lparen(bytes: &[u8], mut i: usize) -> bool {
+    while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+        i += 1;
+    }
+    i < bytes.len() && bytes[i] == b'('
+}
+
+#[must_use]
+pub fn is_keyword(upper: &str) -> bool {
+    KEYWORDS.binary_search(&upper).is_ok()
+}
+
+fn is_builtin_function(upper: &str) -> bool {
+    BUILTIN_FUNCTIONS.contains(&upper)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tokenizes_postgres_dollar_quotes_and_utf16_spans() {
+        let sql = "SELECT '🚀' AS rocket, $tag$semi;colon$tag$ FROM users WHERE id = $1;";
+        let tokens = tokenize(sql, SqlDialect::Postgres);
+        let kinds: Vec<SqlTokenKind> = tokens
+            .iter()
+            .filter(|t| t.kind != SqlTokenKind::Whitespace)
+            .map(|t| t.kind)
+            .collect();
+        assert_eq!(
+            kinds,
+            vec![
+                SqlTokenKind::Keyword,       // SELECT
+                SqlTokenKind::StringLiteral, // '🚀'
+                SqlTokenKind::Keyword,       // AS
+                SqlTokenKind::Identifier,    // rocket
+                SqlTokenKind::Punctuation,   // ,
+                SqlTokenKind::StringLiteral, // $tag$semi;colon$tag$
+                SqlTokenKind::Keyword,       // FROM
+                SqlTokenKind::Identifier,    // users
+                SqlTokenKind::Keyword,       // WHERE
+                SqlTokenKind::Identifier,    // id
+                SqlTokenKind::Operator,      // =
+                SqlTokenKind::Parameter,     // $1
+                SqlTokenKind::Punctuation,   // ;
+            ]
+        );
+        // '🚀' has 2 UTF-16 code units for the surrogate pair + 2 quotes = 4 UTF-16 units.
+        let rocket_tok = tokens
+            .iter()
+            .find(|t| t.kind == SqlTokenKind::StringLiteral)
+            .unwrap();
+        assert_eq!(rocket_tok.utf16_len, 4);
+    }
+}
