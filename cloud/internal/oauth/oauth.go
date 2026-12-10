@@ -93,7 +93,7 @@ func (s *Service) ValidateAuthorizeParams(clientID, redirectURI, scope, state, c
 	if !slices.Contains(PublicClients, clientID) {
 		return ErrInvalidClient
 	}
-	if !isAllowedRedirectURI(clientID, redirectURI, s.cfg.PublicAccountOrigin) {
+	if !isAllowedRedirectURI(clientID, redirectURI, s.cfg.PublicAccountOrigin, s.cfg.AllowDevAuth) {
 		return ErrInvalidRedirectURI
 	}
 	if strings.TrimSpace(scope) == "" || len(state) < 8 {
@@ -410,7 +410,7 @@ func (s *Service) Revoke(ctx context.Context, rawToken string, ip *netip.Addr) e
 	return nil
 }
 
-func isAllowedRedirectURI(clientID, raw, accountOrigin string) bool {
+func isAllowedRedirectURI(clientID, raw, accountOrigin string, allowDevAuth bool) bool {
 	u, err := url.Parse(raw)
 	if err != nil {
 		return false
@@ -424,7 +424,7 @@ func isAllowedRedirectURI(clientID, raw, accountOrigin string) bool {
 			u.Scheme == ao.Scheme && strings.EqualFold(u.Host, ao.Host) {
 			return true
 		}
-		if u.Scheme == "http" {
+		if allowDevAuth && u.Scheme == "http" {
 			host := u.Hostname()
 			return host == "127.0.0.1" || host == "::1" || host == "localhost"
 		}

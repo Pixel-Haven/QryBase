@@ -602,12 +602,47 @@ func TestEndToEndSelfHostedFlow(t *testing.T) {
 		t.Fatalf("expected 200 promoting member with fresh auth, got %d", res.Status)
 	}
 
+	// Promote liam to Admin and verify RBAC privilege escalation guards:
+	// Admin MUST NOT invite an owner or demote an owner!
+	adminRole := api.Admin
+	res = env.doJSON(http.MethodPatch, "/v2/teams/"+team.TeamId.String()+"/members/"+member.MemberId.String(), bearer, nil, api.UpdateTeamMemberRequest{
+		Role: &adminRole,
+	})
+	if res.Status != http.StatusOK {
+		t.Fatalf("expected 200 promoting member to admin, got %d", res.Status)
+	}
+	res = env.doJSON(http.MethodPost, "/v2/teams/"+team.TeamId.String()+"/invitations", viewerTok.AccessToken, nil, api.CreateTeamInvitationRequest{
+		Email: openapi_types.Email("escalate@pixelhaven.dev"),
+		Role:  api.Owner,
+	})
+	if res.Status != http.StatusForbidden {
+		t.Fatalf("expected 403 when admin tries to invite owner, got %d %s", res.Status, string(res.Body))
+	}
+	res = env.doJSON(http.MethodPost, "/v2/teams/"+team.TeamId.String()+"/invitations", viewerTok.AccessToken, nil, api.CreateTeamInvitationRequest{
+		Email: openapi_types.Email("badrole@pixelhaven.dev"),
+		Role:  api.TeamRole("superadmin"),
+	})
+	if res.Status != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid role, got %d %s", res.Status, string(res.Body))
+	}
+
 	res = env.doJSON(http.MethodPut, "/v2/sync/scopes/"+team.TeamId.String()+"/stopped", bearer, nil, api.SetScopeStoppedRequest{
 		Reason:      "teammate_key_changed",
 		KeyDeviceId: &keyDevID,
 	})
 	if res.Status != http.StatusOK {
 		t.Fatalf("PUT stopped failed: %d", res.Status)
+	}
+	// Stopped device MUST be blocked from pushing to that team scope until cleared!
+	stoppedPushRes := env.doJSON(http.MethodPost, teamPushPath, bearer, map[string]string{
+		"Idempotency-Key": "idem-stopped-0001",
+		"DPoP":            makeDPoP(http.MethodPost, teamPushPath),
+	}, api.SyncPushRequest{
+		Epoch:   1,
+		Changes: []api.SyncChangeInput{{Kind: "connection", RecordId: "team-conn-stopped", Op: api.Patch, BaseVersion: 0, Patch: &connPatch}},
+	})
+	if stoppedPushRes.Status != http.StatusForbidden {
+		t.Fatalf("expected 403 for stopped device pushing to team scope, got %d %s", stoppedPushRes.Status, string(stoppedPushRes.Body))
 	}
 	res = env.doJSON(http.MethodDelete, "/v2/sync/scopes/"+team.TeamId.String()+"/stopped", bearer, nil, nil)
 	if res.Status != http.StatusNoContent {

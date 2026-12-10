@@ -304,6 +304,8 @@ public final class QryBaseAppState: ObservableObject {
     @Published public var showImportModal: Bool = false
     @Published public var showInsertRowModal: Bool = false
     @Published public var showRawSQLSafeModeModal: Bool = false
+    @Published public var showPasswordPromptModal: Bool = false
+    @Published public var passwordPromptConnection: SavedConnectionItem? = nil
     @Published public var pendingRawSQL: String = ""
     @Published public var pendingRawSafeMode: CoreSafeModeAssessment? = nil
     @Published public var previewPlan: CoreCommitPlan? = nil
@@ -433,7 +435,7 @@ public final class QryBaseAppState: ObservableObject {
         }
     }
 
-    public func openConnection(_ item: SavedConnectionItem, password: String = "") {
+    public func openConnection(_ item: SavedConnectionItem, password: String = "", seedDemoIfMemory: Bool = true) {
         closeActiveSession()
         do {
             let handle: UInt64
@@ -441,7 +443,7 @@ public final class QryBaseAppState: ObservableObject {
             case .sqlite:
                 let path = item.sqlitePath ?? ":memory:"
                 handle = try QryBaseCore.openSQLite(path: path)
-                if path == ":memory:" {
+                if seedDemoIfMemory && path == ":memory:" {
                     seedSampleBillingDatabase(handle: handle)
                 }
             case .postgres:
@@ -482,7 +484,15 @@ public final class QryBaseAppState: ObservableObject {
             }
             setStatus("Connected via qrybase-core \(QryBaseCore.coreVersion())")
         } catch {
-            setError("Connection failed: \(error.localizedDescription)")
+            let msg = error.localizedDescription
+            let lower = msg.lowercased()
+            if (item.engine == .postgres || item.engine == .redis),
+               password.isEmpty,
+               (lower.contains("password") || lower.contains("auth") || lower.contains("noauth") || lower.contains("scram")) {
+                passwordPromptConnection = item
+                showPasswordPromptModal = true
+            }
+            setError("Connection failed: \(msg)")
         }
     }
 
@@ -493,7 +503,9 @@ public final class QryBaseAppState: ObservableObject {
             openConnection(conn, password: activeSessionPassword)
         } else if conn.engine == .redis {
             if let idxStr = dbName.split(separator: "b").last, let idx = Int(idxStr) {
-                _ = try? QryBaseCore.executeQuery(handle: sessionHandle, sql: "SELECT \(idx)", maxRows: 1)
+                if let res = try? QryBaseCore.executeQuery(handle: sessionHandle, sql: "SELECT \(idx)", maxRows: 1) {
+                    QryBaseCore.freeCursor(res.result_handle)
+                }
                 activeDatabase = dbName
                 if let tbl = activeTable { loadTableData(tbl) }
                 setStatus("Switched Redis to \(dbName)")
@@ -553,6 +565,9 @@ public final class QryBaseAppState: ObservableObject {
             sortDescending = false
             pageOffset = 0
             hiddenColumns = []
+            filterColumn = ""
+            filterValue = ""
+            showFilterBar = false
         }
         activeTable = tableName
         bottomMode = .data
@@ -649,6 +664,9 @@ public final class QryBaseAppState: ObservableObject {
                 offset: pageOffset
             )
             runQueryInternal(sql, maxRows: pageSize)
+            if pendingCount > 0, let snap = try? QryBaseCore.stagedSnapshot(handle: sessionHandle) {
+                applyStagedSnapshot(snap)
+            }
         } catch {
             setError("Browse query error: \(error.localizedDescription)")
         }
@@ -954,6 +972,17 @@ public final class QryBaseAppState: ObservableObject {
         ]
         for tbl in sch.tables {
             let escaped = tbl.name.replacingOccurrences(of: "\"", with: "\"\"")
+            let colDefs = tbl.columns.map { col -> String in
+                let colEsc = col.name.replacingOccurrences(of: "\"", with: "\"\"")
+                var parts = ["\"\(colEsc)\"", col.data_type]
+                if col.is_primary_key { parts.append("PRIMARY KEY") }
+                if !col.nullable && !col.is_primary_key { parts.append("NOT NULL") }
+                return parts.joined(separator: " ")
+            }.joined(separator: ", ")
+            lines.append("-- Table: \(tbl.name)")
+            if !colDefs.isEmpty {
+                lines.append("CREATE TABLE IF NOT EXISTS \"\(escaped)\" (\(colDefs));")
+            }
             let res = try QryBaseCore.executeQuery(handle: handle, sql: "SELECT * FROM \"\(escaped)\";", maxRows: 0)
             defer { QryBaseCore.freeCursor(res.result_handle) }
             let sqlInserts = QryBaseCore.exportResult(
@@ -962,8 +991,9 @@ public final class QryBaseAppState: ObservableObject {
                 table: tbl.name,
                 dialect: conn.dialect
             )
-            lines.append("-- Table: \(tbl.name) (\(res.row_count) rows)")
-            lines.append(sqlInserts)
+            if !sqlInserts.isEmpty {
+                lines.append(sqlInserts)
+            }
         }
         return lines.joined(separator: "\n")
     }
@@ -1119,7 +1149,9 @@ public final class QryBaseAppState: ObservableObject {
             "INSERT INTO orders VALUES (3, '019ae6e3-4f90', 'paid', 54000, '2026-12-03 16:45:00');",
         ]
         for sql in statements {
-            _ = try? QryBaseCore.executeQuery(handle: handle, sql: sql, maxRows: 1)
+            if let res = try? QryBaseCore.executeQuery(handle: handle, sql: sql, maxRows: 1) {
+                QryBaseCore.freeCursor(res.result_handle)
+            }
         }
     }
 }

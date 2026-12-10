@@ -71,15 +71,12 @@ pub fn import_connection_url(raw: &str, name: Option<&str>) -> QbResult<Connecti
         None => (None, authority),
     };
     let username = userinfo.map(|u| u.split(':').next().unwrap_or(u).to_owned());
-    let (host, port) = match hostport.rsplit_once(':') {
-        Some((h, p)) => (
-            h.to_owned(),
-            p.parse::<u16>().unwrap_or(engine.default_port()),
-        ),
-        None => (hostport.to_owned(), engine.default_port()),
-    };
+    let (host, port) = parse_host_port(hostport, engine.default_port());
 
-    let tls_mode = if query.contains("sslmode=verify-full") || scheme.ends_with('s') {
+    let scheme_low = scheme.to_ascii_lowercase();
+    let tls_mode = if query.contains("sslmode=verify-full")
+        || matches!(scheme_low.as_str(), "rediss" | "clickhouses")
+    {
         TlsMode::VerifyFull
     } else if query.contains("sslmode=require") {
         TlsMode::Require
@@ -89,7 +86,7 @@ pub fn import_connection_url(raw: &str, name: Option<&str>) -> QbResult<Connecti
         TlsMode::Prefer
     };
 
-    let environment = if host == "localhost" || host == "127.0.0.1" {
+    let environment = if host == "localhost" || host == "127.0.0.1" || host == "::1" {
         EnvironmentKind::Local
     } else {
         EnvironmentKind::Staging
@@ -140,7 +137,7 @@ pub fn import_tableplus_plist_xml(xml: &str) -> QbResult<Vec<ConnectionConfig>> 
 
     while let Some(dict_start) = cursor.find("<dict>") {
         let after_start = &cursor[dict_start + 6..];
-        let Some(dict_end) = after_start.find("</dict>") else {
+        let Some(dict_end) = find_matching_dict_end(after_start) else {
             break;
         };
         let block = &after_start[..dict_end];
@@ -281,6 +278,47 @@ fn extract_plist_dict_strings(block: &str) -> std::collections::BTreeMap<String,
     map
 }
 
+fn parse_host_port(hostport: &str, default_port: u16) -> (String, u16) {
+    if let Some(after_bracket) = hostport.strip_prefix('[')
+        && let Some((ipv6, rest)) = after_bracket.split_once(']')
+    {
+        let port = rest
+            .strip_prefix(':')
+            .and_then(|p| p.parse::<u16>().ok())
+            .unwrap_or(default_port);
+        return (ipv6.to_owned(), port);
+    }
+    match hostport.rsplit_once(':') {
+        Some((h, p)) => (h.to_owned(), p.parse::<u16>().unwrap_or(default_port)),
+        None => (hostport.to_owned(), default_port),
+    }
+}
+
+fn find_matching_dict_end(after_open: &str) -> Option<usize> {
+    let mut depth: usize = 1;
+    let mut idx: usize = 0;
+    while idx < after_open.len() {
+        let slice = &after_open[idx..];
+        let next_open = slice.find("<dict>");
+        let next_close = slice.find("</dict>");
+        match (next_open, next_close) {
+            (Some(o), Some(c)) if o < c => {
+                depth += 1;
+                idx += o + 6;
+            }
+            (_, Some(c)) => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(idx + c);
+                }
+                idx += c + 7;
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
 fn unescape_xml(s: &str) -> String {
     s.replace("&amp;", "&")
         .replace("&lt;", "<")
@@ -331,5 +369,12 @@ mod tests {
         assert_eq!(url_conn.host, "db.internal");
         assert_eq!(url_conn.database.as_deref(), Some("analytics"));
         assert_eq!(url_conn.tls_mode, TlsMode::VerifyFull);
+
+        // Plain postgres:// on IPv6 loopback must NOT trigger VerifyFull from trailing 's' in "postgres"!
+        let local_pg = import_connection_url("postgres://postgres@[::1]:5433/devdb", None).unwrap();
+        assert_eq!(local_pg.host, "::1");
+        assert_eq!(local_pg.port, 5433);
+        assert_eq!(local_pg.environment, EnvironmentKind::Local);
+        assert_eq!(local_pg.tls_mode, TlsMode::Prefer);
     }
 }

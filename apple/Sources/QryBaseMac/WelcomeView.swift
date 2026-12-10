@@ -182,6 +182,10 @@ struct WelcomeView: View {
                                             isSelected: selectedConnID == conn.id,
                                             onSelect: { selectedConnID = conn.id },
                                             onOpen: { state.openConnection(conn) },
+                                            onOpenWithPassword: {
+                                                state.passwordPromptConnection = conn
+                                                state.showPasswordPromptModal = true
+                                            },
                                             onDelete: { state.deleteConnection(id: conn.id) }
                                         )
                                     }
@@ -264,9 +268,12 @@ struct WelcomeView: View {
                         sqlitePath: ":memory:",
                         safeMode: "off"
                     )
-                    state.openConnection(restoredConn)
+                    state.openConnection(restoredConn, seedDemoIfMemory: false)
                     state.sqlText = script
                     state.runCurrentSQL(bypassSafeMode: true)
+                    if let firstTbl = state.schema?.tables.first?.name {
+                        state.openTableTab(firstTbl)
+                    }
                     state.setStatus("Restored SQL backup from \(url.lastPathComponent)")
                 } catch {
                     state.setError("Restore failed: \(error.localizedDescription)")
@@ -294,6 +301,7 @@ private struct ConnectionRowView: View {
     let isSelected: Bool
     let onSelect: () -> Void
     let onOpen: () -> Void
+    let onOpenWithPassword: () -> Void
     let onDelete: () -> Void
     @State private var isHovered = false
 
@@ -334,6 +342,9 @@ private struct ConnectionRowView: View {
         .onTapGesture(count: 1) { onSelect() }
         .contextMenu {
             Button("Connect") { onOpen() }
+            if conn.engine == .postgres || conn.engine == .redis {
+                Button("Connect with Password…") { onOpenWithPassword() }
+            }
             Divider()
             Button("Delete Connection", role: .destructive) { onDelete() }
         }

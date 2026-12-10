@@ -87,6 +87,8 @@ fn build_workspace_window(app: &adw::Application) {
     let sql_btn = Button::with_label("SQL");
     let discard_btn = Button::with_label("Discard");
     let commit_btn = Button::with_label("Commit (0)");
+    discard_btn.set_sensitive(false);
+    commit_btn.set_sensitive(false);
     let beautify_btn = Button::with_label("Beautify Ctrl+I");
     let run_btn = Button::with_label("Run Ctrl+Enter");
     let banner = Label::new(Some("LOCAL | SQLite : QryBase Linux : main : users"));
@@ -260,8 +262,16 @@ fn build_workspace_window(app: &adw::Application) {
         let banner = banner.clone();
         let inspector_stats = inspector_stats.clone();
         let footer_status = footer_status.clone();
+        let commit_btn = commit_btn.clone();
+        let discard_btn = discard_btn.clone();
         move |table_name: &str| {
             let mut st = state.borrow_mut();
+            if st.active_table != table_name && st.ledger.pending_count() > 0 {
+                st.ledger.discard_all();
+                commit_btn.set_label("Commit (0)");
+                commit_btn.set_sensitive(false);
+                discard_btn.set_sensitive(false);
+            }
             st.active_table = table_name.to_owned();
             banner.set_text(&format!(
                 "LOCAL | SQLite : QryBase Linux : main : {table_name}"
@@ -483,6 +493,7 @@ fn build_workspace_window(app: &adw::Application) {
     {
         let state = Rc::clone(&state);
         let commit_btn = commit_btn.clone();
+        let discard_btn = discard_btn.clone();
         let footer_status = footer_status.clone();
         add_row_btn.connect_clicked(move |_| {
             let mut st = state.borrow_mut();
@@ -510,22 +521,28 @@ fn build_workspace_window(app: &adw::Application) {
             st.ledger.stage_insert(format!("tmp-{seq}"), row);
             let n = st.ledger.pending_count();
             commit_btn.set_label(&format!("Commit ({n})"));
-            footer_status.set_text(&format!("{n} staged change(s) — click Commit to apply"));
+            commit_btn.set_sensitive(true);
+            discard_btn.set_sensitive(true);
+            footer_status.set_text(&format!("{n} staged change(s) — click Commit or Ctrl+S"));
         });
     }
     {
         let state = Rc::clone(&state);
         let commit_btn = commit_btn.clone();
+        let discard_btn_cb = discard_btn.clone();
         let footer_status = footer_status.clone();
         discard_btn.connect_clicked(move |_| {
             state.borrow_mut().ledger.discard_all();
             commit_btn.set_label("Commit (0)");
+            commit_btn.set_sensitive(false);
+            discard_btn_cb.set_sensitive(false);
             footer_status.set_text("Discarded staged changes");
         });
     }
     {
         let state = Rc::clone(&state);
         let commit_btn_cb = commit_btn.clone();
+        let discard_btn_cb = discard_btn.clone();
         let footer_status = footer_status.clone();
         let load_table = load_table_into_view.clone();
         commit_btn.connect_clicked(move |_| {
@@ -551,6 +568,8 @@ fn build_workspace_window(app: &adw::Application) {
                         st.ledger.discard_all();
                         st.schema = st.driver.introspect_schema().ok();
                         commit_btn_cb.set_label("Commit (0)");
+                        commit_btn_cb.set_sensitive(false);
+                        discard_btn_cb.set_sensitive(false);
                         footer_status.set_text(&format!("Committed ({affected} row(s) affected)"));
                         Some(tbl_name)
                     }
@@ -573,5 +592,41 @@ fn build_workspace_window(app: &adw::Application) {
         .default_height(740)
         .content(&root)
         .build();
+
+    // Wire native Linux keyboard shortcuts (Ctrl+I, Ctrl+Enter, Ctrl+S, Ctrl+E)
+    let key_ctrl = gtk4::EventControllerKey::new();
+    {
+        let beautify_btn = beautify_btn.clone();
+        let run_btn = run_btn.clone();
+        let commit_btn = commit_btn.clone();
+        let sql_view = sql_view.clone();
+        key_ctrl.connect_key_pressed(move |_, key, _, mods| {
+            if mods.contains(gtk4::gdk::ModifierType::CONTROL_MASK) {
+                match key {
+                    gtk4::gdk::Key::i | gtk4::gdk::Key::I => {
+                        beautify_btn.emit_clicked();
+                        return gtk4::glib::Propagation::Stop;
+                    }
+                    gtk4::gdk::Key::Return | gtk4::gdk::Key::KP_Enter => {
+                        run_btn.emit_clicked();
+                        return gtk4::glib::Propagation::Stop;
+                    }
+                    gtk4::gdk::Key::s | gtk4::gdk::Key::S => {
+                        if commit_btn.is_sensitive() {
+                            commit_btn.emit_clicked();
+                        }
+                        return gtk4::glib::Propagation::Stop;
+                    }
+                    gtk4::gdk::Key::e | gtk4::gdk::Key::E => {
+                        sql_view.grab_focus();
+                        return gtk4::glib::Propagation::Stop;
+                    }
+                    _ => {}
+                }
+            }
+            gtk4::glib::Propagation::Proceed
+        });
+    }
+    window.add_controller(key_ctrl);
     window.present();
 }

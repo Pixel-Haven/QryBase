@@ -21,9 +21,17 @@
             </Grid.ColumnDefinitions>
 
             <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                <Button Content="SQL" Click="OnNewSqlClick" />
+                <Button Content="SQL" Click="OnNewSqlClick">
+                    <Button.KeyboardAccelerators>
+                        <KeyboardAccelerator Modifiers="Control" Key="E" />
+                    </Button.KeyboardAccelerators>
+                </Button>
                 <Button x:Name="DiscardButton" Content="Discard" Click="OnDiscardClick" IsEnabled="False" />
-                <Button x:Name="CommitButton" Content="Commit (0)" Click="OnCommitClick" IsEnabled="False" />
+                <Button x:Name="CommitButton" Content="Commit (0)" Click="OnCommitClick" IsEnabled="False">
+                    <Button.KeyboardAccelerators>
+                        <KeyboardAccelerator Modifiers="Control" Key="S" />
+                    </Button.KeyboardAccelerators>
+                </Button>
             </StackPanel>
 
             <Border Grid.Column="1" Margin="16,6" CornerRadius="6" Background="#134E2A" BorderBrush="#22C55E" BorderThickness="1">
@@ -37,8 +45,16 @@
             </Border>
 
             <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                <Button Content="Beautify (Ctrl+I)" Click="OnBeautifyClick" />
-                <Button Content="Run (Ctrl+Enter)" Click="OnRunQueryClick" />
+                <Button Content="Beautify (Ctrl+I)" Click="OnBeautifyClick">
+                    <Button.KeyboardAccelerators>
+                        <KeyboardAccelerator Modifiers="Control" Key="I" />
+                    </Button.KeyboardAccelerators>
+                </Button>
+                <Button Content="Run (Ctrl+Enter)" Click="OnRunQueryClick">
+                    <Button.KeyboardAccelerators>
+                        <KeyboardAccelerator Modifiers="Control" Key="Enter" />
+                    </Button.KeyboardAccelerators>
+                </Button>
             </StackPanel>
         </Grid>
 
@@ -78,6 +94,8 @@
                          Grid.Row="0"
                          AcceptsReturn="True"
                          TextWrapping="NoWrap"
+                         ScrollViewer.HorizontalScrollBarVisibility="Auto"
+                         ScrollViewer.VerticalScrollBarVisibility="Auto"
                          FontFamily="Cascadia Mono, Consolas"
                          FontSize="12.5"
                          Text="SELECT id, name, role, email, status FROM users ORDER BY id;" />
@@ -86,6 +104,8 @@
                          IsReadOnly="True"
                          AcceptsReturn="True"
                          TextWrapping="NoWrap"
+                         ScrollViewer.HorizontalScrollBarVisibility="Auto"
+                         ScrollViewer.VerticalScrollBarVisibility="Auto"
                          FontFamily="Cascadia Mono, Consolas"
                          FontSize="12"
                          Margin="0,8,0,0" />
@@ -112,6 +132,7 @@
             <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
                 <Button Content="Data" Click="OnDataModeClick" Padding="8,2" FontSize="11" />
                 <Button Content="Structure" Click="OnStructureModeClick" Padding="8,2" FontSize="11" />
+                <Button Content="Index" Click="OnIndexModeClick" Padding="8,2" FontSize="11" />
                 <Button Content="+ Row" Click="OnStageInsertClick" Padding="8,2" FontSize="11" />
             </StackPanel>
             <TextBlock x:Name="FooterStatus"

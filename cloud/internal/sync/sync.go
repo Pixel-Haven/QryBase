@@ -422,6 +422,23 @@ func (s *Service) PushChanges(
 	if sc.Role == api.Viewer {
 		return api.SyncPushResponse{}, ErrForbidden
 	}
+	if sc.ScopeType == "team" {
+		teamID, parseErr := uuid.Parse(strings.TrimPrefix(sc.CanonicalName, "team:"))
+		if parseErr == nil {
+			var isStopped bool
+			if err := s.pool.QueryRow(ctx, `
+				SELECT EXISTS(
+					SELECT 1 FROM sync_stopped_devices
+					WHERE team_id = $1 AND account_id = $2 AND device_id = $3
+				)
+			`, teamID, accountID, deviceID).Scan(&isStopped); err != nil {
+				return api.SyncPushResponse{}, err
+			}
+			if isStopped {
+				return api.SyncPushResponse{}, ErrForbidden
+			}
+		}
+	}
 
 	reqHash := qbcrypto.SHA256Hex(rawBody)
 

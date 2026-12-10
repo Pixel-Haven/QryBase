@@ -98,15 +98,21 @@ final class QryBaseKitTests: XCTestCase {
         XCTAssertEqual(state.currentRows.count, 1)
         XCTAssertEqual(state.currentRows[0][1].text, "Maya Lin")
 
-        // Clear filter & test sorting
+        // Clear filter & test sorting + primary-keyed staged edit surviving sort!
         state.showFilterBar = false
         state.toggleSort(column: "name")
         XCTAssertEqual(state.sortColumn, "name")
         XCTAssertFalse(state.sortDescending)
 
-        // Stage edit + undo + redo + commit via QryBaseAppState
+        // Stage edit on row 0, then reverse sort -> staged cell MUST follow the exact PK row!
+        let editedPK = state.currentRows[0][0].text
         state.stageCellEdit(rowIndex: 0, colIndex: 2, newValue: "principal")
         XCTAssertEqual(state.pendingCount, 1)
+        state.toggleSort(column: "name") // now DESC
+        let movedRowIdx = try XCTUnwrap(state.currentRows.firstIndex(where: { $0[0].text == editedPK }))
+        XCTAssertEqual(state.stagedCells[StagedCellKey(rowIndex: movedRowIdx, colName: "role")], "principal")
+
+        // Undo + redo + commit via QryBaseAppState
         state.undoStagedChange()
         XCTAssertEqual(state.pendingCount, 0)
         state.redoStagedChange()
@@ -116,6 +122,16 @@ final class QryBaseKitTests: XCTestCase {
         state.confirmCommitStaged()
         XCTAssertEqual(state.pendingCount, 0)
         XCTAssertFalse(state.isErrorStatus)
+
+        // Switching tables MUST clear active Filter Bar cleanly (no "no such column" error!)
+        state.showFilterBar = true
+        state.filterColumn = "email"
+        state.filterValue = "maya"
+        state.openTableTab("orders")
+        XCTAssertFalse(state.isErrorStatus, state.statusMessage)
+        XCTAssertFalse(state.showFilterBar)
+        XCTAssertEqual(state.currentRows.count, 3)
+        state.openTableTab("users")
 
         // Safe Mode MUST intercept destructive raw SQL on guarded connection!
         state.sqlText = "DELETE FROM users;"
@@ -138,9 +154,28 @@ final class QryBaseKitTests: XCTestCase {
         try state.importURLString("postgres://alice@127.0.0.1:5432/analytics", name: "Imported PG")
         XCTAssertEqual(state.connections.first?.name, "Imported PG")
 
-        // Generate SQL backup
+        // Generate SQL backup (with CREATE TABLE DDL + INSERTs) and restore cleanly into empty :memory: DB
         let backup = try state.generateSQLBackup(for: prodDemo)
+        XCTAssertTrue(backup.contains("CREATE TABLE IF NOT EXISTS"))
         XCTAssertTrue(backup.contains("INSERT INTO"))
+
+        let restoreState = QryBaseAppState(persistToDisk: false)
+        let restoreConn = SavedConnectionItem(
+            name: "Restored Backup",
+            engine: .sqlite,
+            environment: .local,
+            subtitle: ":memory:",
+            database: "restored",
+            sqlitePath: ":memory:",
+            safeMode: "off"
+        )
+        restoreState.openConnection(restoreConn, seedDemoIfMemory: false)
+        restoreState.sqlText = backup
+        restoreState.runCurrentSQL(bypassSafeMode: true)
+        XCTAssertFalse(restoreState.isErrorStatus, restoreState.statusMessage)
+        restoreState.openTableTab("users")
+        XCTAssertEqual(restoreState.currentRows.count, 6)
+        restoreState.closeActiveSession()
 
         // Theme toggle
         XCTAssertTrue(state.theme.isDark)
@@ -212,17 +247,36 @@ final class QryBaseKitTests: XCTestCase {
             XCTAssertTrue(state.databases.contains("qrybase_test"))
             XCTAssertTrue(state.databases.contains("postgres"))
 
-            // Create table with PG 18 uuidv7() (bypass safe mode for setup)
+            // Create table with PG 18 uuidv7(), TIMESTAMPTZ, DATE, NUMERIC(12,2), TEXT[], JSONB
             state.sqlText = """
             DROP TABLE IF EXISTS mac_app_pg18_test;
-            CREATE TABLE mac_app_pg18_test (id UUID PRIMARY KEY DEFAULT uuidv7(), zip TEXT NOT NULL, score INT NOT NULL);
-            INSERT INTO mac_app_pg18_test (zip, score) VALUES ('02138', 100), ('94107', 200);
+            CREATE TABLE mac_app_pg18_test (
+                id UUID PRIMARY KEY DEFAULT uuidv7(),
+                zip TEXT NOT NULL,
+                score INT NOT NULL,
+                price NUMERIC(12,2) NOT NULL,
+                launch_date DATE NOT NULL,
+                created_at TIMESTAMPTZ NOT NULL,
+                tags TEXT[] NOT NULL,
+                meta JSONB NOT NULL
+            );
+            INSERT INTO mac_app_pg18_test (zip, score, price, launch_date, created_at, tags, meta)
+            VALUES
+                ('02138', 100, 49.95, '2026-12-10', '2026-12-10 12:34:56Z', ARRAY['pg18','core'], '{"ok":true}'),
+                ('94107', 200, -1234.50, '2026-01-15', '2026-01-15 08:00:00Z', ARRAY['billing'], '{"tier":"pro"}');
             """
             state.runCurrentSQL(bypassSafeMode: true)
             XCTAssertFalse(state.isErrorStatus, state.statusMessage)
 
             state.openTableTab("mac_app_pg18_test")
             XCTAssertEqual(state.currentRows.count, 2)
+            // Verify rich PostgreSQL types decode accurately (never silent NULL!)
+            let row0 = try XCTUnwrap(state.currentRows.first(where: { $0[1].text == "02138" }))
+            XCTAssertEqual(row0[3].text, "49.95")
+            XCTAssertEqual(row0[4].text, "2026-12-10")
+            XCTAssertEqual(row0[5].text, "2026-12-10 12:34:56Z")
+            XCTAssertEqual(row0[6].text, "{pg18,core}")
+            XCTAssertTrue(row0[7].text.contains("\"ok\":true"))
 
             // Filter Bar CONTAINS on INT column (must use ::text ILIKE on Postgres!)
             state.showFilterBar = true
@@ -273,17 +327,26 @@ final class QryBaseKitTests: XCTestCase {
             XCTAssertNotEqual(state.sessionHandle, 0, "Expected live Redis session: \(state.statusMessage)")
             XCTAssertEqual(state.databases.count, 16)
 
-            state.sqlText = "SET qrybase:live_test hello_redis"
+            state.sqlText = "SET qrybase:live_test \"hello redis world\""
             state.runCurrentSQL(bypassSafeMode: true)
             XCTAssertFalse(state.isErrorStatus, state.statusMessage)
 
             state.sqlText = "GET qrybase:live_test"
             state.runCurrentSQL(bypassSafeMode: true)
-            XCTAssertEqual(state.currentRows.first?.first?.text, "hello_redis")
+            XCTAssertEqual(state.currentRows.first?.first?.text, "hello redis world")
 
-            // Scan keys table
+            // Scan keys table in db0
             state.openTableTab("keys")
             XCTAssertTrue(state.currentRows.contains { $0.first?.text == "qrybase:live_test" })
+
+            // Switch to db1 via real Redis SELECT 1 and verify db isolation!
+            state.switchDatabase("db1")
+            XCTAssertEqual(state.activeDatabase, "db1")
+            XCTAssertFalse(state.currentRows.contains { $0.first?.text == "qrybase:live_test" })
+            state.sqlText = "SET qrybase:db1_key \"isolated db1\""
+            state.runCurrentSQL(bypassSafeMode: true)
+            state.openTableTab("keys")
+            XCTAssertTrue(state.currentRows.contains { $0.first?.text == "qrybase:db1_key" })
             state.closeActiveSession()
         }
     }

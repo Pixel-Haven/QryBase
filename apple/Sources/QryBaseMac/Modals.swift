@@ -623,3 +623,56 @@ struct CreateConnectionSheet: View {
         .background(t.panel)
     }
 }
+
+struct PasswordPromptSheet: View {
+    @ObservedObject var state: QryBaseAppState
+    @State private var password: String = ""
+
+    private var t: QryBaseTheme { state.theme }
+
+    var body: some View {
+        let conn = state.passwordPromptConnection
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Authenticate \(conn?.name ?? "Database")")
+                .font(.headline)
+                .foregroundStyle(t.text)
+
+            Text("Passwords are kept in memory / Suite qb1 E2EE vault and never persisted as plaintext.")
+                .font(.system(size: 11.5))
+                .foregroundStyle(t.muted)
+
+            if let conn {
+                Text("\(conn.engine.displayName) · \(conn.host):\(conn.port) · \(conn.username)")
+                    .font(.system(size: 11.5, design: .monospaced))
+                    .foregroundStyle(conn.environment.accent)
+            }
+
+            SecureField("Database Password", text: $password)
+                .textFieldStyle(.roundedBorder)
+                .onSubmit { submit() }
+
+            HStack {
+                Spacer()
+                Button("Cancel") {
+                    state.showPasswordPromptModal = false
+                    state.passwordPromptConnection = nil
+                }
+                Button("Connect") { submit() }
+                    .buttonStyle(.borderedProminent)
+                    .tint(conn?.environment.accent ?? QryBasePalette.brandEmerald)
+            }
+        }
+        .padding(20)
+        .frame(width: 420)
+        .background(t.panel)
+    }
+
+    private func submit() {
+        guard let conn = state.passwordPromptConnection else { return }
+        let pw = password
+        password = ""
+        state.showPasswordPromptModal = false
+        state.passwordPromptConnection = nil
+        state.openConnection(conn, password: pw)
+    }
+}

@@ -242,6 +242,10 @@ func (s *Service) GetMember(ctx context.Context, callerID, teamID, memberID uuid
 	return m, err
 }
 
+func isValidTeamRole(r api.TeamRole) bool {
+	return r == api.Owner || r == api.Admin || r == api.Editor || r == api.Viewer
+}
+
 // UpdateMember updates a member's role or seat allocation (requires owner/admin + fresh step-up auth).
 func (s *Service) UpdateMember(
 	ctx context.Context,
@@ -260,8 +264,13 @@ func (s *Service) UpdateMember(
 	if time.Since(caller.AuthTime) > s.cfg.StepUpWindow {
 		return api.TeamMember{}, ErrStepUpRequired
 	}
-	if req.Role != nil && *req.Role == api.Owner && callerRole != api.Owner {
-		return api.TeamMember{}, ErrForbidden
+	if req.Role != nil {
+		if !isValidTeamRole(*req.Role) {
+			return api.TeamMember{}, fmt.Errorf("%w: invalid team role", ErrInvalidInput)
+		}
+		if *req.Role == api.Owner && callerRole != api.Owner {
+			return api.TeamMember{}, ErrForbidden
+		}
 	}
 
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
@@ -285,6 +294,11 @@ func (s *Service) UpdateMember(
 	}
 	if err != nil {
 		return api.TeamMember{}, err
+	}
+
+	// Only an owner may modify or demote another owner.
+	if currentRole == string(api.Owner) && callerRole != api.Owner {
+		return api.TeamMember{}, ErrForbidden
 	}
 
 	// Prevent demoting the last owner.
@@ -446,6 +460,12 @@ func (s *Service) CreateInvitation(
 		return api.TeamInvitation{}, err
 	}
 	if role != api.Owner && role != api.Admin {
+		return api.TeamInvitation{}, ErrForbidden
+	}
+	if !isValidTeamRole(req.Role) {
+		return api.TeamInvitation{}, fmt.Errorf("%w: invalid team role", ErrInvalidInput)
+	}
+	if req.Role == api.Owner && role != api.Owner {
 		return api.TeamInvitation{}, ErrForbidden
 	}
 	email := strings.ToLower(strings.TrimSpace(string(req.Email)))

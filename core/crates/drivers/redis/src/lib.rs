@@ -72,11 +72,12 @@ impl RedisDriver {
     }
 
     /// Scan keys matching `pattern` into a native Key-Value `ColumnarResultSet` (`key`, `type`, `ttl`).
+    /// Iterates Redis `SCAN` cursors until cursor returns `"0"` or `count` keys are collected.
     pub async fn scan_keys(&mut self, pattern: &str, count: usize) -> QbResult<ColumnarResultSet> {
-        let count_str = count.to_string();
-        let resp = self
-            .command(&["SCAN", "0", "MATCH", pattern, "COUNT", &count_str])
-            .await?;
+        let target = count.max(1);
+        let batch_hint = target.min(200).to_string();
+        let mut cursor = "0".to_owned();
+        let mut seen = std::collections::BTreeSet::new();
 
         let mut rs = ColumnarResultSet::new(vec![
             ColumnMeta {
@@ -102,27 +103,49 @@ impl RedisDriver {
             },
         ]);
 
-        if let RespValue::Array(parts) = resp
-            && let Some(RespValue::Array(keys)) = parts.get(1)
-        {
-            for item in keys {
-                if let RespValue::Bulk(Some(raw_key)) = item {
-                    let key_str = String::from_utf8_lossy(raw_key).into_owned();
-                    let kind = match self.command(&["TYPE", &key_str]).await? {
-                        RespValue::Simple(t) => t,
-                        _ => "unknown".to_owned(),
-                    };
-                    let ttl = match self.command(&["TTL", &key_str]).await? {
-                        RespValue::Integer(t) => t,
-                        _ => -1,
-                    };
-                    rs.push_row(vec![
-                        CellValue::Text(key_str),
-                        CellValue::Text(kind),
-                        CellValue::Int64(ttl),
-                    ]);
+        // Cap iterations so massive keyspaces stay responsive.
+        for _ in 0..64 {
+            let resp = self
+                .command(&["SCAN", &cursor, "MATCH", pattern, "COUNT", &batch_hint])
+                .await?;
+            let RespValue::Array(parts) = resp else {
+                break;
+            };
+            let next_cursor = match parts.first() {
+                Some(RespValue::Bulk(Some(b))) => String::from_utf8_lossy(b).into_owned(),
+                _ => "0".to_owned(),
+            };
+            if let Some(RespValue::Array(keys)) = parts.get(1) {
+                for item in keys {
+                    if rs.row_count >= target {
+                        rs.truncated = true;
+                        return Ok(rs);
+                    }
+                    if let RespValue::Bulk(Some(raw_key)) = item {
+                        let key_str = String::from_utf8_lossy(raw_key).into_owned();
+                        if !seen.insert(key_str.clone()) {
+                            continue;
+                        }
+                        let kind = match self.command(&["TYPE", &key_str]).await? {
+                            RespValue::Simple(t) => t,
+                            _ => "unknown".to_owned(),
+                        };
+                        let ttl = match self.command(&["TTL", &key_str]).await? {
+                            RespValue::Integer(t) => t,
+                            _ => -1,
+                        };
+                        rs.push_row(vec![
+                            CellValue::Text(key_str),
+                            CellValue::Text(kind),
+                            CellValue::Int64(ttl),
+                        ]);
+                    }
                 }
             }
+            if next_cursor == "0" || rs.row_count >= target {
+                break;
+            }
+            cursor = next_cursor;
         }
         Ok(rs)
     }

@@ -40,9 +40,8 @@ pub struct JsonRpcError {
 /// `notifications/initialized`) in accordance with the JSON-RPC 2.0 & MCP specifications.
 #[must_use]
 pub fn handle_mcp_message(driver: &SqliteDriver, req: &JsonRpcRequest) -> Option<JsonRpcResponse> {
-    if req.id.is_none() && req.method.starts_with("notifications/") {
-        return None;
-    }
+    // Per JSON-RPC 2.0 §4.1, any message omitting `id` is a notification and MUST receive no response.
+    req.id.as_ref()?;
     Some(handle_mcp_request(driver, req))
 }
 
@@ -125,7 +124,10 @@ fn handle_tool_call(driver: &SqliteDriver, id: Value, params: &Value) -> JsonRpc
     match name {
         "list_tables" => match driver.introspect_schema() {
             Ok(schema) => {
-                let names: Vec<String> = schema.tables.into_iter().map(|t| t.name).collect();
+                let mut names: Vec<String> = schema.tables.into_iter().map(|t| t.name).collect();
+                for v in schema.views {
+                    names.push(format!("{} (view)", v.name));
+                }
                 JsonRpcResponse {
                     jsonrpc: "2.0",
                     id,

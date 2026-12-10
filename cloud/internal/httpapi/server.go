@@ -232,6 +232,7 @@ func (s *Server) OauthAuthorize(w http.ResponseWriter, r *http.Request, params a
 }
 
 func (s *Server) OauthToken(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 16*1024)
 	if err := r.ParseForm(); err != nil {
 		WriteProblem(w, http.StatusBadRequest, "invalid_request", "Bad Request", "malformed form body")
 		return
@@ -273,6 +274,7 @@ func (s *Server) OauthToken(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) OauthRevoke(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 16*1024)
 	if err := r.ParseForm(); err != nil {
 		WriteProblem(w, http.StatusBadRequest, "invalid_request", "Bad Request", "malformed form body")
 		return

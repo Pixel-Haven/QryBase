@@ -46,6 +46,9 @@ struct QryBaseMacApp: App {
             .sheet(isPresented: $state.showOpenAnythingModal) {
                 OpenAnythingSheet(state: state)
             }
+            .sheet(isPresented: $state.showPasswordPromptModal) {
+                PasswordPromptSheet(state: state)
+            }
         }
         .windowStyle(.hiddenTitleBar)
         .commands {

@@ -10,8 +10,9 @@ use qb_core::{
     SchemaInfo, TableInfo, TableStats, ViewInfo,
 };
 use std::collections::BTreeMap;
+use std::error::Error;
 use std::time::Instant;
-use tokio_postgres::types::Type;
+use tokio_postgres::types::{FromSql, Type};
 use tokio_postgres::{Client, NoTls};
 
 /// Active PostgreSQL database session.
@@ -91,7 +92,11 @@ impl PostgresDriver {
         let rows = self
             .client
             .query(
-                "SELECT datname, pg_database_size(oid)::bigint
+                "SELECT datname,
+                        CASE WHEN has_database_privilege(datname, 'CONNECT')
+                             THEN pg_database_size(oid)::bigint
+                             ELSE NULL
+                        END
                  FROM pg_database
                  WHERE datistemplate = false
                  ORDER BY datname ASC",
@@ -103,11 +108,11 @@ impl PostgresDriver {
         let mut out = Vec::with_capacity(rows.len());
         for row in rows {
             let name: String = row.get(0);
-            let size: i64 = row.get(1);
+            let size: Option<i64> = row.get(1);
             out.push(DatabaseInfo {
                 is_default: name == self.database,
                 name,
-                size_bytes: u64::try_from(size).ok(),
+                size_bytes: size.and_then(|s| u64::try_from(s).ok()),
             });
         }
         Ok(out)
@@ -120,9 +125,9 @@ impl PostgresDriver {
             .query(
                 "SELECT c.relname,
                         GREATEST(c.reltuples::bigint, 0)::bigint,
-                        pg_relation_size(c.oid)::bigint,
-                        pg_indexes_size(c.oid)::bigint,
-                        pg_total_relation_size(c.oid)::bigint,
+                        COALESCE(pg_relation_size(c.oid), 0)::bigint,
+                        COALESCE(pg_indexes_size(c.oid), 0)::bigint,
+                        COALESCE(pg_total_relation_size(c.oid), 0)::bigint,
                         obj_description(c.oid, 'pg_class')
                  FROM pg_class c
                  JOIN pg_namespace n ON n.oid = c.relnamespace
@@ -414,57 +419,273 @@ fn map_pg_type(ty: &Type) -> ColumnType {
     }
 }
 
-fn extract_pg_cell(row: &tokio_postgres::Row, idx: usize, ty: &Type) -> CellValue {
-    match *ty {
-        Type::BOOL => row
-            .try_get::<_, Option<bool>>(idx)
-            .ok()
-            .flatten()
-            .map_or(CellValue::Null, CellValue::Bool),
-        Type::INT2 => row
-            .try_get::<_, Option<i16>>(idx)
-            .ok()
-            .flatten()
-            .map_or(CellValue::Null, |v| CellValue::Int64(i64::from(v))),
-        Type::INT4 => row
-            .try_get::<_, Option<i32>>(idx)
-            .ok()
-            .flatten()
-            .map_or(CellValue::Null, |v| CellValue::Int64(i64::from(v))),
-        Type::INT8 => row
-            .try_get::<_, Option<i64>>(idx)
-            .ok()
-            .flatten()
-            .map_or(CellValue::Null, CellValue::Int64),
-        Type::FLOAT4 => row
-            .try_get::<_, Option<f32>>(idx)
-            .ok()
-            .flatten()
-            .map_or(CellValue::Null, |v| CellValue::Float64(f64::from(v))),
-        Type::FLOAT8 => row
-            .try_get::<_, Option<f64>>(idx)
-            .ok()
-            .flatten()
-            .map_or(CellValue::Null, CellValue::Float64),
-        Type::UUID => row
-            .try_get::<_, Option<uuid::Uuid>>(idx)
-            .ok()
-            .flatten()
-            .map_or(CellValue::Null, |u| CellValue::Text(u.to_string())),
-        Type::JSON | Type::JSONB => row
-            .try_get::<_, Option<serde_json::Value>>(idx)
-            .ok()
-            .flatten()
-            .map_or(CellValue::Null, |v| CellValue::Json(v.to_string())),
-        Type::BYTEA => row
-            .try_get::<_, Option<Vec<u8>>>(idx)
-            .ok()
-            .flatten()
-            .map_or(CellValue::Null, CellValue::Binary),
-        _ => row
-            .try_get::<_, Option<String>>(idx)
-            .ok()
-            .flatten()
-            .map_or(CellValue::Null, CellValue::Text),
+/// Universal PostgreSQL binary/text `FromSql` decoder that accepts ANY column type
+/// (including `TIMESTAMP`, `TIMESTAMPTZ`, `DATE`, `TIME`, exact `NUMERIC`, `OID`,
+/// arrays, custom `ENUM`s, `INET`, `JSONB`, `UUID`, and `BYTEA`) without silently turning
+/// unsupported OIDs into `NULL`.
+struct UniversalPgCell(CellValue);
+
+impl<'a> FromSql<'a> for UniversalPgCell {
+    fn from_sql(ty: &Type, raw: &'a [u8]) -> Result<Self, Box<dyn Error + Sync + Send>> {
+        let val = match *ty {
+            Type::BOOL => CellValue::Bool(<bool as FromSql>::from_sql(ty, raw)?),
+            Type::INT2 => CellValue::Int64(i64::from(<i16 as FromSql>::from_sql(ty, raw)?)),
+            Type::INT4 => CellValue::Int64(i64::from(<i32 as FromSql>::from_sql(ty, raw)?)),
+            Type::INT8 => CellValue::Int64(<i64 as FromSql>::from_sql(ty, raw)?),
+            Type::OID => CellValue::Int64(i64::from(<u32 as FromSql>::from_sql(ty, raw)?)),
+            Type::FLOAT4 => CellValue::Float64(f64::from(<f32 as FromSql>::from_sql(ty, raw)?)),
+            Type::FLOAT8 => CellValue::Float64(<f64 as FromSql>::from_sql(ty, raw)?),
+            Type::UUID => CellValue::Text(<uuid::Uuid as FromSql>::from_sql(ty, raw)?.to_string()),
+            Type::JSON | Type::JSONB => {
+                CellValue::Json(<serde_json::Value as FromSql>::from_sql(ty, raw)?.to_string())
+            }
+            Type::BYTEA => CellValue::Binary(raw.to_vec()),
+            Type::TIMESTAMP | Type::TIMESTAMPTZ => {
+                let micros = read_i64_be(raw)?;
+                CellValue::Timestamp(format_pg_timestamp(micros, *ty == Type::TIMESTAMPTZ))
+            }
+            Type::DATE => {
+                let days = read_i32_be(raw)?;
+                CellValue::Timestamp(format_pg_date(days))
+            }
+            Type::TIME => {
+                let micros = read_i64_be(raw)?;
+                CellValue::Timestamp(format_pg_time(micros))
+            }
+            Type::NUMERIC => CellValue::Decimal(decode_pg_numeric(raw)?),
+            Type::TEXT_ARRAY | Type::VARCHAR_ARRAY => {
+                let arr = <Vec<Option<String>> as FromSql>::from_sql(ty, raw)?;
+                CellValue::Text(format_pg_array(
+                    arr.iter().map(|v| v.as_deref().unwrap_or("NULL")),
+                ))
+            }
+            Type::INT4_ARRAY => {
+                let arr = <Vec<Option<i32>> as FromSql>::from_sql(ty, raw)?;
+                let strs: Vec<String> = arr
+                    .iter()
+                    .map(|v| v.map_or_else(|| "NULL".to_owned(), |n| n.to_string()))
+                    .collect();
+                CellValue::Text(format_pg_array(strs.iter().map(String::as_str)))
+            }
+            Type::INT8_ARRAY => {
+                let arr = <Vec<Option<i64>> as FromSql>::from_sql(ty, raw)?;
+                let strs: Vec<String> = arr
+                    .iter()
+                    .map(|v| v.map_or_else(|| "NULL".to_owned(), |n| n.to_string()))
+                    .collect();
+                CellValue::Text(format_pg_array(strs.iter().map(String::as_str)))
+            }
+            Type::UUID_ARRAY => {
+                let arr = <Vec<Option<uuid::Uuid>> as FromSql>::from_sql(ty, raw)?;
+                let strs: Vec<String> = arr
+                    .iter()
+                    .map(|v| v.map_or_else(|| "NULL".to_owned(), |u| u.to_string()))
+                    .collect();
+                CellValue::Text(format_pg_array(strs.iter().map(String::as_str)))
+            }
+            _ => match std::str::from_utf8(raw) {
+                Ok(s) => CellValue::Text(s.to_owned()),
+                Err(_) => CellValue::Binary(raw.to_vec()),
+            },
+        };
+        Ok(Self(val))
+    }
+
+    fn accepts(_ty: &Type) -> bool {
+        true
+    }
+}
+
+fn extract_pg_cell(row: &tokio_postgres::Row, idx: usize, _ty: &Type) -> CellValue {
+    match row.try_get::<_, Option<UniversalPgCell>>(idx) {
+        Ok(Some(UniversalPgCell(cell))) => cell,
+        Ok(None) | Err(_) => CellValue::Null,
+    }
+}
+
+fn read_i32_be(raw: &[u8]) -> Result<i32, Box<dyn Error + Sync + Send>> {
+    let bytes: [u8; 4] = raw
+        .try_into()
+        .map_err(|_| "invalid 4-byte PostgreSQL integer payload")?;
+    Ok(i32::from_be_bytes(bytes))
+}
+
+fn read_i64_be(raw: &[u8]) -> Result<i64, Box<dyn Error + Sync + Send>> {
+    let bytes: [u8; 8] = raw
+        .try_into()
+        .map_err(|_| "invalid 8-byte PostgreSQL integer payload")?;
+    Ok(i64::from_be_bytes(bytes))
+}
+
+fn format_pg_array<'a>(items: impl Iterator<Item = &'a str>) -> String {
+    let joined: Vec<&'a str> = items.collect();
+    format!("{{{}}}", joined.join(","))
+}
+
+/// Convert civil days since Unix epoch (1970-01-01) to `(year, month, day)` (Howard Hinnant's algorithm).
+fn civil_from_days(z_days: i64) -> (i64, u32, u32) {
+    let z = z_days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = y + i64::from(m <= 2);
+    (year, m as u32, d as u32)
+}
+
+/// PostgreSQL epoch `2000-01-01` is `10_957` days after Unix epoch `1970-01-01`.
+const PG_EPOCH_UNIX_DAYS: i64 = 10_957;
+
+fn format_pg_date(pg_days: i32) -> String {
+    if pg_days == i32::MAX {
+        return "infinity".to_owned();
+    }
+    if pg_days == i32::MIN {
+        return "-infinity".to_owned();
+    }
+    let (y, m, d) = civil_from_days(i64::from(pg_days) + PG_EPOCH_UNIX_DAYS);
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+fn format_pg_time(micros: i64) -> String {
+    let total_secs = micros.div_euclid(1_000_000);
+    let frac = micros.rem_euclid(1_000_000);
+    let h = total_secs / 3600;
+    let m = (total_secs % 3600) / 60;
+    let s = total_secs % 60;
+    if frac == 0 {
+        format!("{h:02}:{m:02}:{s:02}")
+    } else {
+        let trimmed = format!("{frac:06}").trim_end_matches('0').to_owned();
+        format!("{h:02}:{m:02}:{s:02}.{trimmed}")
+    }
+}
+
+fn format_pg_timestamp(pg_micros: i64, with_tz: bool) -> String {
+    if pg_micros == i64::MAX {
+        return "infinity".to_owned();
+    }
+    if pg_micros == i64::MIN {
+        return "-infinity".to_owned();
+    }
+    let day_micros: i64 = 86_400_000_000;
+    let pg_days = pg_micros.div_euclid(day_micros);
+    let time_micros = pg_micros.rem_euclid(day_micros);
+    let (y, m, d) = civil_from_days(pg_days + PG_EPOCH_UNIX_DAYS);
+    let time_part = format_pg_time(time_micros);
+    let tz_suffix = if with_tz { "Z" } else { "" };
+    format!("{y:04}-{m:02}-{d:02} {time_part}{tz_suffix}")
+}
+
+/// Decode PostgreSQL binary `NUMERIC` (base-10000 digits) with exact decimal precision.
+fn decode_pg_numeric(raw: &[u8]) -> Result<String, Box<dyn Error + Sync + Send>> {
+    if raw.len() < 8 {
+        return Err("truncated PostgreSQL NUMERIC header".into());
+    }
+    let ndigits = u16::from_be_bytes([raw[0], raw[1]]) as usize;
+    let weight = i16::from_be_bytes([raw[2], raw[3]]);
+    let sign = u16::from_be_bytes([raw[4], raw[5]]);
+    let dscale = u16::from_be_bytes([raw[6], raw[7]]) as usize;
+
+    match sign {
+        0xC000 => return Ok("NaN".to_owned()),
+        0xD000 => return Ok("Infinity".to_owned()),
+        0xF000 => return Ok("-Infinity".to_owned()),
+        _ => {}
+    }
+
+    if raw.len() < 8 + ndigits * 2 {
+        return Err("truncated PostgreSQL NUMERIC digits".into());
+    }
+    let mut digits = Vec::with_capacity(ndigits);
+    for i in 0..ndigits {
+        let off = 8 + i * 2;
+        digits.push(u16::from_be_bytes([raw[off], raw[off + 1]]));
+    }
+
+    let mut out = String::new();
+    if sign == 0x4000 {
+        out.push('-');
+    }
+
+    if ndigits == 0 || weight < 0 {
+        out.push('0');
+    } else {
+        for i in 0..=(weight as usize) {
+            let group = digits.get(i).copied().unwrap_or(0);
+            if i == 0 {
+                out.push_str(&group.to_string());
+            } else {
+                out.push_str(&format!("{group:04}"));
+            }
+        }
+    }
+
+    if dscale > 0 {
+        out.push('.');
+        let mut frac = String::new();
+        let leading_zero_groups = if weight < -1 {
+            (-weight - 1) as usize
+        } else {
+            0
+        };
+        for _ in 0..leading_zero_groups {
+            frac.push_str("0000");
+        }
+        let start_idx = if weight >= 0 {
+            (weight + 1) as usize
+        } else {
+            0
+        };
+        for &g in digits.iter().skip(start_idx) {
+            frac.push_str(&format!("{g:04}"));
+        }
+        while frac.len() < dscale {
+            frac.push('0');
+        }
+        frac.truncate(dscale);
+        out.push_str(&frac);
+    }
+
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decodes_pg_date_timestamp_and_exact_numeric() {
+        assert_eq!(format_pg_date(0), "2000-01-01");
+        assert_eq!(format_pg_date(9_840), "2026-12-10");
+        assert_eq!(format_pg_timestamp(0, true), "2000-01-01 00:00:00Z");
+        assert_eq!(
+            format_pg_timestamp(3_661_500_000, false),
+            "2000-01-01 01:01:01.5"
+        );
+
+        // -12345.67 => ndigits=3, weight=1, sign=0x4000 (-), dscale=2, digits=[1, 2345, 6700]
+        let mut raw = Vec::new();
+        raw.extend_from_slice(&3u16.to_be_bytes());
+        raw.extend_from_slice(&1i16.to_be_bytes());
+        raw.extend_from_slice(&0x4000u16.to_be_bytes());
+        raw.extend_from_slice(&2u16.to_be_bytes());
+        raw.extend_from_slice(&1u16.to_be_bytes());
+        raw.extend_from_slice(&2345u16.to_be_bytes());
+        raw.extend_from_slice(&6700u16.to_be_bytes());
+        assert_eq!(decode_pg_numeric(&raw).unwrap(), "-12345.67");
+
+        // 0.0042 => ndigits=1, weight=-1, sign=0, dscale=4, digits=[42]
+        let mut small = Vec::new();
+        small.extend_from_slice(&1u16.to_be_bytes());
+        small.extend_from_slice(&(-1i16).to_be_bytes());
+        small.extend_from_slice(&0u16.to_be_bytes());
+        small.extend_from_slice(&4u16.to_be_bytes());
+        small.extend_from_slice(&42u16.to_be_bytes());
+        assert_eq!(decode_pg_numeric(&small).unwrap(), "0.0042");
     }
 }

@@ -89,9 +89,10 @@ fn evaluate_single_statement(
         .any(|t| t.kind == SqlTokenKind::Operator && t.slice(sql) == "=");
 
     let (safety_class, reason) = match first {
-        "" | "SELECT" | "SHOW" | "EXPLAIN" | "DESCRIBE" | "DESC" | "VALUES" => {
+        "" | "SELECT" | "SHOW" | "DESCRIBE" | "DESC" | "VALUES" => {
             (StatementSafetyClass::ReadOnly, "Read-only query".to_owned())
         }
+        "EXPLAIN" => classify_explain(sql, &non_ws, level, dialect),
         "PRAGMA" => {
             if has_assignment {
                 (
@@ -105,7 +106,7 @@ fn evaluate_single_statement(
                 )
             }
         }
-        "WITH" => classify_cte(sql, &non_ws, has_where),
+        "WITH" => classify_cte(sql, &non_ws),
         "INSERT" | "REPLACE" => (
             StatementSafetyClass::MutatingWithWhere,
             format!("{first} statement modifies table data"),
@@ -163,18 +164,80 @@ fn evaluate_single_statement(
     }
 }
 
-fn classify_cte(
+fn classify_explain(
     sql: &str,
     non_ws: &[&crate::lexer::SqlToken],
-    has_where: bool,
+    level: SafeModeLevel,
+    dialect: SqlDialect,
 ) -> (StatementSafetyClass, String) {
-    for tok in non_ws {
+    // Check for EXPLAIN ANALYZE / EXPLAIN (ANALYZE, ...) which ACTUALLY EXECUTES the inner statement!
+    let mut is_analyze = false;
+    let mut paren_depth: usize = 0;
+    let mut inner_start: Option<usize> = None;
+
+    for tok in non_ws.iter().skip(1) {
+        let word = tok.slice(sql).to_ascii_uppercase();
+        if word == "(" {
+            paren_depth += 1;
+            continue;
+        }
+        if word == ")" {
+            paren_depth = paren_depth.saturating_sub(1);
+            continue;
+        }
+        if word == "ANALYZE" || word == "ANALYSE" {
+            is_analyze = true;
+            continue;
+        }
+        if paren_depth > 0 {
+            continue;
+        }
+        if matches!(
+            word.as_str(),
+            "VERBOSE" | "COSTS" | "SETTINGS" | "BUFFERS" | "WAL" | "TIMING" | "SUMMARY" | "FORMAT"
+        ) {
+            continue;
+        }
+        inner_start = Some(tok.byte_start);
+        break;
+    }
+
+    if !is_analyze {
+        return (
+            StatementSafetyClass::ReadOnly,
+            "Read-only EXPLAIN plan".to_owned(),
+        );
+    }
+
+    if let Some(start) = inner_start
+        && let Some(inner_sql) = sql.get(start..)
+    {
+        let inner = evaluate_single_statement(inner_sql, level, dialect);
+        if inner.safety_class != StatementSafetyClass::ReadOnly {
+            return (
+                inner.safety_class,
+                format!("EXPLAIN ANALYZE executes inner statement: {}", inner.reason),
+            );
+        }
+    }
+
+    (
+        StatementSafetyClass::ReadOnly,
+        "Read-only EXPLAIN ANALYZE query".to_owned(),
+    )
+}
+
+fn classify_cte(sql: &str, non_ws: &[&crate::lexer::SqlToken]) -> (StatementSafetyClass, String) {
+    for (idx, tok) in non_ws.iter().enumerate() {
         if tok.kind != SqlTokenKind::Keyword {
             continue;
         }
+        let has_where_after = non_ws[idx + 1..]
+            .iter()
+            .any(|t| t.kind == SqlTokenKind::Keyword && t.slice(sql).eq_ignore_ascii_case("WHERE"));
         match tok.slice(sql).to_ascii_uppercase().as_str() {
             "DELETE" => {
-                return if has_where {
+                return if has_where_after {
                     (
                         StatementSafetyClass::MutatingWithWhere,
                         "CTE executes DELETE".to_owned(),
@@ -187,7 +250,7 @@ fn classify_cte(
                 };
             }
             "UPDATE" => {
-                return if has_where {
+                return if has_where_after {
                     (
                         StatementSafetyClass::MutatingWithWhere,
                         "CTE executes UPDATE".to_owned(),
@@ -269,5 +332,31 @@ mod tests {
         );
         assert_eq!(pragma_write.safety_class, StatementSafetyClass::Ddl);
         assert_eq!(pragma_write.action, SafeModeAction::RequireBiometric);
+    }
+
+    #[test]
+    fn safe_mode_catches_explain_analyze_mutations_and_cte_missing_where() {
+        let exp_read = evaluate_safe_mode(
+            "EXPLAIN ANALYZE SELECT * FROM users;",
+            SafeModeLevel::Guarded,
+            SqlDialect::Postgres,
+        );
+        assert_eq!(exp_read.safety_class, StatementSafetyClass::ReadOnly);
+
+        let exp_del = evaluate_safe_mode(
+            "EXPLAIN (ANALYZE, BUFFERS) DELETE FROM users;",
+            SafeModeLevel::Guarded,
+            SqlDialect::Postgres,
+        );
+        assert_eq!(exp_del.safety_class, StatementSafetyClass::Destructive);
+        assert_eq!(exp_del.action, SafeModeAction::RequireBiometric);
+
+        // WHERE inside CTE SELECT must NOT downgrade outer DELETE without WHERE!
+        let cte_del = evaluate_safe_mode(
+            "WITH target AS (SELECT id FROM users WHERE status = 'old') DELETE FROM users;",
+            SafeModeLevel::Guarded,
+            SqlDialect::Postgres,
+        );
+        assert_eq!(cte_del.safety_class, StatementSafetyClass::Destructive);
     }
 }

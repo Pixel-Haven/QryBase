@@ -23,11 +23,13 @@ pub fn split_statements(src: &str, dialect: SqlDialect) -> Vec<StatementSpan> {
         match tok.kind {
             SqlTokenKind::Whitespace | SqlTokenKind::Comment => continue,
             SqlTokenKind::Keyword => {
-                if stmt_start.is_none() {
+                let is_stmt_first = stmt_start.is_none();
+                if is_stmt_first {
                     stmt_start = Some(tok.byte_start);
                 }
                 let upper = tok.slice(src).to_ascii_uppercase();
-                if upper == "BEGIN" || upper == "CASE" {
+                // Standalone `BEGIN;` / `BEGIN TRANSACTION;` starts a SQL transaction (not a compound END block).
+                if (upper == "BEGIN" && !is_stmt_first) || upper == "CASE" {
                     block_depth += 1;
                 } else if upper == "END" {
                     block_depth = block_depth.saturating_sub(1);
@@ -111,5 +113,20 @@ mod tests {
 
         let cur = statement_at_cursor(sql, stmts[1].byte_start + 5, SqlDialect::Postgres).unwrap();
         assert_eq!(cur.text, stmts[1].text);
+    }
+
+    #[test]
+    fn splits_transaction_begin_commit_while_preserving_trigger_begin_end() {
+        let tx_sql = "BEGIN; UPDATE users SET role = 'admin' WHERE id = 1; COMMIT;";
+        let tx_stmts = split_statements(tx_sql, SqlDialect::Postgres);
+        assert_eq!(tx_stmts.len(), 3);
+        assert_eq!(tx_stmts[0].text, "BEGIN");
+        assert_eq!(tx_stmts[2].text, "COMMIT");
+
+        let trig_sql = "CREATE TRIGGER t AFTER INSERT ON users BEGIN INSERT INTO audit VALUES (1); END; SELECT 1;";
+        let trig_stmts = split_statements(trig_sql, SqlDialect::Sqlite);
+        assert_eq!(trig_stmts.len(), 2);
+        assert!(trig_stmts[0].text.ends_with("END"));
+        assert_eq!(trig_stmts[1].text, "SELECT 1");
     }
 }

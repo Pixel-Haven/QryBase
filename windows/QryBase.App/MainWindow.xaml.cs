@@ -182,6 +182,11 @@ public sealed partial class MainWindow : Window
     {
         if (TablesList.SelectedItem is string tbl && !string.IsNullOrEmpty(tbl))
         {
+            if (tbl != _activeTable && _sessionHandle != 0)
+            {
+                QryBaseCoreInterop.qb_session_discard_staged(_sessionHandle);
+                UpdateStagedButtons(0);
+            }
             _activeTable = tbl;
             LoadActiveTableData();
             var schemaJson = QryBaseCoreInterop.IntrospectSchemaJson(_sessionHandle, "main");
@@ -238,6 +243,30 @@ public sealed partial class MainWindow : Window
             }
         }
         ResultPreview.Text = sb.ToString();
+    }
+
+    private void OnIndexModeClick(object sender, RoutedEventArgs e)
+    {
+        if (_sessionHandle == 0) return;
+        var json = QryBaseCoreInterop.IntrospectSchemaJson(_sessionHandle, "main");
+        using var doc = JsonDocument.Parse(json);
+        if (!doc.RootElement.TryGetProperty("tables", out var tables)) return;
+        var sb = new StringBuilder();
+        foreach (var tbl in tables.EnumerateArray())
+        {
+            if (tbl.GetProperty("name").GetString() != _activeTable) continue;
+            if (tbl.TryGetProperty("indexes", out var idxs) && idxs.GetArrayLength() > 0)
+            {
+                foreach (var idx in idxs.EnumerateArray())
+                {
+                    var name = idx.GetProperty("name").GetString();
+                    var cols = string.Join(", ", idx.GetProperty("columns").EnumerateArray().Select(c => c.GetString()));
+                    var uniq = idx.GetProperty("is_unique").GetBoolean() ? "UNIQUE" : "";
+                    sb.AppendLine($"{name,-24} ({cols}) {uniq}");
+                }
+            }
+        }
+        ResultPreview.Text = sb.Length > 0 ? sb.ToString() : "(no explicit secondary indexes)";
     }
 
     private void OnStageInsertClick(object sender, RoutedEventArgs e)

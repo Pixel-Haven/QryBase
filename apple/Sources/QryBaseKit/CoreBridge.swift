@@ -410,6 +410,10 @@ public enum QryBaseCore {
         try decodeJSON(takeString(qb_session_redo_json(handle)))
     }
 
+    public static func stagedSnapshot(handle: UInt64) throws -> CoreStagedSnapshot {
+        try decodeJSON(takeString(qb_session_staged_snapshot_json(handle)))
+    }
+
     public static func previewStagedSQL(handle: UInt64, schema: String, table: String, safeMode: String) throws -> CoreCommitPlan {
         let raw = schema.withCString { sc in
             table.withCString { tbl in

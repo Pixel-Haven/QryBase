@@ -489,7 +489,10 @@
       let decoded = {};
       if (parts.length === 3) {
         const b64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
-        decoded = JSON.parse(atob(b64));
+        const padded = b64.padEnd(Math.ceil(b64.length / 4) * 4, "=");
+        const bin = atob(padded);
+        const bytes = Uint8Array.from(bin, (c) => c.charCodeAt(0));
+        decoded = JSON.parse(new TextDecoder().decode(bytes));
       }
       document.getElementById("entitlement-inspector").style.display = "block";
       document.getElementById("ent-kid-badge").textContent = `kid: ${data.kid}`;
@@ -572,10 +575,19 @@
   async function loadTeamDetail(teamId) {
     activeTeamId = teamId;
     try {
-      const [detRes, invRes] = await Promise.all([
-        apiFetch(`/v2/teams/${encodeURIComponent(teamId)}`),
-        apiFetch(`/v2/teams/${encodeURIComponent(teamId)}/invitations`),
-      ]);
+      const detRes = await apiFetch(`/v2/teams/${encodeURIComponent(teamId)}`);
+      let invs = [];
+      let invForbidden = false;
+      try {
+        const invRes = await apiFetch(`/v2/teams/${encodeURIComponent(teamId)}/invitations`);
+        invs = invRes.data.invitations || [];
+      } catch (invErr) {
+        if (invErr.status === 403) {
+          invForbidden = true;
+        } else {
+          throw invErr;
+        }
+      }
       const det = detRes.data;
       document.getElementById("team-detail-panel").style.display = "block";
       document.getElementById("team-detail-title").textContent = `${det.team.name} (${det.team.slug})`;
@@ -595,8 +607,9 @@
 
       const iBody = document.getElementById("team-invites-tbody");
       iBody.innerHTML = "";
-      const invs = invRes.data.invitations || [];
-      if (invs.length === 0) {
+      if (invForbidden) {
+        iBody.innerHTML = `<tr><td colspan="4" class="null">Owner or Admin role required to manage invitations.</td></tr>`;
+      } else if (invs.length === 0) {
         iBody.innerHTML = `<tr><td colspan="4" class="null">No invitations.</td></tr>`;
       } else {
         for (const inv of invs) {
@@ -614,9 +627,13 @@
             btn.type = "button";
             btn.textContent = "Revoke";
             btn.addEventListener("click", async () => {
-              await apiFetch(`/v2/teams/${encodeURIComponent(teamId)}/invitations/${encodeURIComponent(inv.invitation_id)}`, { method: "DELETE" });
-              showBanner(`Revoked invitation for ${inv.email}.`, "ok");
-              await loadTeamDetail(teamId);
+              try {
+                await apiFetch(`/v2/teams/${encodeURIComponent(teamId)}/invitations/${encodeURIComponent(inv.invitation_id)}`, { method: "DELETE" });
+                showBanner(`Revoked invitation for ${inv.email}.`, "ok");
+                await loadTeamDetail(teamId);
+              } catch (err) {
+                showBanner(`Revoke invitation failed: ${err.message}`, "error");
+              }
             });
             actTd.appendChild(btn);
           } else {

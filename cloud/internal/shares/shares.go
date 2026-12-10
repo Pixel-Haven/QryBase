@@ -250,6 +250,15 @@ func (s *Service) Update(ctx context.Context, accountID, shareID uuid.UUID, req 
 		return api.ShareDetail{}, err
 	}
 
+	var cleanTitle *string
+	if req.Title != nil {
+		t := strings.TrimSpace(*req.Title)
+		if t == "" || len(t) > 200 {
+			return api.ShareDetail{}, fmt.Errorf("%w: title must be 1..200 chars", ErrInvalidInput)
+		}
+		cleanTitle = &t
+	}
+
 	setPassword := false
 	var pwHash *string
 	if req.ClearPassword != nil && *req.ClearPassword {
@@ -274,7 +283,7 @@ func (s *Service) Update(ctx context.Context, accountID, shareID uuid.UUID, req 
 		    expires_at     = COALESCE($5, expires_at),
 		    password_hash  = CASE WHEN $6 THEN $7 ELSE password_hash END
 		WHERE id = $1 AND owner_account_id = $2
-	`, shareID, accountID, req.Title, req.AllowDownload, req.ExpiresAt, setPassword, pwHash)
+	`, shareID, accountID, cleanTitle, req.AllowDownload, req.ExpiresAt, setPassword, pwHash)
 	if err != nil {
 		return api.ShareDetail{}, err
 	}
@@ -313,6 +322,9 @@ func (s *Service) Revoke(ctx context.Context, accountID, shareID uuid.UUID, ip *
 
 // GetPublic retrieves a public share snapshot by 43-char base62 token, verifying expiry and optional password.
 func (s *Service) GetPublic(ctx context.Context, rawToken string, suppliedPassword *string) (api.PublicShareResponse, error) {
+	if !s.cfg.SharesEnabled {
+		return api.PublicShareResponse{}, ErrDisabled
+	}
 	if len(rawToken) != TokenLength {
 		return api.PublicShareResponse{}, ErrNotFound
 	}

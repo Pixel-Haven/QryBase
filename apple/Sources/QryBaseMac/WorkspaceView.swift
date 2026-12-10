@@ -100,6 +100,9 @@ struct WorkspaceView: View {
             toolbarIcon("arrow.uturn.backward", disabled: !state.canUndo, help: "Undo Staged Change (⌘Z)") {
                 state.undoStagedChange()
             }
+            toolbarIcon("arrow.uturn.forward", disabled: !state.canRedo, help: "Redo Staged Change (⇧⌘Z)") {
+                state.redoStagedChange()
+            }
             toolbarIcon("xmark.circle", disabled: state.pendingCount == 0, help: "Discard All Staged Changes (⇧⌘⌫)") {
                 state.discardStagedChanges()
             }

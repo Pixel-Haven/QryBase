@@ -37,11 +37,35 @@ enum ActiveDriver {
 struct SessionState {
     dialect: SqlDialect,
     database: String,
+    active_table: String,
     driver: ActiveDriver,
     ledger: PendingChangeLedger,
-    /// Cached schema column data types (`col_name -> uppercase_type`) so numeric-looking
-    /// strings (e.g. zip codes `"01234"`, string IDs) keep exact `CellValue::Text` typing.
-    column_types: HashMap<String, String>,
+    /// Per-table schema column data types (`table_name -> (col_name -> uppercase_type)`) so
+    /// shared column names like `users.id TEXT` vs `orders.id INTEGER` never collide.
+    table_column_types: HashMap<String, HashMap<String, String>>,
+}
+
+impl SessionState {
+    fn column_type(&self, col_name: &str) -> Option<&str> {
+        if !self.active_table.is_empty()
+            && let Some(cols) = self.table_column_types.get(&self.active_table)
+            && let Some(ty) = cols.get(col_name)
+        {
+            return Some(ty.as_str());
+        }
+        // Fallback only when column type is unambiguous across introspected tables.
+        let mut found: Option<&str> = None;
+        for cols in self.table_column_types.values() {
+            if let Some(ty) = cols.get(col_name) {
+                match found {
+                    None => found = Some(ty.as_str()),
+                    Some(prev) if prev == ty.as_str() => {}
+                    Some(_) => return None,
+                }
+            }
+        }
+        found
+    }
 }
 
 static RUNTIME: OnceLock<Runtime> = OnceLock::new();
@@ -241,9 +265,10 @@ pub extern "C" fn qb_sqlite_open(path: *const c_char) -> u64 {
                         .unwrap_or(&raw)
                         .to_owned()
                 },
+                active_table: String::new(),
                 driver: ActiveDriver::Sqlite(driver),
                 ledger: PendingChangeLedger::new(),
-                column_types: HashMap::new(),
+                table_column_types: HashMap::new(),
             },
         );
         handle
@@ -290,9 +315,10 @@ pub extern "C" fn qb_postgres_open(
             SessionState {
                 dialect: SqlDialect::Postgres,
                 database: db,
+                active_table: String::new(),
                 driver: ActiveDriver::Postgres(driver),
                 ledger: PendingChangeLedger::new(),
-                column_types: HashMap::new(),
+                table_column_types: HashMap::new(),
             },
         );
         handle
@@ -331,9 +357,10 @@ pub extern "C" fn qb_redis_open(host: *const c_char, port: u16, password: *const
             SessionState {
                 dialect: SqlDialect::Postgres,
                 database: "db0".to_owned(),
+                active_table: "keys".to_owned(),
                 driver: ActiveDriver::Redis(driver),
                 ledger: PendingChangeLedger::new(),
-                column_types: HashMap::new(),
+                table_column_types: HashMap::new(),
             },
         );
         handle
@@ -445,12 +472,13 @@ pub extern "C" fn qb_session_introspect_schema_json(
     };
     match res {
         Ok(info) => {
-            sess.column_types.clear();
+            sess.table_column_types.clear();
             for tbl in &info.tables {
+                let mut cols = HashMap::new();
                 for col in &tbl.columns {
-                    sess.column_types
-                        .insert(col.name.clone(), col.data_type.to_ascii_uppercase());
+                    cols.insert(col.name.clone(), col.data_type.to_ascii_uppercase());
                 }
+                sess.table_column_types.insert(tbl.name.clone(), cols);
             }
             json_ok(&info)
         }
@@ -468,6 +496,52 @@ struct ExecuteResultEnvelope {
     truncated: bool,
 }
 
+fn parse_redis_args(input: &str) -> Vec<String> {
+    let mut args = Vec::new();
+    let mut current = String::new();
+    let mut quote: Option<char> = None;
+    let mut in_token = false;
+    let mut chars = input.chars().peekable();
+
+    while let Some(ch) = chars.next() {
+        match quote {
+            Some(q) => {
+                if ch == '\\'
+                    && let Some(&next) = chars.peek()
+                    && (next == q || next == '\\')
+                {
+                    current.push(next);
+                    chars.next();
+                    continue;
+                }
+                if ch == q {
+                    quote = None;
+                } else {
+                    current.push(ch);
+                }
+            }
+            None => {
+                if ch == '"' || ch == '\'' {
+                    quote = Some(ch);
+                    in_token = true;
+                } else if ch.is_whitespace() {
+                    if in_token {
+                        args.push(std::mem::take(&mut current));
+                        in_token = false;
+                    }
+                } else {
+                    current.push(ch);
+                    in_token = true;
+                }
+            }
+        }
+    }
+    if in_token {
+        args.push(current);
+    }
+    args
+}
+
 fn execute_redis_text(
     drv: &mut RedisDriver,
     text: &str,
@@ -480,10 +554,16 @@ fn execute_redis_text(
         ));
     };
     let trimmed = text.trim();
-    if trimmed.is_empty() || trimmed.to_ascii_uppercase().starts_with("SELECT ") {
+    let upper = trimmed.to_ascii_uppercase();
+    // Intercept only GUI table-browse queries (`SELECT * FROM "keys"...`), NOT Redis `SELECT <db_index>`!
+    if trimmed.is_empty() || upper.starts_with("SELECT * FROM") {
         return rt.block_on(drv.scan_keys("*", max_rows.clamp(1, 500)));
     }
-    let parts: Vec<&str> = trimmed.split_whitespace().collect();
+    let owned_parts = parse_redis_args(trimmed);
+    let parts: Vec<&str> = owned_parts.iter().map(String::as_str).collect();
+    if parts.is_empty() {
+        return rt.block_on(drv.scan_keys("*", max_rows.clamp(1, 500)));
+    }
     let resp = rt.block_on(drv.command(&parts))?;
     let mut rs = ColumnarResultSet::new(vec![ColumnMeta {
         name: "response".to_owned(),
@@ -641,14 +721,15 @@ pub extern "C" fn qb_session_build_browse_sql_json(
     limit: usize,
     offset: usize,
 ) -> *mut c_char {
-    let Ok(map) = sessions().lock() else {
+    let Ok(mut map) = sessions().lock() else {
         return json_err("internal", "session lock poisoned");
     };
-    let Some(sess) = map.get(&handle) else {
+    let Some(sess) = map.get_mut(&handle) else {
         return json_err("not_found", "invalid session handle");
     };
     let sc = c_str_to_rust(schema);
     let tbl = c_str_to_rust(table);
+    sess.active_table = tbl.clone();
     let filters: Vec<FilterRule> =
         serde_json::from_str(&c_str_to_rust(filters_json)).unwrap_or_default();
     let rw = c_str_to_rust(raw_where);
@@ -731,17 +812,17 @@ pub extern "C" fn qb_session_stage_edit_json(
     };
     let pk_c = c_str_to_rust(pk_col);
     let col_name = c_str_to_rust(col);
-    let pk_type = sess.column_types.get(&pk_c).map(String::as_str);
-    let col_type = sess.column_types.get(&col_name).map(String::as_str);
+    let pk_type = sess.column_type(&pk_c).map(str::to_owned);
+    let col_type = sess.column_type(&col_name).map(str::to_owned);
 
-    let pk_v = parse_typed_cell(&c_str_to_rust(pk_val), pk_type);
+    let pk_v = parse_typed_cell(&c_str_to_rust(pk_val), pk_type.as_deref());
     let pk = PrimaryKeyRef::single(&pk_c, &pk_v);
     sess.ledger.stage_edit(
         pk,
         vec![(pk_c, pk_v)],
         col_name,
-        parse_typed_cell(&c_str_to_rust(old_val), col_type),
-        parse_typed_cell(&c_str_to_rust(new_val), col_type),
+        parse_typed_cell(&c_str_to_rust(old_val), col_type.as_deref()),
+        parse_typed_cell(&c_str_to_rust(new_val), col_type.as_deref()),
     );
     json_ok(&sess.ledger.staged_snapshot())
 }
@@ -765,10 +846,10 @@ pub extern "C" fn qb_session_stage_insert_json(
         };
     let mut row = BTreeMap::new();
     for (k, v_opt) in raw_map {
-        let col_type = sess.column_types.get(&k).map(String::as_str);
+        let col_type = sess.column_type(&k).map(str::to_owned);
         let cell = match v_opt {
             None => CellValue::Null,
-            Some(raw) => parse_typed_cell(&raw, col_type),
+            Some(raw) => parse_typed_cell(&raw, col_type.as_deref()),
         };
         row.insert(k, cell);
     }
@@ -790,18 +871,18 @@ pub extern "C" fn qb_session_stage_delete_json(
         return json_err("not_found", "invalid session handle");
     };
     let pk_c = c_str_to_rust(pk_col);
-    let pk_type = sess.column_types.get(&pk_c).map(String::as_str);
-    let pk_v = parse_typed_cell(&c_str_to_rust(pk_val), pk_type);
+    let pk_type = sess.column_type(&pk_c).map(str::to_owned);
+    let pk_v = parse_typed_cell(&c_str_to_rust(pk_val), pk_type.as_deref());
     let pk = PrimaryKeyRef::single(&pk_c, &pk_v);
 
     let orig_raw: BTreeMap<String, Option<String>> =
         serde_json::from_str(&c_str_to_rust(original_row_json)).unwrap_or_default();
     let mut orig = BTreeMap::new();
     for (k, v_opt) in orig_raw {
-        let col_type = sess.column_types.get(&k).map(String::as_str);
+        let col_type = sess.column_type(&k).map(str::to_owned);
         let cell = match v_opt {
             None => CellValue::Null,
-            Some(raw) => parse_typed_cell(&raw, col_type),
+            Some(raw) => parse_typed_cell(&raw, col_type.as_deref()),
         };
         orig.insert(k, cell);
     }
@@ -851,14 +932,15 @@ pub extern "C" fn qb_session_preview_sql_json(
     table: *const c_char,
     safe_mode: *const c_char,
 ) -> *mut c_char {
-    let Ok(map) = sessions().lock() else {
+    let Ok(mut map) = sessions().lock() else {
         return json_err("internal", "session lock poisoned");
     };
-    let Some(sess) = map.get(&handle) else {
+    let Some(sess) = map.get_mut(&handle) else {
         return json_err("not_found", "invalid session handle");
     };
     let sc = c_str_to_rust(schema);
     let tbl = c_str_to_rust(table);
+    sess.active_table = tbl.clone();
     let plan = sess.ledger.build_commit_plan(
         CommitTarget {
             connection_id: "ffi-session",
@@ -898,6 +980,9 @@ pub extern "C" fn qb_session_commit_staged_json(
         },
         0,
     );
+    if plan.statements.is_empty() {
+        return json_ok(&serde_json::json!({ "committed_statements": 0, "affected_rows": 0 }));
+    }
     let exec_res = match &mut sess.driver {
         ActiveDriver::Sqlite(d) => d.execute_transaction(&plan.statements),
         ActiveDriver::Postgres(d) => match runtime() {

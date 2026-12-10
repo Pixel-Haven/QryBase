@@ -181,13 +181,17 @@ func applyCORS(w http.ResponseWriter, r *http.Request, cfg config.Config) bool {
 		return false
 	}
 
+	shareOrigin := strings.TrimRight(cfg.PublicShareOrigin, "/")
+	accountOrigin := strings.TrimRight(cfg.PublicAccountOrigin, "/")
+	apiOrigin := strings.TrimRight(cfg.PublicAPIOrigin, "/")
+
 	var allowed bool
 	if isShareRoute {
-		allowed = origin != "" && (origin == cfg.PublicShareOrigin ||
-			origin == cfg.PublicAccountOrigin ||
-			origin == cfg.PublicAPIOrigin)
+		allowed = origin != "" && (origin == shareOrigin ||
+			origin == accountOrigin ||
+			origin == apiOrigin)
 	} else {
-		allowed = origin != "" && cfg.PublicAccountOrigin != "" && origin == cfg.PublicAccountOrigin
+		allowed = origin != "" && accountOrigin != "" && origin == accountOrigin
 	}
 
 	w.Header().Add("Vary", "Origin")
@@ -225,8 +229,8 @@ func Middleware(logger *slog.Logger, cfg config.Config, limiter *RateLimiter, ne
 			ipKey = ip.String()
 		}
 
-		// Never rate-limit liveness/readiness probes.
-		if r.URL.Path != "/healthz" && r.URL.Path != "/readyz" {
+		// Never rate-limit liveness/readiness probes or CORS preflight OPTIONS.
+		if r.URL.Path != "/healthz" && r.URL.Path != "/readyz" && r.Method != http.MethodOptions {
 			if allowed, retryAfter := limiter.Allow(ipKey, start); !allowed {
 				w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
 				WriteProblem(w, http.StatusTooManyRequests, "rate_limited", "Too Many Requests", "Rate limit exceeded; retry after the Retry-After interval.")
