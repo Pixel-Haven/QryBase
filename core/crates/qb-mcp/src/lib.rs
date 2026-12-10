@@ -1,0 +1,231 @@
+//! Clean-room local Model Context Protocol (MCP) JSON-RPC 2.0 server (`PRD.md` §5.1).
+//!
+//! Exposes `list_tables`, `describe_table`, and `run_read_query` to coding agents
+//! (Claude Code, Cursor, Codex, Antigravity) while strictly blocking any mutating
+//! SQL unless explicitly approved via QryBase's Safe Mode workflow.
+
+use qb_core::SafeModeLevel;
+use qb_driver_sqlite::SqliteDriver;
+use qb_sql::{SqlDialect, StatementSafetyClass, evaluate_safe_mode};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+#[derive(Debug, Deserialize)]
+pub struct JsonRpcRequest {
+    pub jsonrpc: String,
+    pub id: Option<Value>,
+    pub method: String,
+    #[serde(default)]
+    pub params: Value,
+}
+
+#[derive(Debug, Serialize)]
+pub struct JsonRpcResponse {
+    pub jsonrpc: &'static str,
+    pub id: Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub result: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<JsonRpcError>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct JsonRpcError {
+    pub code: i32,
+    pub message: String,
+}
+
+/// Handle a single MCP JSON-RPC 2.0 request against an active database session.
+#[must_use]
+pub fn handle_mcp_request(driver: &SqliteDriver, req: &JsonRpcRequest) -> JsonRpcResponse {
+    let id = req.id.clone().unwrap_or(Value::Null);
+    match req.method.as_str() {
+        "initialize" => JsonRpcResponse {
+            jsonrpc: "2.0",
+            id,
+            result: Some(json!({
+                "protocolVersion": "2025-03-26",
+                "serverInfo": { "name": "qrybase-mcp", "version": "0.1.0" },
+                "capabilities": { "tools": {} }
+            })),
+            error: None,
+        },
+        "tools/list" => JsonRpcResponse {
+            jsonrpc: "2.0",
+            id,
+            result: Some(json!({
+                "tools": [
+                    {
+                        "name": "list_tables",
+                        "description": "List all tables and views in the active QryBase session.",
+                        "inputSchema": { "type": "object", "properties": {} }
+                    },
+                    {
+                        "name": "describe_table",
+                        "description": "Inspect columns, primary keys, indexes, and foreign keys for a table.",
+                        "inputSchema": {
+                            "type": "object",
+                            "required": ["table"],
+                            "properties": { "table": { "type": "string" } }
+                        }
+                    },
+                    {
+                        "name": "run_read_query",
+                        "description": "Execute a read-only SQL query. Mutating/DDL statements are blocked by Safe Mode.",
+                        "inputSchema": {
+                            "type": "object",
+                            "required": ["sql"],
+                            "properties": {
+                                "sql": { "type": "string" },
+                                "max_rows": { "type": "integer", "default": 100 }
+                            }
+                        }
+                    }
+                ]
+            })),
+            error: None,
+        },
+        "tools/call" => handle_tool_call(driver, id, &req.params),
+        _ => JsonRpcResponse {
+            jsonrpc: "2.0",
+            id,
+            result: None,
+            error: Some(JsonRpcError {
+                code: -32601,
+                message: format!("method not found: {}", req.method),
+            }),
+        },
+    }
+}
+
+fn handle_tool_call(driver: &SqliteDriver, id: Value, params: &Value) -> JsonRpcResponse {
+    let name = params.get("name").and_then(Value::as_str).unwrap_or("");
+    let args = params
+        .get("arguments")
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+
+    match name {
+        "list_tables" => match driver.introspect_schema() {
+            Ok(schema) => {
+                let names: Vec<String> = schema.tables.into_iter().map(|t| t.name).collect();
+                JsonRpcResponse {
+                    jsonrpc: "2.0",
+                    id,
+                    result: Some(json!({
+                        "content": [{ "type": "text", "text": serde_json::to_string_pretty(&names).unwrap_or_default() }]
+                    })),
+                    error: None,
+                }
+            }
+            Err(e) => rpc_err(id, -32000, e.to_string()),
+        },
+        "describe_table" => {
+            let tbl = args.get("table").and_then(Value::as_str).unwrap_or("");
+            match driver.introspect_schema() {
+                Ok(schema) => match schema.tables.into_iter().find(|t| t.name == tbl) {
+                    Some(info) => JsonRpcResponse {
+                        jsonrpc: "2.0",
+                        id,
+                        result: Some(json!({
+                            "content": [{ "type": "text", "text": serde_json::to_string_pretty(&info).unwrap_or_default() }]
+                        })),
+                        error: None,
+                    },
+                    None => rpc_err(id, -32004, format!("table not found: {tbl}")),
+                },
+                Err(e) => rpc_err(id, -32000, e.to_string()),
+            }
+        }
+        "run_read_query" => {
+            let sql = args.get("sql").and_then(Value::as_str).unwrap_or("");
+            let max_rows = args
+                .get("max_rows")
+                .and_then(Value::as_u64)
+                .map_or(100, |v| (v as usize).min(1000));
+            let assessment = evaluate_safe_mode(sql, SafeModeLevel::Guarded, SqlDialect::Sqlite);
+            if assessment.safety_class != StatementSafetyClass::ReadOnly {
+                return rpc_err(
+                    id,
+                    -32003,
+                    format!(
+                        "Safe Mode blocked mutating MCP query ({}): explicit user write approval required",
+                        assessment.reason
+                    ),
+                );
+            }
+            match driver.execute_query(sql, Some(max_rows)) {
+                Ok(rs) => {
+                    let mut rows_json = Vec::with_capacity(rs.row_count);
+                    for r in 0..rs.row_count {
+                        let mut obj = serde_json::Map::new();
+                        for (c, col) in rs.columns.iter().enumerate() {
+                            let val = rs.cell(r, c).map_or(Value::Null, |v| {
+                                if v.is_null() {
+                                    Value::Null
+                                } else {
+                                    Value::String(v.display_text())
+                                }
+                            });
+                            obj.insert(col.name.clone(), val);
+                        }
+                        rows_json.push(Value::Object(obj));
+                    }
+                    JsonRpcResponse {
+                        jsonrpc: "2.0",
+                        id,
+                        result: Some(json!({
+                            "content": [{ "type": "text", "text": serde_json::to_string_pretty(&rows_json).unwrap_or_default() }]
+                        })),
+                        error: None,
+                    }
+                }
+                Err(e) => rpc_err(id, -32000, e.to_string()),
+            }
+        }
+        _ => rpc_err(id, -32602, format!("unknown tool: {name}")),
+    }
+}
+
+fn rpc_err(id: Value, code: i32, message: String) -> JsonRpcResponse {
+    JsonRpcResponse {
+        jsonrpc: "2.0",
+        id,
+        result: None,
+        error: Some(JsonRpcError { code, message }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mcp_lists_tables_and_blocks_mutating_writes() {
+        let mut drv = SqliteDriver::open_in_memory().unwrap();
+        drv.execute_transaction(&[
+            "CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT)".to_owned(),
+            "INSERT INTO users VALUES (1, 'maya@pixelhaven.dev')".to_owned(),
+        ])
+        .unwrap();
+
+        let list_req = JsonRpcRequest {
+            jsonrpc: "2.0".to_owned(),
+            id: Some(json!(1)),
+            method: "tools/call".to_owned(),
+            params: json!({ "name": "list_tables", "arguments": {} }),
+        };
+        let res = handle_mcp_request(&drv, &list_req);
+        assert!(res.error.is_none());
+        assert!(res.result.unwrap().to_string().contains("users"));
+
+        let drop_req = JsonRpcRequest {
+            jsonrpc: "2.0".to_owned(),
+            id: Some(json!(2)),
+            method: "tools/call".to_owned(),
+            params: json!({ "name": "run_read_query", "arguments": { "sql": "DROP TABLE users;" } }),
+        };
+        let blocked = handle_mcp_request(&drv, &drop_req);
+        assert_eq!(blocked.error.unwrap().code, -32003);
+    }
+}

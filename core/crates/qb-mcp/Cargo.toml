@@ -1,0 +1,20 @@
+[package]
+name = "qb-mcp"
+description = "Local authenticated Model Context Protocol (MCP) JSON-RPC 2.0 server with Safe Mode write-approval gating."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage = "https://qrybase.dev"
+
+[dependencies]
+qb-core.workspace = true
+qb-driver-sqlite.workspace = true
+qb-sql.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

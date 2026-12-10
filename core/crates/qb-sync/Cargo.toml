@@ -1,0 +1,28 @@
+[package]
+name = "qb-sync"
+description = "Zero-knowledge Suite qb1 E2EE Sync engine talking to qrybase-cloud /v2/sync/*."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage = "https://qrybase.dev"
+
+[dependencies]
+aws-lc-rs.workspace = true
+qb-cloud-api.workspace = true
+qb-core.workspace = true
+qb-keys.workspace = true
+qb-records.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+base64.workspace = true
+qb-account.workspace = true
+reqwest.workspace = true
+tokio.workspace = true
+
+[lints]
+workspace = true

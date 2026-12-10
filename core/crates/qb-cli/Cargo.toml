@@ -1,0 +1,26 @@
+[package]
+name = "qb-cli"
+description = "Headless QryBase CLI (`qrybase`) for queries, SQL beautify, TablePlus import, and stdio MCP server."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage = "https://qrybase.dev"
+
+[[bin]]
+name = "qrybase"
+path = "src/main.rs"
+
+[dependencies]
+qb-core.workspace = true
+qb-driver-sqlite.workspace = true
+qb-export.workspace = true
+qb-foreign-import.workspace = true
+qb-mcp.workspace = true
+qb-sql.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

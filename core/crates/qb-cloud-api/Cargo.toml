@@ -1,16 +1,19 @@
 [package]
 name = "qb-cloud-api"
-description = "Canonical /v2 QryBase Cloud HTTP API contract types and client scaffold."
+description = "Canonical /v2 QryBase Cloud HTTPS client anchored to core/openapi/v2.openapi.json."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
-homepage.workspace = true
+homepage = "https://qrybase.dev"
 
 [dependencies]
 qb-core.workspace = true
+qb-keys.workspace = true
+reqwest.workspace = true
+rustls.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 

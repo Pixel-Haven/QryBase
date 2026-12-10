@@ -1,11 +1,13 @@
-//! Canonical `/v2` HTTP API contract types anchored to `core/openapi/v2.openapi.json`.
+//! Canonical `/v2` HTTPS client anchored to `core/openapi/v2.openapi.json`.
 //!
 //! Native apps default out-of-the-box to [`DEFAULT_CLOUD_API_ORIGIN`] (`https://api.qrybase.dev`)
 //! while allowing runtime switching to any self-hosted `qrybase-cloud` HTTPS origin without
 //! binary recompilation (`AGENTS.md` §5).
 
-use qb_core::{ErrorCode, QbError, QbResult};
+use qb_core::{ErrorCode, FeatureCode, QbError, QbResult};
+use qb_keys::jws::Ed25519Jwk;
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 
 /// PixelHaven hosted QryBase Cloud API default origin.
 pub const DEFAULT_CLOUD_API_ORIGIN: &str = "https://api.qrybase.dev";
@@ -100,6 +102,302 @@ impl ProblemDetails {
             )
         })
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JwkSetResponse {
+    pub keys: Vec<Ed25519Jwk>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RegisterDeviceBody {
+    pub machine_id_hash: String,
+    pub install_id: String,
+    pub platform: String,
+    pub name: String,
+    pub app_version: String,
+    pub os_version: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub key_device_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dsk_public_key: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dek_public_key: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeviceResponse {
+    pub device_id: String,
+    pub machine_id_hash: String,
+    pub install_id: String,
+    pub platform: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EntitlementTokenResponse {
+    pub token: String,
+    pub kid: String,
+    pub issued_at: String,
+    pub expires_at: String,
+    pub features: Vec<FeatureCode>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SyncScopeDescriptor {
+    pub scope: String,
+    pub scope_type: String,
+    pub role: String,
+    pub epoch: i64,
+    pub horizon: i64,
+    pub stopped: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SyncScopesResponse {
+    pub scopes: Vec<SyncScopeDescriptor>,
+    pub poll_interval_seconds: i64,
+    pub idempotency_retention_seconds: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SyncRecordWire {
+    pub kind: String,
+    pub record_id: String,
+    pub version: i64,
+    pub revision: i64,
+    pub fields: Map<String, Value>,
+    pub deleted: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SyncPullResponse {
+    pub scope: String,
+    pub epoch: i64,
+    pub high_water_revision: i64,
+    pub next_cursor: String,
+    pub has_more: bool,
+    pub changes: Vec<SyncRecordWire>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SyncChangeInput {
+    pub kind: String,
+    pub record_id: String,
+    pub op: String,
+    pub base_version: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub patch: Option<Map<String, Value>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SyncPushRequest {
+    pub epoch: i64,
+    pub changes: Vec<SyncChangeInput>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SyncChangeResult {
+    pub kind: String,
+    pub record_id: String,
+    pub status: String,
+    pub version: Option<i64>,
+    pub revision: Option<i64>,
+    pub server_record: Option<SyncRecordWire>,
+    pub reject_reason: Option<String>,
+    pub detail: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SyncPushResponse {
+    pub scope: String,
+    pub epoch: i64,
+    pub horizon: i64,
+    pub results: Vec<SyncChangeResult>,
+}
+
+/// Async `/v2` HTTP client talking to PixelHaven QryBase Cloud or any self-hosted origin.
+#[derive(Debug, Clone)]
+pub struct CloudClient {
+    origin: ServerOrigin,
+    http: reqwest::Client,
+}
+
+impl CloudClient {
+    /// Construct a client targeting `origin` (uses `rustls` + `aws-lc-rs`, zero OpenSSL/ring).
+    pub fn new(origin: ServerOrigin) -> QbResult<Self> {
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let http = reqwest::Client::builder()
+            .user_agent("QryBase/0.1.0")
+            .build()
+            .map_err(|e| QbError::new(ErrorCode::TransportFailed, e.to_string()))?;
+        Ok(Self { origin, http })
+    }
+
+    #[must_use]
+    pub fn origin(&self) -> &ServerOrigin {
+        &self.origin
+    }
+
+    pub async fn get_entitlement_keys(&self) -> QbResult<JwkSetResponse> {
+        let url = format!("{}/v2/entitlement-keys", self.origin.as_str());
+        let resp = self
+            .http
+            .get(url)
+            .send()
+            .await
+            .map_err(|e| QbError::new(ErrorCode::TransportFailed, e.to_string()))?;
+        decode_or_problem(resp).await
+    }
+
+    pub async fn register_device(
+        &self,
+        bearer: &str,
+        body: &RegisterDeviceBody,
+    ) -> QbResult<DeviceResponse> {
+        let url = format!("{}/v2/devices", self.origin.as_str());
+        let resp = self
+            .http
+            .post(url)
+            .bearer_auth(bearer)
+            .json(body)
+            .send()
+            .await
+            .map_err(|e| QbError::new(ErrorCode::TransportFailed, e.to_string()))?;
+        decode_or_problem(resp).await
+    }
+
+    pub async fn issue_entitlement(
+        &self,
+        bearer: &str,
+        device_id: &str,
+        offline_requested: bool,
+    ) -> QbResult<EntitlementTokenResponse> {
+        let url = format!(
+            "{}/v2/devices/{device_id}/entitlement",
+            self.origin.as_str()
+        );
+        let resp = self
+            .http
+            .post(url)
+            .bearer_auth(bearer)
+            .json(&serde_json::json!({ "offline_requested": offline_requested }))
+            .send()
+            .await
+            .map_err(|e| QbError::new(ErrorCode::TransportFailed, e.to_string()))?;
+        decode_or_problem(resp).await
+    }
+
+    /// Fetch readable scopes, returning `Ok(None)` on `304 Not Modified`.
+    pub async fn list_sync_scopes(
+        &self,
+        bearer: &str,
+        if_none_match: Option<&str>,
+    ) -> QbResult<Option<(SyncScopesResponse, Option<String>)>> {
+        let url = format!("{}/v2/sync/scopes", self.origin.as_str());
+        let mut req = self.http.get(url).bearer_auth(bearer);
+        if let Some(etag) = if_none_match {
+            req = req.header("If-None-Match", etag);
+        }
+        let resp = req
+            .send()
+            .await
+            .map_err(|e| QbError::new(ErrorCode::TransportFailed, e.to_string()))?;
+        if resp.status() == reqwest::StatusCode::NOT_MODIFIED {
+            return Ok(None);
+        }
+        let etag = resp
+            .headers()
+            .get("etag")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned);
+        let payload: SyncScopesResponse = decode_or_problem(resp).await?;
+        Ok(Some((payload, etag)))
+    }
+
+    pub async fn pull_sync_changes(
+        &self,
+        bearer: &str,
+        scope: &str,
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> QbResult<SyncPullResponse> {
+        let mut url = format!(
+            "{}/v2/sync/scopes/{scope}/changes?limit={limit}",
+            self.origin.as_str()
+        );
+        if let Some(cur) = cursor {
+            url.push_str("&cursor=");
+            url.push_str(cur);
+        }
+        let resp = self
+            .http
+            .get(url)
+            .bearer_auth(bearer)
+            .send()
+            .await
+            .map_err(|e| QbError::new(ErrorCode::TransportFailed, e.to_string()))?;
+        decode_or_problem(resp).await
+    }
+
+    pub async fn push_sync_changes(
+        &self,
+        bearer: &str,
+        scope: &str,
+        idempotency_key: &str,
+        dpop_proof: &str,
+        req: &SyncPushRequest,
+    ) -> QbResult<SyncPushResponse> {
+        let url = format!("{}/v2/sync/scopes/{scope}/changes", self.origin.as_str());
+        let resp = self
+            .http
+            .post(url)
+            .bearer_auth(bearer)
+            .header("Idempotency-Key", idempotency_key)
+            .header("DPoP", dpop_proof)
+            .json(req)
+            .send()
+            .await
+            .map_err(|e| QbError::new(ErrorCode::TransportFailed, e.to_string()))?;
+        decode_or_problem(resp).await
+    }
+}
+
+async fn decode_or_problem<T: serde::de::DeserializeOwned>(resp: reqwest::Response) -> QbResult<T> {
+    let status = resp.status();
+    let retry_after = resp
+        .headers()
+        .get("retry-after")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|e| QbError::new(ErrorCode::TransportFailed, e.to_string()))?;
+
+    if status.is_success() {
+        return serde_json::from_slice(&bytes)
+            .map_err(|e| QbError::new(ErrorCode::Internal, format!("decode response JSON: {e}")));
+    }
+
+    let problem = ProblemDetails::from_json_slice(&bytes).ok();
+    let code = match (status.as_u16(), problem.as_ref().map(|p| p.code.as_str())) {
+        (401, _) => ErrorCode::AuthenticationFailed,
+        (403, _) => ErrorCode::PermissionDenied,
+        (404, _) => ErrorCode::NotFound,
+        (409, _) => ErrorCode::Conflict,
+        (422, Some("cursor_expired")) => ErrorCode::CursorExpired,
+        (429, _) => ErrorCode::RateLimited,
+        _ => ErrorCode::Internal,
+    };
+    let mut detail = problem.map_or_else(
+        || format!("HTTP {status}"),
+        |p| format!("{}: {}", p.code, p.detail),
+    );
+    if let Some(ra) = retry_after {
+        detail.push_str(&format!(" (Retry-After: {ra}s)"));
+    }
+    Err(QbError::new(code, detail))
 }
 
 #[cfg(test)]

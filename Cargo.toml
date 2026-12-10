@@ -11,6 +11,12 @@ members = [
     "core/crates/qb-compare",
     "core/crates/qb-session",
     "core/crates/qb-cloud-api",
+    "core/crates/qb-account",
+    "core/crates/qb-sync",
+    "core/crates/qb-ai",
+    "core/crates/qb-mcp",
+    "core/crates/qb-cli",
+    "core/crates/qb-ffi",
     "core/crates/drivers/sqlite",
     "core/crates/drivers/postgres",
     "core/crates/drivers/redis",
@@ -28,10 +34,23 @@ homepage = "https://qrybase.dev"
 [workspace.dependencies]
 qb-core = { path = "core/crates/qb-core" }
 qb-sql = { path = "core/crates/qb-sql" }
+qb-keys = { path = "core/crates/qb-keys" }
+qb-records = { path = "core/crates/qb-records" }
 qb-storage = { path = "core/crates/qb-storage" }
+qb-foreign-import = { path = "core/crates/qb-foreign-import" }
+qb-export = { path = "core/crates/qb-export" }
+qb-compare = { path = "core/crates/qb-compare" }
+qb-session = { path = "core/crates/qb-session" }
+qb-cloud-api = { path = "core/crates/qb-cloud-api" }
+qb-account = { path = "core/crates/qb-account" }
+qb-mcp = { path = "core/crates/qb-mcp" }
+qb-driver-sqlite = { path = "core/crates/drivers/sqlite" }
+qb-driver-postgres = { path = "core/crates/drivers/postgres" }
 aws-lc-rs = "1.13"
 base64 = "0.22"
+reqwest = { version = "0.12", default-features = false, features = ["json", "http2", "charset", "rustls-tls-native-roots-no-provider"] }
 rusqlite = { version = "0.35", features = ["bundled", "column_decltype"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 thiserror = "2.0"

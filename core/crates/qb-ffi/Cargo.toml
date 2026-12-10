@@ -1,0 +1,36 @@
+[package]
+name = "qb-ffi"
+description = "Zero-copy C Grid Viewport, SQL Highlighting, and Workbench FFI bridge for Apple (macOS/iOS) and Windows native shells."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage = "https://qrybase.dev"
+
+[lib]
+name = "qb_ffi"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[dependencies]
+qb-compare.workspace = true
+qb-core.workspace = true
+qb-driver-postgres.workspace = true
+qb-driver-sqlite.workspace = true
+qb-export.workspace = true
+qb-foreign-import.workspace = true
+qb-session.workspace = true
+qb-sql.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "warn"
+unimplemented = "deny"
+dbg_macro = "deny"

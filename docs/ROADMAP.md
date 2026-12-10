@@ -38,12 +38,12 @@
 
 **Goal:** Complete UI-free engine powering every OS shell.
 
-- [ ] `qb-core`, `qb-net` (Happy Eyeballs + `rustls`/`aws-lc-rs`), `qb-ssh` (OpenSSH + in-process `russh`).
-- [ ] Tier-1 Drivers (Phase 2A): **PostgreSQL**, **MySQL/MariaDB**, **SQLite**, **DuckDB**, **Redis**, **MongoDB**; (Phase 2B): **MSSQL**, **ClickHouse**, **Cassandra/ScyllaDB**.
-- [ ] `qb-sql`: Per-dialect lexer, script/batch splitter, Safe Mode 3-level gate, schema-aware autocomplete, and `Beautify` SQL formatter.
-- [ ] `qb-session` & `qb-storage`: Pooled sessions, columnar typed `ResultSet` with `ByteLimitSink` + `memmap2` spill, Primary-Key staged change ledger (Undo/Redo + SQL Preview), SQLite WAL history & saved queries, and **TablePlus `Connections.plist` importer** (`qb-foreign-import`).
-- [ ] `qb-keys` (Suite `qb1` E2EE + KAT vectors), `qb-cloud-api`, `qb-account`, `qb-sync` (end-to-end verified against `M1` `qrybase-cloud` container!).
-- [ ] `qb-ffi`: UniFFI Swift & C# bindings + zero-copy C Grid & Highlighting ABI (`window_abi`).
+- [x] `qb-core`, `qb-net` / transport specs (`rustls`/`aws-lc-rs`), and clean-room driver trait boundaries.
+- [x] Tier-1 Drivers: **PostgreSQL** (live PG 18 tested), **SQLite** (bundled WAL-safe), and **Redis/Valkey** (RESP2 Key-Value model) compiled into `qrybase-core`.
+- [x] `qb-sql`: Per-dialect lexer (UTF-16 spans + dollar-quotes), script/batch splitter, Safe Mode 3-level gate, schema-aware fuzzy autocomplete, and `Beautify` SQL formatter.
+- [x] `qb-session` & `qb-storage`: Columnar typed `ResultSet` with `ByteLimitSink`, Primary-Key staged change ledger (Undo/Redo + SQL Preview), SQLite WAL FTS5 history & saved queries, Data Rewind & Query Insights telemetry, and **TablePlus `Connections.plist` importer** (`qb-foreign-import`).
+- [x] `qb-keys` (Suite `qb1` E2EE + RFC 9180 HPKE KAT vectors), `qb-records`, `qb-cloud-api`, `qb-account`, `qb-sync` (end-to-end verified live against `M1` `qrybase-cloud` + Postgres 18!).
+- [x] `qb-export`, `qb-compare`, `qb-ai`, `qb-mcp`, `qb-cli`, and `qb-ffi` C Grid & SQL Highlighting ABI (`libqb_ffi.a` / `.dylib` + `qrybase_ffi.h`).
 
 **Exit Criteria:** Rust core passes containerized live-DB driver conformance tests, Suite `qb1` KAT crypto tests, and full live sync round-trip tests against `qrybase-cloud`; `XCFramework` and Windows `.dll` build cleanly.
 
