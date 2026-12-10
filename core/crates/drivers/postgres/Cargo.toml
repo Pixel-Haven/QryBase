@@ -1,0 +1,20 @@
+[package]
+name = "qb-driver-postgres"
+description = "Clean-room PostgreSQL (CockroachDB/Neon/Supabase/Aurora PG) Tier-1 driver for QryBase."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage = "https://qrybase.dev"
+
+[dependencies]
+qb-core.workspace = true
+tokio.workspace = true
+tokio-postgres.workspace = true
+uuid.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

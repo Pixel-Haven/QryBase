@@ -1,0 +1,17 @@
+[package]
+name = "qb-foreign-import"
+description = "Clean-room connection importers for TablePlus Connections.plist, database URLs, and DBeaver."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage = "https://qrybase.dev"
+
+[dependencies]
+qb-core.workspace = true
+uuid.workspace = true
+
+[lints]
+workspace = true

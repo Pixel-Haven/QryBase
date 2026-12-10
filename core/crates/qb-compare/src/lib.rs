@@ -1,0 +1,232 @@
+//! Schema and data diff engine generating reviewable SQL migration scripts (`compare_sync`).
+
+use qb_core::{ColumnInfo, TableInfo};
+use qb_sql::{SqlDialect, quote_identifier};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+/// Schema difference item between a source (desired) and target (existing) schema.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SchemaDiffItem {
+    CreateTable {
+        table: String,
+    },
+    DropTable {
+        table: String,
+    },
+    AddColumn {
+        table: String,
+        column: ColumnInfo,
+    },
+    DropColumn {
+        table: String,
+        column: String,
+    },
+    AlterColumnType {
+        table: String,
+        column: String,
+        from_type: String,
+        to_type: String,
+    },
+}
+
+/// Complete comparison plan with reviewable SQL migration statements.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SchemaDiffPlan {
+    pub items: Vec<SchemaDiffItem>,
+    pub migration_sql: Vec<String>,
+}
+
+/// Compare `source` (desired) tables against `target` (existing) tables and emit SQL statements.
+#[must_use]
+pub fn diff_schemas(
+    source: &[TableInfo],
+    target: &[TableInfo],
+    dialect: SqlDialect,
+) -> SchemaDiffPlan {
+    let src_map: BTreeMap<&str, &TableInfo> = source.iter().map(|t| (t.name.as_str(), t)).collect();
+    let dst_map: BTreeMap<&str, &TableInfo> = target.iter().map(|t| (t.name.as_str(), t)).collect();
+
+    let mut items = Vec::new();
+    let mut migration_sql = Vec::new();
+
+    for (name, src_tbl) in &src_map {
+        let q_tbl = quote_identifier(name, dialect);
+        match dst_map.get(name) {
+            None => {
+                items.push(SchemaDiffItem::CreateTable {
+                    table: (*name).to_owned(),
+                });
+                let cols: Vec<String> = src_tbl
+                    .columns
+                    .iter()
+                    .map(|c| format_column_def(c, dialect))
+                    .collect();
+                migration_sql.push(format!(
+                    "CREATE TABLE {q_tbl} (\n  {}\n);",
+                    cols.join(",\n  ")
+                ));
+            }
+            Some(dst_tbl) => {
+                let dst_cols: BTreeMap<&str, &ColumnInfo> = dst_tbl
+                    .columns
+                    .iter()
+                    .map(|c| (c.name.as_str(), c))
+                    .collect();
+                let src_cols: BTreeMap<&str, &ColumnInfo> = src_tbl
+                    .columns
+                    .iter()
+                    .map(|c| (c.name.as_str(), c))
+                    .collect();
+
+                for col in &src_tbl.columns {
+                    match dst_cols.get(col.name.as_str()) {
+                        None => {
+                            items.push(SchemaDiffItem::AddColumn {
+                                table: (*name).to_owned(),
+                                column: col.clone(),
+                            });
+                            migration_sql.push(format!(
+                                "ALTER TABLE {q_tbl} ADD COLUMN {};",
+                                format_column_def(col, dialect)
+                            ));
+                        }
+                        Some(existing)
+                            if !existing.data_type.eq_ignore_ascii_case(&col.data_type) =>
+                        {
+                            items.push(SchemaDiffItem::AlterColumnType {
+                                table: (*name).to_owned(),
+                                column: col.name.clone(),
+                                from_type: existing.data_type.clone(),
+                                to_type: col.data_type.clone(),
+                            });
+                            let q_col = quote_identifier(&col.name, dialect);
+                            migration_sql.push(match dialect {
+                                SqlDialect::Mysql => {
+                                    format!(
+                                        "ALTER TABLE {q_tbl} MODIFY COLUMN {q_col} {};",
+                                        col.data_type
+                                    )
+                                }
+                                _ => format!(
+                                    "ALTER TABLE {q_tbl} ALTER COLUMN {q_col} TYPE {};",
+                                    col.data_type
+                                ),
+                            });
+                        }
+                        _ => {}
+                    }
+                }
+
+                for col in &dst_tbl.columns {
+                    if !src_cols.contains_key(col.name.as_str()) {
+                        items.push(SchemaDiffItem::DropColumn {
+                            table: (*name).to_owned(),
+                            column: col.name.clone(),
+                        });
+                        let q_col = quote_identifier(&col.name, dialect);
+                        migration_sql.push(format!("ALTER TABLE {q_tbl} DROP COLUMN {q_col};"));
+                    }
+                }
+            }
+        }
+    }
+
+    for name in dst_map.keys() {
+        if !src_map.contains_key(name) {
+            items.push(SchemaDiffItem::DropTable {
+                table: (*name).to_owned(),
+            });
+            let q_tbl = quote_identifier(name, dialect);
+            migration_sql.push(format!("DROP TABLE {q_tbl};"));
+        }
+    }
+
+    SchemaDiffPlan {
+        items,
+        migration_sql,
+    }
+}
+
+fn format_column_def(col: &ColumnInfo, dialect: SqlDialect) -> String {
+    let mut s = format!("{} {}", quote_identifier(&col.name, dialect), col.data_type);
+    if !col.nullable {
+        s.push_str(" NOT NULL");
+    }
+    if let Some(def) = &col.default_expr {
+        s.push_str(" DEFAULT ");
+        s.push_str(def);
+    }
+    if col.is_primary_key {
+        s.push_str(" PRIMARY KEY");
+    }
+    s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn generates_add_column_and_alter_type_migration() {
+        let target = vec![TableInfo {
+            schema: "public".to_owned(),
+            name: "users".to_owned(),
+            estimated_rows: None,
+            columns: vec![ColumnInfo {
+                name: "id".to_owned(),
+                data_type: "bigint".to_owned(),
+                nullable: false,
+                default_expr: None,
+                is_primary_key: true,
+                extra: None,
+                comment: None,
+            }],
+            indexes: vec![],
+            foreign_keys: vec![],
+            stats: None,
+        }];
+        let source = vec![TableInfo {
+            schema: "public".to_owned(),
+            name: "users".to_owned(),
+            estimated_rows: None,
+            columns: vec![
+                ColumnInfo {
+                    name: "id".to_owned(),
+                    data_type: "uuid".to_owned(),
+                    nullable: false,
+                    default_expr: None,
+                    is_primary_key: true,
+                    extra: None,
+                    comment: None,
+                },
+                ColumnInfo {
+                    name: "email".to_owned(),
+                    data_type: "text".to_owned(),
+                    nullable: false,
+                    default_expr: None,
+                    is_primary_key: false,
+                    extra: None,
+                    comment: None,
+                },
+            ],
+            indexes: vec![],
+            foreign_keys: vec![],
+            stats: None,
+        }];
+
+        let plan = diff_schemas(&source, &target, SqlDialect::Postgres);
+        assert_eq!(plan.items.len(), 2);
+        assert!(
+            plan.migration_sql
+                .iter()
+                .any(|s| s.contains("ADD COLUMN \"email\" text NOT NULL"))
+        );
+        assert!(
+            plan.migration_sql
+                .iter()
+                .any(|s| s.contains("ALTER COLUMN \"id\" TYPE uuid"))
+        );
+    }
+}

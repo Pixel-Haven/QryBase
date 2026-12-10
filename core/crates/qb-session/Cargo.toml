@@ -1,0 +1,21 @@
+[package]
+name = "qb-session"
+description = "Primary-Key staged diff ledger, SQL Preview, Safe Mode commit planner, Filter Bar query builder, and ByteLimitSink."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage = "https://qrybase.dev"
+
+[dependencies]
+qb-core.workspace = true
+qb-sql.workspace = true
+qb-storage.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+
+[lints]
+workspace = true

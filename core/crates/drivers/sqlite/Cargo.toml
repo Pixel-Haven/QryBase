@@ -1,0 +1,17 @@
+[package]
+name = "qb-driver-sqlite"
+description = "Clean-room bundled SQLite (WAL-safe) Tier-1 driver for QryBase."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage = "https://qrybase.dev"
+
+[dependencies]
+qb-core.workspace = true
+rusqlite.workspace = true
+
+[lints]
+workspace = true

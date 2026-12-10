@@ -1,0 +1,23 @@
+[package]
+name = "qb-storage"
+description = "Atomic 0600 local storage, SQLite WAL FTS5 Query History, Saved Queries, Data Rewind ledger, and Query Insights telemetry."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage = "https://qrybase.dev"
+
+[dependencies]
+qb-core.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile = "3.20"
+
+[lints]
+workspace = true

@@ -1,0 +1,18 @@
+[package]
+name = "qb-compare"
+description = "Schema and row-level data diff engine + reviewable SQL migration script generator (compare_sync)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage = "https://qrybase.dev"
+
+[dependencies]
+qb-core.workspace = true
+qb-sql.workspace = true
+serde.workspace = true
+
+[lints]
+workspace = true

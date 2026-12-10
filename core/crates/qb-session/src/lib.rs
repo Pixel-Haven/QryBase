@@ -1,0 +1,652 @@
+//! Staged Primary-Key Diff Ledger, SQL Preview (`👁`), Safe Mode Commit Gate,
+//! Filter Bar SQL Builder, and `ByteLimitSink` (`ARCHITECTURE.md` §4).
+
+use qb_core::{CellValue, ColumnarResultSet, SafeModeLevel, StagedCellState};
+use qb_sql::{
+    SafeModeAction, SafeModeAssessment, SqlDialect, evaluate_safe_mode, quote_identifier,
+    quote_literal,
+};
+use qb_storage::RewindEntry;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use uuid::Uuid;
+
+/// Stable primary-key identifier for a table row (`[(col_name, value)]`),
+/// ensuring staged edits survive sort, filter, and page changes.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct PrimaryKeyRef(pub Vec<(String, String)>);
+
+impl PrimaryKeyRef {
+    #[must_use]
+    pub fn single(col: impl Into<String>, val: &CellValue) -> Self {
+        Self(vec![(col.into(), val.display_text())])
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct StagedCellEdit {
+    old_value: CellValue,
+    new_value: CellValue,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+enum LedgerAction {
+    EditCell {
+        pk: PrimaryKeyRef,
+        pk_values: Vec<(String, CellValue)>,
+        column: String,
+        old_value: CellValue,
+        new_value: CellValue,
+    },
+    DeleteRow {
+        pk: PrimaryKeyRef,
+        pk_values: Vec<(String, CellValue)>,
+        original_row: BTreeMap<String, CellValue>,
+    },
+    InsertRow {
+        temp_id: String,
+        values: BTreeMap<String, CellValue>,
+    },
+}
+
+/// Generated commit plan shown in the SQL Preview (`👁`) sheet and passed to drivers on `⌘S`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StagedCommitPlan {
+    pub statements: Vec<String>,
+    pub rewind_entries: Vec<RewindEntry>,
+    pub strictest_safe_mode: SafeModeAssessment,
+}
+
+type PkColumns = Vec<(String, CellValue)>;
+type RowValues = BTreeMap<String, CellValue>;
+
+/// Target table & policy context for generating a [`StagedCommitPlan`].
+#[derive(Debug, Clone, Copy)]
+pub struct CommitTarget<'a> {
+    pub connection_id: &'a str,
+    pub database_name: &'a str,
+    pub schema: Option<&'a str>,
+    pub table: &'a str,
+    pub dialect: SqlDialect,
+    pub safe_mode: SafeModeLevel,
+}
+
+/// Non-auto-committing staged change ledger for a single table grid (`AGENTS.md` §6).
+#[derive(Debug, Default, Clone)]
+pub struct PendingChangeLedger {
+    modified: BTreeMap<PrimaryKeyRef, (PkColumns, BTreeMap<String, StagedCellEdit>)>,
+    deleted: BTreeMap<PrimaryKeyRef, (PkColumns, RowValues)>,
+    inserted: BTreeMap<String, RowValues>,
+    undo_stack: Vec<LedgerAction>,
+    redo_stack: Vec<LedgerAction>,
+}
+
+impl PendingChangeLedger {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Stage an inline cell edit (rendered amber in the data grid; never auto-committed).
+    pub fn stage_edit(
+        &mut self,
+        pk: PrimaryKeyRef,
+        pk_values: Vec<(String, CellValue)>,
+        column: impl Into<String>,
+        old_value: CellValue,
+        new_value: CellValue,
+    ) {
+        let col = column.into();
+        let entry = self
+            .modified
+            .entry(pk.clone())
+            .or_insert_with(|| (pk_values.clone(), BTreeMap::new()));
+        if old_value == new_value {
+            entry.1.remove(&col);
+            if entry.1.is_empty() {
+                self.modified.remove(&pk);
+            }
+        } else {
+            entry.1.insert(
+                col.clone(),
+                StagedCellEdit {
+                    old_value: old_value.clone(),
+                    new_value: new_value.clone(),
+                },
+            );
+        }
+        self.undo_stack.push(LedgerAction::EditCell {
+            pk,
+            pk_values,
+            column: col,
+            old_value,
+            new_value,
+        });
+        self.redo_stack.clear();
+    }
+
+    /// Stage a row deletion (rendered crimson in the data grid).
+    pub fn stage_delete(
+        &mut self,
+        pk: PrimaryKeyRef,
+        pk_values: Vec<(String, CellValue)>,
+        original_row: BTreeMap<String, CellValue>,
+    ) {
+        self.deleted
+            .insert(pk.clone(), (pk_values.clone(), original_row.clone()));
+        self.undo_stack.push(LedgerAction::DeleteRow {
+            pk,
+            pk_values,
+            original_row,
+        });
+        self.redo_stack.clear();
+    }
+
+    /// Stage a newly inserted row (`+ Row`, rendered emerald in the data grid).
+    pub fn stage_insert(
+        &mut self,
+        temp_id: impl Into<String>,
+        values: BTreeMap<String, CellValue>,
+    ) {
+        let id = temp_id.into();
+        self.inserted.insert(id.clone(), values.clone());
+        self.undo_stack.push(LedgerAction::InsertRow {
+            temp_id: id,
+            values,
+        });
+        self.redo_stack.clear();
+    }
+
+    /// Undo the most recent staged grid change (`⌘Z`).
+    pub fn undo(&mut self) -> bool {
+        let Some(action) = self.undo_stack.pop() else {
+            return false;
+        };
+        match &action {
+            LedgerAction::EditCell { pk, column, .. } => {
+                if let Some((_, cols)) = self.modified.get_mut(pk) {
+                    cols.remove(column);
+                    if cols.is_empty() {
+                        self.modified.remove(pk);
+                    }
+                }
+            }
+            LedgerAction::DeleteRow { pk, .. } => {
+                self.deleted.remove(pk);
+            }
+            LedgerAction::InsertRow { temp_id, .. } => {
+                self.inserted.remove(temp_id);
+            }
+        }
+        self.redo_stack.push(action);
+        true
+    }
+
+    /// Redo the last undone staged grid change (`⇧⌘Z`).
+    pub fn redo(&mut self) -> bool {
+        let Some(action) = self.redo_stack.pop() else {
+            return false;
+        };
+        match &action {
+            LedgerAction::EditCell {
+                pk,
+                pk_values,
+                column,
+                old_value,
+                new_value,
+            } => {
+                let entry = self
+                    .modified
+                    .entry(pk.clone())
+                    .or_insert_with(|| (pk_values.clone(), BTreeMap::new()));
+                entry.1.insert(
+                    column.clone(),
+                    StagedCellEdit {
+                        old_value: old_value.clone(),
+                        new_value: new_value.clone(),
+                    },
+                );
+            }
+            LedgerAction::DeleteRow {
+                pk,
+                pk_values,
+                original_row,
+            } => {
+                self.deleted
+                    .insert(pk.clone(), (pk_values.clone(), original_row.clone()));
+            }
+            LedgerAction::InsertRow { temp_id, values } => {
+                self.inserted.insert(temp_id.clone(), values.clone());
+            }
+        }
+        self.undo_stack.push(action);
+        true
+    }
+
+    /// Discard all uncommitted changes (`⇧⌘⌫`).
+    pub fn discard_all(&mut self) {
+        self.modified.clear();
+        self.deleted.clear();
+        self.inserted.clear();
+        self.undo_stack.clear();
+        self.redo_stack.clear();
+    }
+
+    /// Total count of pending row/cell mutations shown in the toolbar commit badge & footer.
+    #[must_use]
+    pub fn pending_count(&self) -> usize {
+        let edits: usize = self.modified.values().map(|(_, m)| m.len()).sum();
+        edits + self.deleted.len() + self.inserted.len()
+    }
+
+    /// Return the visual diff state of a cell (`Clean`, `Modified`, `Deleted`, `Inserted`).
+    #[must_use]
+    pub fn cell_state(&self, pk: &PrimaryKeyRef, column: &str) -> StagedCellState {
+        if self.deleted.contains_key(pk) {
+            return StagedCellState::Deleted;
+        }
+        if let Some((_, cols)) = self.modified.get(pk)
+            && cols.contains_key(column)
+        {
+            return StagedCellState::Modified;
+        }
+        StagedCellState::Clean
+    }
+
+    /// Generate deterministic dialect-escaped SQL Preview statements, Safe Mode assessment,
+    /// and Data Rewind rollback entries ready for atomic commit (`⌘S`).
+    #[must_use]
+    pub fn build_commit_plan(&self, target: CommitTarget<'_>, now_unix: i64) -> StagedCommitPlan {
+        let CommitTarget {
+            connection_id,
+            database_name,
+            schema,
+            table,
+            dialect,
+            safe_mode,
+        } = target;
+        let qualified_table = match schema {
+            Some(s) if !s.is_empty() && dialect != SqlDialect::Sqlite => {
+                format!(
+                    "{}.{}",
+                    quote_identifier(s, dialect),
+                    quote_identifier(table, dialect)
+                )
+            }
+            _ => quote_identifier(table, dialect),
+        };
+
+        let mut statements = Vec::new();
+        let mut rewind_entries = Vec::new();
+
+        // 1. UPDATE statements for modified rows not also marked deleted.
+        for (pk, (pk_vals, edits)) in &self.modified {
+            if self.deleted.contains_key(pk) || edits.is_empty() {
+                continue;
+            }
+            let set_clauses: Vec<String> = edits
+                .iter()
+                .map(|(col, edit)| {
+                    format!(
+                        "{} = {}",
+                        quote_identifier(col, dialect),
+                        quote_literal(&edit.new_value, dialect)
+                    )
+                })
+                .collect();
+            let rollback_clauses: Vec<String> = edits
+                .iter()
+                .map(|(col, edit)| {
+                    format!(
+                        "{} = {}",
+                        quote_identifier(col, dialect),
+                        quote_literal(&edit.old_value, dialect)
+                    )
+                })
+                .collect();
+            let where_clause = format_pk_where(pk_vals, dialect);
+
+            statements.push(format!(
+                "UPDATE {qualified_table} SET {} WHERE {where_clause};",
+                set_clauses.join(", ")
+            ));
+            let rollback_sql = format!(
+                "UPDATE {qualified_table} SET {} WHERE {where_clause};",
+                rollback_clauses.join(", ")
+            );
+            rewind_entries.push(RewindEntry {
+                id: Uuid::now_v7().to_string(),
+                connection_id: connection_id.to_owned(),
+                database_name: database_name.to_owned(),
+                table_name: table.to_owned(),
+                primary_key_json: serde_json::to_string(pk).unwrap_or_default(),
+                operation: "update".to_owned(),
+                before_json: serde_json::to_string(
+                    &edits
+                        .iter()
+                        .map(|(k, e)| (k, &e.old_value))
+                        .collect::<BTreeMap<_, _>>(),
+                )
+                .ok(),
+                after_json: serde_json::to_string(
+                    &edits
+                        .iter()
+                        .map(|(k, e)| (k, &e.new_value))
+                        .collect::<BTreeMap<_, _>>(),
+                )
+                .ok(),
+                rollback_sql,
+                committed_at: now_unix,
+            });
+        }
+
+        // 2. INSERT statements for new rows.
+        for values in self.inserted.values() {
+            if values.is_empty() {
+                continue;
+            }
+            let cols: Vec<String> = values
+                .keys()
+                .map(|c| quote_identifier(c, dialect))
+                .collect();
+            let vals: Vec<String> = values.values().map(|v| quote_literal(v, dialect)).collect();
+            statements.push(format!(
+                "INSERT INTO {qualified_table} ({}) VALUES ({});",
+                cols.join(", "),
+                vals.join(", ")
+            ));
+        }
+
+        // 3. DELETE statements for deleted rows (with full INSERT rollback for Data Rewind!).
+        for (pk, (pk_vals, orig)) in &self.deleted {
+            let where_clause = format_pk_where(pk_vals, dialect);
+            statements.push(format!(
+                "DELETE FROM {qualified_table} WHERE {where_clause};"
+            ));
+
+            let cols: Vec<String> = orig.keys().map(|c| quote_identifier(c, dialect)).collect();
+            let vals: Vec<String> = orig.values().map(|v| quote_literal(v, dialect)).collect();
+            let rollback_sql = if !cols.is_empty() {
+                format!(
+                    "INSERT INTO {qualified_table} ({}) VALUES ({});",
+                    cols.join(", "),
+                    vals.join(", ")
+                )
+            } else {
+                String::new()
+            };
+            rewind_entries.push(RewindEntry {
+                id: Uuid::now_v7().to_string(),
+                connection_id: connection_id.to_owned(),
+                database_name: database_name.to_owned(),
+                table_name: table.to_owned(),
+                primary_key_json: serde_json::to_string(pk).unwrap_or_default(),
+                operation: "delete".to_owned(),
+                before_json: serde_json::to_string(orig).ok(),
+                after_json: None,
+                rollback_sql,
+                committed_at: now_unix,
+            });
+        }
+
+        let mut strictest = evaluate_safe_mode("SELECT 1", safe_mode, dialect);
+        for sql in &statements {
+            let candidate = evaluate_safe_mode(sql, safe_mode, dialect);
+            if action_rank(candidate.action) > action_rank(strictest.action) {
+                strictest = candidate;
+            }
+        }
+
+        StagedCommitPlan {
+            statements,
+            rewind_entries,
+            strictest_safe_mode: strictest,
+        }
+    }
+}
+
+fn action_rank(a: SafeModeAction) -> u8 {
+    match a {
+        SafeModeAction::Allow => 0,
+        SafeModeAction::Confirm => 1,
+        SafeModeAction::RequireBiometric => 2,
+    }
+}
+
+fn format_pk_where(pk_vals: &[(String, CellValue)], dialect: SqlDialect) -> String {
+    pk_vals
+        .iter()
+        .map(|(col, val)| {
+            let q = quote_identifier(col, dialect);
+            if val.is_null() {
+                format!("{q} IS NULL")
+            } else {
+                format!("{q} = {}", quote_literal(val, dialect))
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" AND ")
+}
+
+/// Filter bar operator matching TablePlus horizontal filter chips (`DESIGN_SYSTEM.md` §2.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FilterOp {
+    Eq,
+    NotEq,
+    Gt,
+    Gte,
+    Lt,
+    Lte,
+    Contains,
+    IsNull,
+    IsNotNull,
+}
+
+/// Single filter chip rule in the data grid filter bar.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FilterRule {
+    pub column: String,
+    pub op: FilterOp,
+    pub value: String,
+    pub join_or: bool,
+}
+
+/// Parameters for building a paginated table browse query from the Filter Bar UI.
+#[derive(Debug, Clone)]
+pub struct TableBrowseQuery<'a> {
+    pub schema: Option<&'a str>,
+    pub table: &'a str,
+    pub filters: &'a [FilterRule],
+    pub raw_where: Option<&'a str>,
+    pub order_by: Option<(&'a str, bool)>,
+    pub limit: usize,
+    pub offset: usize,
+    pub dialect: SqlDialect,
+}
+
+/// Build a safe paginated table browsing query from Filter Bar chips + sort order.
+#[must_use]
+pub fn build_table_browse_query(params: &TableBrowseQuery<'_>) -> String {
+    let TableBrowseQuery {
+        schema,
+        table,
+        filters,
+        raw_where,
+        order_by,
+        limit,
+        offset,
+        dialect,
+    } = *params;
+    let qualified = match schema {
+        Some(s) if !s.is_empty() && dialect != SqlDialect::Sqlite => {
+            format!(
+                "{}.{}",
+                quote_identifier(s, dialect),
+                quote_identifier(table, dialect)
+            )
+        }
+        _ => quote_identifier(table, dialect),
+    };
+
+    let mut sql = format!("SELECT * FROM {qualified}");
+
+    if let Some(raw) = raw_where.filter(|w| !w.trim().is_empty()) {
+        sql.push_str(" WHERE ");
+        sql.push_str(raw.trim());
+    } else if !filters.is_empty() {
+        sql.push_str(" WHERE ");
+        for (idx, rule) in filters.iter().enumerate() {
+            if idx > 0 {
+                sql.push_str(if rule.join_or { " OR " } else { " AND " });
+            }
+            let col = quote_identifier(&rule.column, dialect);
+            let lit = quote_literal(&CellValue::Text(rule.value.clone()), dialect);
+            let expr = match rule.op {
+                FilterOp::Eq => format!("{col} = {lit}"),
+                FilterOp::NotEq => format!("{col} <> {lit}"),
+                FilterOp::Gt => format!("{col} > {lit}"),
+                FilterOp::Gte => format!("{col} >= {lit}"),
+                FilterOp::Lt => format!("{col} < {lit}"),
+                FilterOp::Lte => format!("{col} <= {lit}"),
+                FilterOp::Contains => {
+                    let pat = quote_literal(&CellValue::Text(format!("%{}%", rule.value)), dialect);
+                    if dialect == SqlDialect::Postgres {
+                        format!("{col}::text ILIKE {pat}")
+                    } else {
+                        format!("{col} LIKE {pat}")
+                    }
+                }
+                FilterOp::IsNull => format!("{col} IS NULL"),
+                FilterOp::IsNotNull => format!("{col} IS NOT NULL"),
+            };
+            sql.push_str(&expr);
+        }
+    }
+
+    if let Some((col, desc)) = order_by {
+        sql.push_str(" ORDER BY ");
+        sql.push_str(&quote_identifier(col, dialect));
+        sql.push_str(if desc { " DESC" } else { " ASC" });
+    }
+
+    sql.push_str(&format!(" LIMIT {limit} OFFSET {offset}"));
+    sql
+}
+
+/// Memory-bounded streaming result sink protecting against OOM on huge accidental queries.
+#[derive(Debug)]
+pub struct ByteLimitSink {
+    result: ColumnarResultSet,
+    max_bytes: usize,
+    hidden_columns: BTreeSet<String>,
+}
+
+impl ByteLimitSink {
+    #[must_use]
+    pub fn new(result: ColumnarResultSet, max_bytes: usize) -> Self {
+        Self {
+            result,
+            max_bytes,
+            hidden_columns: BTreeSet::new(),
+        }
+    }
+
+    pub fn push_row(&mut self, row: Vec<CellValue>) -> bool {
+        if self.result.approx_bytes() >= self.max_bytes {
+            self.result.truncated = true;
+            self.result.spilled_to_disk = true;
+            return false;
+        }
+        self.result.push_row(row);
+        true
+    }
+
+    pub fn set_column_hidden(&mut self, col: &str, hidden: bool) {
+        if hidden {
+            self.hidden_columns.insert(col.to_owned());
+        } else {
+            self.hidden_columns.remove(col);
+        }
+    }
+
+    #[must_use]
+    pub fn finish(self) -> ColumnarResultSet {
+        self.result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn staged_ledger_undo_redo_sql_preview_and_safe_mode() {
+        let mut ledger = PendingChangeLedger::new();
+        let pk = PrimaryKeyRef::single("id", &CellValue::Int64(42));
+        let pk_vals = vec![("id".to_owned(), CellValue::Int64(42))];
+
+        ledger.stage_edit(
+            pk.clone(),
+            pk_vals.clone(),
+            "role",
+            CellValue::Text("member".to_owned()),
+            CellValue::Text("admin".to_owned()),
+        );
+        assert_eq!(ledger.pending_count(), 1);
+        assert_eq!(ledger.cell_state(&pk, "role"), StagedCellState::Modified);
+
+        let plan = ledger.build_commit_plan(
+            CommitTarget {
+                connection_id: "conn-1",
+                database_name: "billing",
+                schema: Some("public"),
+                table: "users",
+                dialect: SqlDialect::Postgres,
+                safe_mode: SafeModeLevel::Guarded,
+            },
+            1_700_000_000,
+        );
+        assert_eq!(
+            plan.statements,
+            vec![r#"UPDATE "public"."users" SET "role" = 'admin' WHERE "id" = 42;"#]
+        );
+        assert_eq!(
+            plan.rewind_entries[0].rollback_sql,
+            r#"UPDATE "public"."users" SET "role" = 'member' WHERE "id" = 42;"#
+        );
+        assert_eq!(
+            plan.strictest_safe_mode.action,
+            SafeModeAction::RequireBiometric
+        );
+
+        assert!(ledger.undo());
+        assert_eq!(ledger.pending_count(), 0);
+        assert!(ledger.redo());
+        assert_eq!(ledger.pending_count(), 1);
+    }
+
+    #[test]
+    fn builds_filter_bar_query_safely() {
+        let filters = [FilterRule {
+            column: "email".to_owned(),
+            op: FilterOp::Contains,
+            value: "pixelhaven".to_owned(),
+            join_or: false,
+        }];
+        let sql = build_table_browse_query(&TableBrowseQuery {
+            schema: Some("public"),
+            table: "users",
+            filters: &filters,
+            raw_where: None,
+            order_by: Some(("id", false)),
+            limit: 100,
+            offset: 0,
+            dialect: SqlDialect::Postgres,
+        });
+        assert_eq!(
+            sql,
+            r#"SELECT * FROM "public"."users" WHERE "email"::text ILIKE '%pixelhaven%' ORDER BY "id" ASC LIMIT 100 OFFSET 0"#
+        );
+    }
+}
