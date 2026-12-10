@@ -1,0 +1,30 @@
+<ResourceDictionary
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <!-- Pure-Neutral R=G=B Charcoal Dark Theme Tokens (ZERO Blue-Grey) -->
+    <SolidColorBrush x:Key="QbDarkRailBrush" Color="#191919" />
+    <SolidColorBrush x:Key="QbDarkToolbarBrush" Color="#1D1D1D" />
+    <SolidColorBrush x:Key="QbDarkCanvasBrush" Color="#1E1E1E" />
+    <SolidColorBrush x:Key="QbDarkPanelBrush" Color="#222222" />
+    <SolidColorBrush x:Key="QbDarkZebraBrush" Color="#232323" />
+    <SolidColorBrush x:Key="QbDarkHoverBrush" Color="#2A2A2A" />
+    <SolidColorBrush x:Key="QbDarkBorderBrush" Color="#333333" />
+    <SolidColorBrush x:Key="QbDarkTextBrush" Color="#E5E5E5" />
+    <SolidColorBrush x:Key="QbDarkMutedBrush" Color="#8E8E93" />
+    <SolidColorBrush x:Key="QbDarkNullBrush" Color="#555555" />
+
+    <!-- Brand & Dynamic Environment Chrome -->
+    <SolidColorBrush x:Key="QbBrandEmeraldBrush" Color="#22C55E" />
+    <SolidColorBrush x:Key="QbEnvProdBannerBrush" Color="#7A0909" />
+    <SolidColorBrush x:Key="QbEnvProdBorderBrush" Color="#B91C1C" />
+    <SolidColorBrush x:Key="QbEnvProdAccentBrush" Color="#E5484D" />
+    <SolidColorBrush x:Key="QbEnvStgBannerBrush" Color="#78350F" />
+    <SolidColorBrush x:Key="QbEnvStgAccentBrush" Color="#D97706" />
+    <SolidColorBrush x:Key="QbEnvLocalBannerBrush" Color="#134E2A" />
+    <SolidColorBrush x:Key="QbEnvLocalAccentBrush" Color="#22C55E" />
+
+    <!-- Staged Diff Overlays (Never Auto-Commit) -->
+    <SolidColorBrush x:Key="QbDiffEditBrush" Color="#3DD97706" />
+    <SolidColorBrush x:Key="QbDiffDeleteBrush" Color="#3DE5484D" />
+    <SolidColorBrush x:Key="QbDiffInsertBrush" Color="#3822C55E" />
+</ResourceDictionary>

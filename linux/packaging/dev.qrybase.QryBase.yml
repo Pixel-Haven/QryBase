@@ -1,0 +1,27 @@
+app-id: dev.qrybase.QryBase
+runtime: org.gnome.Platform
+runtime-version: '47'
+sdk: org.gnome.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: qrybase-linux
+finish-args:
+  - --share=ipc
+  - --share=network
+  - --socket=fallback-x11
+  - --socket=wayland
+  - --device=dri
+  - --talk-name=org.freedesktop.secrets
+modules:
+  - name: qrybase-linux
+    buildsystem: simple
+    build-options:
+      append-path: /usr/lib/sdk/rust-stable/bin
+    build-commands:
+      - cargo build --manifest-path linux/Cargo.toml --release
+      - install -Dm755 linux/target/release/qrybase-linux /app/bin/qrybase-linux
+      - install -Dm644 linux/packaging/dev.qrybase.QryBase.desktop /app/share/applications/dev.qrybase.QryBase.desktop
+      - install -Dm644 brand/icons/qrybase-icon.svg /app/share/icons/hicolor/scalable/apps/dev.qrybase.QryBase.svg
+    sources:
+      - type: dir
+        path: ../..

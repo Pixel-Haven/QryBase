@@ -1,0 +1,14 @@
+[package]
+name = "qrybase-linux"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "Native Linux GTK 4 + libadwaita desktop client directly linking qrybase-core."
+
+[dependencies]
+gtk4 = { version = "0.9", features = ["v4_14"] }
+libadwaita = { version = "0.7", features = ["v1_5"] }
+qb-core = { path = "../../../core/crates/qb-core" }
+qb-driver-sqlite = { path = "../../../core/crates/drivers/sqlite" }
+qb-session = { path = "../../../core/crates/qb-session" }
+qb-sql = { path = "../../../core/crates/qb-sql" }

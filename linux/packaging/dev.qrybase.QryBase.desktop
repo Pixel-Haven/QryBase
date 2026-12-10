@@ -1,0 +1,11 @@
+[Desktop Entry]
+Name=QryBase
+GenericName=Database Client
+Comment=Query at native speed. Own the base.
+Exec=qrybase-linux %u
+Icon=dev.qrybase.QryBase
+Terminal=false
+Type=Application
+Categories=Development;Database;
+MimeType=x-scheme-handler/qrybase;x-scheme-handler/dev.qrybase;
+StartupWMClass=dev.qrybase.QryBase

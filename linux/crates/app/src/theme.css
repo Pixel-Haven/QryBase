@@ -1,0 +1,95 @@
+/* QryBase Pure-Neutral Charcoal Theme (GTK 4 / libadwaita) — ZERO blue-grey! */
+
+window,
+.qb-canvas {
+  background-color: #1E1E1E;
+  color: #E5E5E5;
+}
+
+.qb-rail,
+.qb-footer {
+  background-color: #191919;
+  color: #8E8E93;
+}
+
+.qb-toolbar,
+.qb-sql-divider {
+  background-color: #1D1D1D;
+  border-bottom: 1px solid #333333;
+}
+
+.qb-panel {
+  background-color: #222222;
+  border-right: 1px solid #333333;
+}
+
+.qb-inspector {
+  background-color: #222222;
+  border-left: 1px solid #333333;
+}
+
+.qb-env-banner-prod {
+  background-color: #7A0909;
+  border: 1px solid #B91C1C;
+  border-radius: 6px;
+  color: #FFFFFF;
+  font-family: monospace;
+  font-size: 12px;
+  padding: 4px 12px;
+}
+
+.qb-env-banner-stg {
+  background-color: #78350F;
+  border: 1px solid #B45309;
+  border-radius: 6px;
+  color: #FFFFFF;
+  font-family: monospace;
+  font-size: 12px;
+  padding: 4px 12px;
+}
+
+.qb-env-banner-local {
+  background-color: #134E2A;
+  border: 1px solid #22C55E;
+  border-radius: 6px;
+  color: #FFFFFF;
+  font-family: monospace;
+  font-size: 12px;
+  padding: 4px 12px;
+}
+
+.qb-table-active-prod {
+  background-color: #E5484D;
+  color: #FFFFFF;
+  border-radius: 5px;
+}
+
+.qb-table-active-local {
+  background-color: #22C55E;
+  color: #FFFFFF;
+  border-radius: 5px;
+}
+
+.qb-grid-row-even {
+  background-color: #1E1E1E;
+}
+
+.qb-grid-row-odd {
+  background-color: #232323;
+}
+
+.qb-diff-edit {
+  background-color: rgba(217, 119, 6, 0.24);
+}
+
+.qb-diff-delete {
+  background-color: rgba(229, 72, 77, 0.24);
+}
+
+.qb-diff-insert {
+  background-color: rgba(34, 197, 94, 0.22);
+}
+
+.qb-null {
+  color: #555555;
+}
