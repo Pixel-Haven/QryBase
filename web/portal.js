@@ -32,21 +32,6 @@
   let activeTeamId = null;
   let unlockedFeatures = new Set();
 
-  // Resolve initial API origin: ?origin= > saved sessionStorage > localhost dev default > api.qrybase.dev
-  const urlParams = new URLSearchParams(window.location.search);
-  const savedOrigin = sessionStorage.getItem(STORAGE_ORIGIN);
-  if (urlParams.get("origin")) {
-    originInput.value = urlParams.get("origin").replace(/\/+$/, "");
-  } else if (savedOrigin) {
-    originInput.value = savedOrigin;
-  } else if (window.location.hostname === "account.qrybase.dev") {
-    originInput.value = "https://api.qrybase.dev";
-  } else if (window.location.hostname === "127.0.0.1" || window.location.hostname === "localhost") {
-    originInput.value = "http://127.0.0.1:8080";
-  } else {
-    originInput.value = "https://api.qrybase.dev";
-  }
-
   function validateOrigin(raw) {
     const trimmed = (raw || "").trim().replace(/\/+$/, "");
     let u;
@@ -64,6 +49,22 @@
       return null;
     }
     return u.origin;
+  }
+
+  // Resolve initial API origin: validated ?origin= > saved sessionStorage > localhost dev default > api.qrybase.dev
+  const urlParams = new URLSearchParams(window.location.search);
+  const queryOrigin = validateOrigin(urlParams.get("origin"));
+  const savedOrigin = validateOrigin(sessionStorage.getItem(STORAGE_ORIGIN));
+  if (queryOrigin) {
+    originInput.value = queryOrigin;
+  } else if (savedOrigin) {
+    originInput.value = savedOrigin;
+  } else if (window.location.hostname === "account.qrybase.dev") {
+    originInput.value = "https://api.qrybase.dev";
+  } else if (window.location.hostname === "127.0.0.1" || window.location.hostname === "localhost") {
+    originInput.value = "http://127.0.0.1:8080";
+  } else {
+    originInput.value = "https://api.qrybase.dev";
   }
 
   function getOrigin() {
@@ -253,6 +254,15 @@
       showBanner(err.message, "error");
       return;
     }
+    const prevOrigin = sessionStorage.getItem(STORAGE_ORIGIN);
+    if (prevOrigin && prevOrigin !== origin) {
+      sessionStorage.removeItem(STORAGE_ACCESS);
+      sessionStorage.removeItem(STORAGE_REFRESH);
+      sessionStorage.removeItem(STORAGE_PKCE_VERIFIER);
+      sessionStorage.removeItem(STORAGE_PKCE_STATE);
+      clearAuthenticatedDOM();
+      updateAuthChrome(null);
+    }
     sessionStorage.setItem(STORAGE_ORIGIN, origin);
     const verifier = randomBase64Url(48);
     const state = randomBase64Url(18);
@@ -279,12 +289,21 @@
     const iss = urlParams.get("iss");
     if (!code) return;
 
+    // Clean OAuth params from browser address bar immediately before any fallible check
+    window.history.replaceState({}, document.title, portalRedirectURI());
+
     const expectedState = sessionStorage.getItem(STORAGE_PKCE_STATE);
     const verifier = sessionStorage.getItem(STORAGE_PKCE_VERIFIER);
-    const expectedIss = getOrigin();
+    sessionStorage.removeItem(STORAGE_PKCE_VERIFIER);
+    sessionStorage.removeItem(STORAGE_PKCE_STATE);
 
-    // Clean OAuth params from browser address bar immediately
-    window.history.replaceState({}, document.title, portalRedirectURI());
+    let expectedIss;
+    try {
+      expectedIss = getOrigin();
+    } catch (err) {
+      showBanner(err.message, "error");
+      return;
+    }
 
     if (!expectedState || state !== expectedState) {
       showBanner("OAuth state mismatch — sign-in aborted for CSRF safety.", "error");
@@ -315,8 +334,6 @@
       });
       sessionStorage.setItem(STORAGE_ACCESS, data.access_token);
       if (data.refresh_token) sessionStorage.setItem(STORAGE_REFRESH, data.refresh_token);
-      sessionStorage.removeItem(STORAGE_PKCE_VERIFIER);
-      sessionStorage.removeItem(STORAGE_PKCE_STATE);
       showBanner("Authenticated via OAuth 2.0 PKCE (S256) + RFC 9207.", "ok");
     } catch (err) {
       showBanner(`Token exchange failed: ${err.message}`, "error");

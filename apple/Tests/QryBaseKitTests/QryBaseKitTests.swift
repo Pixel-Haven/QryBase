@@ -73,6 +73,27 @@ final class QryBaseKitTests: XCTestCase {
         XCTAssertThrowsError(try QryBaseCore.openPostgres(host: "127.0.0.1", port: 1, user: "u", password: "", database: "db")) { err in
             XCTAssertFalse(err.localizedDescription.isEmpty)
         }
+
+        // Composite foreign keys must yield distinct SwiftUI Identifiable IDs and decode on_delete
+        let fkHandle = try QryBaseCore.openSQLite(path: ":memory:")
+        defer { QryBaseCore.closeSession(fkHandle) }
+        _ = try QryBaseCore.executeQuery(
+            handle: fkHandle,
+            sql: """
+            CREATE TABLE tenant_users (tenant_id INT NOT NULL, user_id INT NOT NULL, PRIMARY KEY (tenant_id, user_id));
+            CREATE TABLE tenant_orders (
+                id INT PRIMARY KEY,
+                tenant_id INT NOT NULL,
+                user_id INT NOT NULL,
+                FOREIGN KEY (tenant_id, user_id) REFERENCES tenant_users (tenant_id, user_id) ON DELETE CASCADE
+            );
+            """
+        )
+        let fkSchema = try QryBaseCore.introspectSchema(handle: fkHandle)
+        let childTable = try XCTUnwrap(fkSchema.tables.first(where: { $0.name == "tenant_orders" }))
+        XCTAssertEqual(childTable.foreign_keys.count, 2)
+        XCTAssertEqual(Set(childTable.foreign_keys.map(\.id)).count, 2, "Composite FK rows must have unique Identifiable IDs")
+        XCTAssertEqual(childTable.foreign_keys.first?.on_delete, "CASCADE")
     }
 
     @MainActor

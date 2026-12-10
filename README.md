@@ -40,7 +40,7 @@ Visual brand and UI mockups live in [`brand/mockups/`](brand/mockups/).
 | `apple/` | Swift 6 native macOS (`QryBaseMac`) + universal iOS/iPadOS (`QryBaseMobile`) apps statically linked to `libqb_ffi.a`, plus standalone `QryBase.app` bundler |
 | `linux/` | Native Rust + GTK 4 + libadwaita workbench & Flathub Flatpak manifest (`dev.qrybase.QryBase.yml`) |
 | `windows/` | Native C# + WinUI 3 (Native AOT) workbench with `[LibraryImport("qb_ffi")]` interop |
-| `web/` | Pure-neutral `qrybase.dev` landing site and interactive `share.qrybase.dev` public snapshot viewer |
+| `web/` | Pure-neutral `qrybase.dev` landing site, live `account.qrybase.dev` portal (`portal.html`), and interactive `share.qrybase.dev` public snapshot viewer (`share.html`) |
 | `brand/` | Concept B vector master icons, platform icon generator (`scripts/build-icons.sh`), and visual mockups |
 
 ---

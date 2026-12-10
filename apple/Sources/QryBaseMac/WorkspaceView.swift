@@ -109,10 +109,10 @@ struct WorkspaceView: View {
             .help("Safe Mode Level: \((state.activeConnection?.safeMode ?? "alert").uppercased())")
 
             // Cluster 2: Staged Actions (Undo / Redo / Discard / Preview SQL / Commit)
-            toolbarIcon("arrow.uturn.backward", disabled: !state.canUndo, help: "Undo Staged Change (⌘Z)") {
+            toolbarIcon("arrow.uturn.backward", disabled: !state.canUndo, help: "Undo Staged Change (⌥⌘Z)") {
                 state.undoStagedChange()
             }
-            toolbarIcon("arrow.uturn.forward", disabled: !state.canRedo, help: "Redo Staged Change (⇧⌘Z)") {
+            toolbarIcon("arrow.uturn.forward", disabled: !state.canRedo, help: "Redo Staged Change (⇧⌥⌘Z)") {
                 state.redoStagedChange()
             }
             toolbarIcon("xmark.circle", disabled: state.pendingCount == 0, help: "Discard All Staged Changes (⇧⌘⌫)") {
@@ -987,6 +987,11 @@ struct WorkspaceView: View {
                                 .font(.system(size: 12, design: .monospaced))
                                 .foregroundStyle(t.muted)
                             Spacer()
+                            if let onDel = fk.on_delete, !onDel.isEmpty {
+                                Text("ON DELETE \(onDel)")
+                                    .font(.system(size: 10.5, design: .monospaced))
+                                    .foregroundStyle(t.muted)
+                            }
                         }
                         .listRowBackground(t.canvas)
                     }

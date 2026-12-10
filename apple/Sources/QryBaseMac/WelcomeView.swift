@@ -332,7 +332,8 @@ private struct ConnectionRowView: View {
             Spacer()
             Button("Connect") { onOpen() }
                 .buttonStyle(NeutralOutlineButtonStyle(theme: theme))
-                .opacity(isHovered || isSelected ? 1 : 0.01)
+                .opacity(isHovered || isSelected ? 1 : 0)
+                .allowsHitTesting(isHovered || isSelected)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 7)

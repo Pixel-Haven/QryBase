@@ -45,12 +45,14 @@ public struct CoreIndexInfo: Codable, Identifiable, Sendable {
 }
 
 public struct CoreForeignKeyInfo: Codable, Identifiable, Sendable {
-    public var id: String { name }
+    public var id: String { "\(name).\(column).\(ref_table).\(ref_column)" }
     public let name: String
     public let column: String
     public let ref_schema: String
     public let ref_table: String
     public let ref_column: String
+    public let on_delete: String?
+    public let on_update: String?
 }
 
 public struct CoreTableStats: Codable, Sendable {
@@ -68,7 +70,7 @@ public struct CoreViewInfo: Codable, Identifiable, Sendable {
 }
 
 public struct CoreFunctionInfo: Codable, Identifiable, Sendable {
-    public var id: String { "\(schema).\(name)" }
+    public var id: String { "\(schema).\(name)(\(arguments))" }
     public let schema: String
     public let name: String
     public let arguments: String

@@ -440,17 +440,17 @@ public final class QryBaseAppState: ObservableObject {
 
     public func openConnection(_ item: SavedConnectionItem, password: String = "", seedDemoIfMemory: Bool = true) {
         closeActiveSession()
+        var openedHandle: UInt64 = 0
         do {
-            let handle: UInt64
             switch item.engine {
             case .sqlite:
                 let path = item.sqlitePath ?? ":memory:"
-                handle = try QryBaseCore.openSQLite(path: path)
+                openedHandle = try QryBaseCore.openSQLite(path: path)
                 if seedDemoIfMemory && path == ":memory:" {
-                    seedSampleBillingDatabase(handle: handle)
+                    seedSampleBillingDatabase(handle: openedHandle)
                 }
             case .postgres:
-                handle = try QryBaseCore.openPostgres(
+                openedHandle = try QryBaseCore.openPostgres(
                     host: item.host,
                     port: item.port,
                     user: item.username,
@@ -458,20 +458,21 @@ public final class QryBaseAppState: ObservableObject {
                     database: item.database
                 )
             case .redis:
-                handle = try QryBaseCore.openRedis(host: item.host, port: item.port, password: password)
+                openedHandle = try QryBaseCore.openRedis(host: item.host, port: item.port, password: password)
             }
-            self.sessionHandle = handle
+
+            let dbList = (try? QryBaseCore.listDatabases(handle: openedHandle)) ?? []
+            let resolvedDatabases = dbList.isEmpty ? [item.database] : dbList.map(\.name)
+            let resolvedActiveDB = dbList.first(where: \.is_default)?.name ?? item.database
+            let introspected = try QryBaseCore.introspectSchema(handle: openedHandle)
+
+            self.sessionHandle = openedHandle
+            openedHandle = 0
             self.activeConnection = item
             self.activeSessionPassword = password
-            self.activeDatabase = item.database
-
-            let dbList = (try? QryBaseCore.listDatabases(handle: handle)) ?? []
-            self.databases = dbList.isEmpty ? [item.database] : dbList.map(\.name)
-            if let defDb = dbList.first(where: \.is_default)?.name {
-                self.activeDatabase = defDb
-            }
-
-            self.schema = try QryBaseCore.introspectSchema(handle: handle)
+            self.databases = resolvedDatabases
+            self.activeDatabase = resolvedActiveDB
+            self.schema = introspected
             self.hiddenColumns = []
             self.sortColumn = nil
             self.sortDescending = false
@@ -487,6 +488,9 @@ public final class QryBaseAppState: ObservableObject {
             }
             setStatus("Connected via qrybase-core \(QryBaseCore.coreVersion())")
         } catch {
+            if openedHandle != 0 {
+                QryBaseCore.closeSession(openedHandle)
+            }
             let msg = error.localizedDescription
             let lower = msg.lowercased()
             if (item.engine == .postgres || item.engine == .redis),
@@ -505,7 +509,7 @@ public final class QryBaseAppState: ObservableObject {
             conn.database = dbName
             openConnection(conn, password: activeSessionPassword)
         } else if conn.engine == .redis {
-            if let idxStr = dbName.split(separator: "b").last, let idx = Int(idxStr) {
+            if dbName.hasPrefix("db"), let idx = Int(dbName.dropFirst(2)) {
                 if let res = try? QryBaseCore.executeQuery(handle: sessionHandle, sql: "SELECT \(idx)", maxRows: 1) {
                     QryBaseCore.freeCursor(res.result_handle)
                 }

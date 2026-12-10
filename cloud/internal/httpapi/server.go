@@ -214,14 +214,25 @@ func (s *Server) OauthAuthorize(w http.ResponseWriter, r *http.Request, params a
 				r.Context(), loginHint, "", "dev", s.cfg.PublicAPIOrigin, "dev:"+loginHint, nil, true, ip,
 			)
 			if err != nil {
-				WriteProblem(w, http.StatusBadRequest, "invalid_identity", "Bad Request", err.Error())
+				switch {
+				case errors.Is(err, identity.ErrAccountLocked):
+					WriteProblem(w, http.StatusForbidden, "account_locked", "Forbidden", err.Error())
+				case errors.Is(err, identity.ErrInvalidInput):
+					WriteProblem(w, http.StatusBadRequest, "invalid_identity", "Bad Request", err.Error())
+				default:
+					WriteProblem(w, http.StatusInternalServerError, "internal_error", "Internal Server Error", "failed to resolve account identity")
+				}
 				return
 			}
 			_, redirectURL, err := s.oauth.IssueAuthorizationCode(
 				r.Context(), acc.ID, params.ClientId, params.RedirectUri, params.Scope, params.State, params.CodeChallenge, time.Now().UTC(),
 			)
 			if err != nil {
-				WriteProblem(w, http.StatusBadRequest, "invalid_request", "Bad Request", err.Error())
+				if errors.Is(err, oauth.ErrInvalidRedirectURI) || errors.Is(err, oauth.ErrInvalidRequest) {
+					WriteProblem(w, http.StatusBadRequest, "invalid_request", "Bad Request", err.Error())
+					return
+				}
+				WriteProblem(w, http.StatusInternalServerError, "internal_error", "Internal Server Error", "failed to issue authorization code")
 				return
 			}
 			http.Redirect(w, r, redirectURL, http.StatusFound)
@@ -267,12 +278,14 @@ func (s *Server) OauthToken(w http.ResponseWriter, r *http.Request) {
 
 	if err != nil {
 		switch {
-		case errors.Is(err, oauth.ErrInvalidClient), errors.Is(err, oauth.ErrInvalidRequest):
+		case errors.Is(err, oauth.ErrInvalidClient), errors.Is(err, oauth.ErrInvalidRequest), errors.Is(err, oauth.ErrInvalidRedirectURI):
 			WriteProblem(w, http.StatusBadRequest, "invalid_request", "Bad Request", err.Error())
 		case errors.Is(err, oauth.ErrRefreshReuse):
 			WriteProblem(w, http.StatusUnauthorized, "refresh_token_reused", "Unauthorized", err.Error())
-		default:
+		case errors.Is(err, oauth.ErrInvalidGrant):
 			WriteProblem(w, http.StatusUnauthorized, "invalid_grant", "Unauthorized", err.Error())
+		default:
+			WriteProblem(w, http.StatusInternalServerError, "internal_error", "Internal Server Error", "oauth token exchange failed")
 		}
 		return
 	}
@@ -289,7 +302,11 @@ func (s *Server) OauthRevoke(w http.ResponseWriter, r *http.Request) {
 	}
 	tok := r.PostForm.Get("token")
 	if err := s.oauth.Revoke(r.Context(), tok, ExtractClientIP(r, s.cfg)); err != nil {
-		WriteProblem(w, http.StatusBadRequest, "invalid_request", "Bad Request", err.Error())
+		if errors.Is(err, oauth.ErrInvalidRequest) {
+			WriteProblem(w, http.StatusBadRequest, "invalid_request", "Bad Request", err.Error())
+			return
+		}
+		WriteProblem(w, http.StatusInternalServerError, "internal_error", "Internal Server Error", "failed to revoke token")
 		return
 	}
 	w.WriteHeader(http.StatusOK)
@@ -306,11 +323,16 @@ func (s *Server) handleBootstrapRedeem(w http.ResponseWriter, r *http.Request) {
 	}
 	acc, err := s.identity.RedeemBootstrapClaim(r.Context(), body.Code, body.Email, body.DisplayName, ExtractClientIP(r, s.cfg))
 	if err != nil {
-		if errors.Is(err, identity.ErrInvalidClaim) {
+		switch {
+		case errors.Is(err, identity.ErrInvalidClaim):
 			WriteProblem(w, http.StatusUnauthorized, "invalid_bootstrap_claim", "Unauthorized", err.Error())
-			return
+		case errors.Is(err, identity.ErrAccountLocked):
+			WriteProblem(w, http.StatusForbidden, "account_locked", "Forbidden", err.Error())
+		case errors.Is(err, identity.ErrInvalidInput):
+			WriteProblem(w, http.StatusBadRequest, "invalid_request", "Bad Request", err.Error())
+		default:
+			WriteProblem(w, http.StatusInternalServerError, "internal_error", "Internal Server Error", "failed to redeem bootstrap claim")
 		}
-		WriteProblem(w, http.StatusBadRequest, "invalid_request", "Bad Request", err.Error())
 		return
 	}
 	WriteJSON(w, http.StatusOK, map[string]any{
@@ -331,7 +353,11 @@ func (s *Server) GetMe(w http.ResponseWriter, r *http.Request) {
 	}
 	profile, err := s.identity.GetProfile(r.Context(), p.AccountID)
 	if err != nil {
-		WriteProblem(w, http.StatusNotFound, "account_not_found", "Not Found", err.Error())
+		if errors.Is(err, identity.ErrNotFound) {
+			WriteProblem(w, http.StatusNotFound, "account_not_found", "Not Found", err.Error())
+			return
+		}
+		WriteProblem(w, http.StatusInternalServerError, "internal_error", "Internal Server Error", "failed to fetch account profile")
 		return
 	}
 	WriteJSON(w, http.StatusOK, profile)
