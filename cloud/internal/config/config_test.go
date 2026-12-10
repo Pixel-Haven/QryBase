@@ -60,4 +60,20 @@ func TestConfigValidation(t *testing.T) {
 	if saasCfg.MaxDevicesPerAccount() == nil || *saasCfg.MaxDevicesPerAccount() != 3 {
 		t.Fatal("expected 3-device cap in saas profile")
 	}
+
+	// Origins containing userinfo, query strings, or fragments must fail fast.
+	for _, badOrigin := range []string{
+		"https://user:pass@qrybase.acme.internal",
+		"https://qrybase.acme.internal?foo=bar",
+		"https://qrybase.acme.internal#frag",
+	} {
+		badMap := map[string]string{}
+		for k, v := range base {
+			badMap[k] = v
+		}
+		badMap["PUBLIC_API_ORIGIN"] = badOrigin
+		if _, err := config.Load(lookup(badMap)); err == nil {
+			t.Fatalf("expected fail-fast error for invalid PUBLIC_API_ORIGIN %q", badOrigin)
+		}
+	}
 }

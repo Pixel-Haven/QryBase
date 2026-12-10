@@ -147,16 +147,34 @@ final class QryBaseKitTests: XCTestCase {
         XCTAssertTrue(state.showRawSQLSafeModeModal)
         XCTAssertEqual(state.pendingRawSafeMode?.safety_class, "destructive")
 
-        // Assistant respects privacy policy & generates valid schema-aware SQL
+        // Assistant respects privacy policy (.never, .ask consent gate, and .schemaOnly)
         state.aiPrompt = "count users by role"
         state.aiPrivacy = .never
         state.generateAssistantResponse()
         XCTAssertTrue(state.aiResponse.contains("Blocked"))
+        XCTAssertFalse(state.aiResponseIsSQL)
+
+        state.aiPrivacy = .ask
+        state.aiSessionApproved = false
+        state.generateAssistantResponse()
+        XCTAssertTrue(state.aiResponse.contains("Confirmation required"))
+        XCTAssertFalse(state.aiResponseIsSQL)
+
+        state.aiSessionApproved = true
+        state.generateAssistantResponse()
+        XCTAssertTrue(state.aiResponseIsSQL)
+        XCTAssertTrue(state.aiResponse.contains("FROM \"users\""))
 
         state.aiPrivacy = .schemaOnly
         state.generateAssistantResponse()
+        XCTAssertTrue(state.aiResponseIsSQL)
         XCTAssertTrue(state.aiResponse.contains("SELECT"))
         XCTAssertTrue(state.aiResponse.contains("FROM \"users\""))
+
+        // Deep links must reject non-qrybase schemes
+        let prevCount = state.connections.count
+        state.handleDeepLink(URL(string: "https://evil.example/connect?url=sqlite:///:memory:")!)
+        XCTAssertEqual(state.connections.count, prevCount)
 
         // Import from URL + TablePlus plist
         try state.importURLString("postgres://alice@127.0.0.1:5432/analytics", name: "Imported PG")

@@ -227,7 +227,7 @@ impl SqliteDriver {
                 let id: i64 = r.get(0)?;
                 let ref_table: String = r.get(2)?;
                 let column: String = r.get(3)?;
-                let ref_column: String = r.get(4)?;
+                let ref_column: String = r.get::<_, Option<String>>(4)?.unwrap_or_default();
                 let on_update: Option<String> = r.get(5)?;
                 let on_delete: Option<String> = r.get(6)?;
                 Ok(ForeignKeyInfo {
@@ -349,6 +349,8 @@ fn map_sqlite_type(decl: &str) -> ColumnType {
     let up = decl.to_ascii_uppercase();
     if up.contains("INT") {
         ColumnType::Int64
+    } else if up.contains("DEC") || up.contains("NUM") {
+        ColumnType::Decimal
     } else if up.contains("REAL") || up.contains("FLOA") || up.contains("DOUB") {
         ColumnType::Float64
     } else if up.contains("BOOL") {
@@ -395,5 +397,25 @@ mod tests {
             rs.cell(0, 1),
             Some(CellValue::Text("maya@pixelhaven.dev".to_owned()))
         );
+    }
+
+    #[test]
+    fn introspects_shorthand_foreign_keys_with_null_target_column() {
+        let mut drv = SqliteDriver::open_in_memory().unwrap();
+        drv.execute_transaction(&[
+            "CREATE TABLE parents (id INTEGER PRIMARY KEY)".to_owned(),
+            "CREATE TABLE children (id INTEGER PRIMARY KEY, parent_id INTEGER REFERENCES parents)"
+                .to_owned(),
+        ])
+        .unwrap();
+
+        let schema = drv.introspect_schema().unwrap();
+        let children = schema
+            .tables
+            .iter()
+            .find(|t| t.name == "children")
+            .expect("children table introspected");
+        assert_eq!(children.foreign_keys.len(), 1);
+        assert_eq!(children.foreign_keys[0].ref_table, "parents");
     }
 }

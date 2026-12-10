@@ -1120,9 +1120,9 @@ struct WorkspaceView: View {
             } else if let tbl = state.schema?.tables.first(where: { $0.name == state.activeTable }), let st = tbl.stats {
                 inspectorField(label: "table", value: tbl.name)
                 inspectorField(label: "columns", value: "\(tbl.columns.count)")
-                inspectorField(label: "data_size", value: ByteCountFormatter.string(fromByteCount: Int64(st.data_size_bytes), countStyle: .file))
-                inspectorField(label: "index_size", value: ByteCountFormatter.string(fromByteCount: Int64(st.index_size_bytes), countStyle: .file))
-                inspectorField(label: "total_size", value: ByteCountFormatter.string(fromByteCount: Int64(st.total_size_bytes), countStyle: .file))
+                inspectorField(label: "data_size", value: ByteCountFormatter.string(fromByteCount: Int64(clamping: st.data_size_bytes), countStyle: .file))
+                inspectorField(label: "index_size", value: ByteCountFormatter.string(fromByteCount: Int64(clamping: st.index_size_bytes), countStyle: .file))
+                inspectorField(label: "total_size", value: ByteCountFormatter.string(fromByteCount: Int64(clamping: st.total_size_bytes), countStyle: .file))
                 inspectorField(label: "comment", value: st.comment ?? "EMPTY", muted: st.comment == nil)
             } else {
                 Text("Select a row to inspect fields")
@@ -1177,6 +1177,13 @@ struct WorkspaceView: View {
                 .labelsHidden()
             }
 
+            if state.aiPrivacy == .ask {
+                Toggle("Allow schema metadata for this session", isOn: $state.aiSessionApproved)
+                    .toggleStyle(.checkbox)
+                    .font(.system(size: 11))
+                    .foregroundStyle(t.muted)
+            }
+
             TextField("Ask for SQL (e.g. count users by role)", text: $state.aiPrompt, axis: .vertical)
                 .textFieldStyle(.plain)
                 .font(.system(size: 11.5))
@@ -1203,10 +1210,12 @@ struct WorkspaceView: View {
                     .overlay(RoundedRectangle(cornerRadius: 5).stroke(t.border, lineWidth: 1))
                     .cornerRadius(5)
 
-                Button("Open in SQL Editor") {
-                    state.openSqlTab(withSQL: state.aiResponse)
+                if state.aiResponseIsSQL {
+                    Button("Open in SQL Editor") {
+                        state.openSqlTab(withSQL: state.aiResponse)
+                    }
+                    .buttonStyle(NeutralOutlineButtonStyle(theme: t))
                 }
-                .buttonStyle(NeutralOutlineButtonStyle(theme: t))
             }
         }
         .padding(10)

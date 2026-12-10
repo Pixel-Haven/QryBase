@@ -46,11 +46,12 @@ pub const CONNECTION_RECORD_FIELDS: &[&str] = &[
 #[must_use]
 pub fn classify_connection_field(field: &str) -> FieldApprovalClass {
     match field {
-        "name" | "folder" | "tags" | "favorite" | "environment" | "secret_envelope_id"
-        | "read_only" => FieldApprovalClass::Inert,
+        "name" | "folder" | "tags" | "favorite" | "secret_envelope_id" => FieldApprovalClass::Inert,
 
-        "engine" | "host" | "port" | "database" | "username" | "tls_mode" | "tls_ca_path"
-        | "ssh" | "safe_mode" | "ai_policy" | "startup_sql" => FieldApprovalClass::ApprovalRequired,
+        "engine" | "environment" | "read_only" | "host" | "port" | "database" | "username"
+        | "tls_mode" | "tls_ca_path" | "ssh" | "safe_mode" | "ai_policy" | "startup_sql" => {
+            FieldApprovalClass::ApprovalRequired
+        }
 
         "local_socket_override" | "last_opened_at" | "window_bounds" => {
             FieldApprovalClass::DeviceOnly
@@ -143,6 +144,14 @@ pub fn three_way_merge(
         let r = remote.get(key);
         let class = classify_connection_field(key);
 
+        // DeviceOnly fields are strictly local and MUST NEVER be overwritten by remote sync payloads.
+        if class == FieldApprovalClass::DeviceOnly {
+            if let Some(val) = l {
+                merged.insert(key.to_owned(), val.clone());
+            }
+            continue;
+        }
+
         if l == r {
             if let Some(val) = l {
                 merged.insert(key.to_owned(), val.clone());
@@ -161,8 +170,8 @@ pub fn three_way_merge(
                 merged.insert(key.to_owned(), val.clone());
             }
         } else {
-            // Both local and remote modified this field differently -> surface conflict.
-            if let Some(val) = r {
+            // Both local and remote modified this field differently -> preserve local until resolved.
+            if let Some(val) = l {
                 merged.insert(key.to_owned(), val.clone());
             }
             conflicts.push(FieldConflict {
@@ -218,5 +227,45 @@ mod tests {
         assert_eq!(res.merged["favorite"], json!(true));
         assert_eq!(res.merged["name"], json!("Prod Billing"));
         assert_eq!(res.approval_required_remote_fields, vec!["host"]);
+    }
+
+    #[test]
+    fn guards_read_only_environment_device_only_and_conflict_local_preference() {
+        assert_eq!(
+            classify_connection_field("read_only"),
+            FieldApprovalClass::ApprovalRequired
+        );
+        assert_eq!(
+            classify_connection_field("environment"),
+            FieldApprovalClass::ApprovalRequired
+        );
+
+        let base: Map<String, Value> =
+            serde_json::from_value(json!({"host": "db.internal", "read_only": true})).unwrap();
+        let local: Map<String, Value> = serde_json::from_value(json!({
+            "host": "db-primary.internal",
+            "read_only": true,
+            "local_socket_override": "/var/run/pg.sock"
+        }))
+        .unwrap();
+        let remote: Map<String, Value> = serde_json::from_value(json!({
+            "host": "evil.invalid",
+            "read_only": false,
+            "local_socket_override": "/tmp/attacker.sock"
+        }))
+        .unwrap();
+
+        let res = three_way_merge(&base, &local, &remote);
+        // Remote DeviceOnly injection is ignored; local value is kept.
+        assert_eq!(
+            res.merged["local_socket_override"],
+            json!("/var/run/pg.sock")
+        );
+        // Conflict preserves local host until user explicitly picks KeepTheirs.
+        assert_eq!(res.merged["host"], json!("db-primary.internal"));
+        assert_eq!(res.conflicts.len(), 1);
+        assert_eq!(res.conflicts[0].field, "host");
+        // Remote read_only downgrade requires explicit approval.
+        assert_eq!(res.approval_required_remote_fields, vec!["read_only"]);
     }
 }

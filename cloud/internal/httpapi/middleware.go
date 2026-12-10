@@ -199,7 +199,7 @@ func applyCORS(w http.ResponseWriter, r *http.Request, cfg config.Config) bool {
 			origin == accountOrigin ||
 			origin == apiOrigin)
 	} else {
-		allowed = origin != "" && accountOrigin != "" && origin == accountOrigin
+		allowed = origin != "" && ((accountOrigin != "" && origin == accountOrigin) || (apiOrigin != "" && origin == apiOrigin))
 	}
 
 	w.Header().Add("Vary", "Origin")
@@ -226,7 +226,8 @@ func applyCORS(w http.ResponseWriter, r *http.Request, cfg config.Config) bool {
 	return false
 }
 
-// Middleware wraps an http.Handler with structured JSON access logging, strict CORS, and rate limiting.
+// Middleware wraps an http.Handler with structured JSON access logging, baseline security headers,
+// strict CORS, and rate limiting.
 // Never logs Authorization, DPoP, X-Share-Password, cookies, or query strings containing codes/tokens.
 func Middleware(logger *slog.Logger, cfg config.Config, limiter *RateLimiter, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -237,19 +238,39 @@ func Middleware(logger *slog.Logger, cfg config.Config, limiter *RateLimiter, ne
 			ipKey = ip.String()
 		}
 
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+
+		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+		if applyCORS(rec, r, cfg) {
+			logger.Info("http_request",
+				"method", r.Method,
+				"path", r.URL.Path,
+				"status", rec.status,
+				"duration_ms", time.Since(start).Milliseconds(),
+				"client_ip", ipKey,
+			)
+			return
+		}
+
 		// Never rate-limit liveness/readiness probes or CORS preflight OPTIONS.
 		if r.URL.Path != "/healthz" && r.URL.Path != "/readyz" && r.Method != http.MethodOptions {
 			if allowed, retryAfter := limiter.Allow(ipKey, start); !allowed {
-				w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
-				WriteProblem(w, http.StatusTooManyRequests, "rate_limited", "Too Many Requests", "Rate limit exceeded; retry after the Retry-After interval.")
+				rec.Header().Set("Retry-After", strconv.Itoa(retryAfter))
+				WriteProblem(rec, http.StatusTooManyRequests, "rate_limited", "Too Many Requests", "Rate limit exceeded; retry after the Retry-After interval.")
+				logger.Info("http_request",
+					"method", r.Method,
+					"path", r.URL.Path,
+					"status", rec.status,
+					"duration_ms", time.Since(start).Milliseconds(),
+					"client_ip", ipKey,
+				)
 				return
 			}
 		}
 
-		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
-		if !applyCORS(rec, r, cfg) {
-			next.ServeHTTP(rec, r)
-		}
+		next.ServeHTTP(rec, r)
 
 		logger.Info("http_request",
 			"method", r.Method,

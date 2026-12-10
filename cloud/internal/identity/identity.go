@@ -298,6 +298,9 @@ func (s *Service) RedeemBootstrapClaim(ctx context.Context, rawCode, email, disp
 	if err != nil {
 		return Account{}, fmt.Errorf("promote bootstrap owner: %w", err)
 	}
+	if acc.LockedAt != nil {
+		return Account{}, ErrAccountLocked
+	}
 
 	if _, err := tx.Exec(ctx, `
 		UPDATE bootstrap_claims

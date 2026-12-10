@@ -173,7 +173,9 @@ fn run_introspect(args: &[String]) -> ExitCode {
         .map(|w| w[1].as_str())
         .unwrap_or("public");
 
-    if target.starts_with("postgres://") || target.starts_with("postgresql://") {
+    let is_pg = target.to_ascii_lowercase().starts_with("postgres://")
+        || target.to_ascii_lowercase().starts_with("postgresql://");
+    if is_pg {
         let Ok(cfg) = import_connection_url(target, None) else {
             eprintln!("invalid PostgreSQL connection URL");
             return ExitCode::from(2);
@@ -233,7 +235,8 @@ fn run_query(args: &[String]) -> ExitCode {
         );
         return ExitCode::from(2);
     };
-    let is_pg = target.starts_with("postgres://") || target.starts_with("postgresql://");
+    let target_low = target.to_ascii_lowercase();
+    let is_pg = target_low.starts_with("postgres://") || target_low.starts_with("postgresql://");
     let dialect = if is_pg {
         SqlDialect::Postgres
     } else {
@@ -346,7 +349,7 @@ fn run_query(args: &[String]) -> ExitCode {
         }
     };
 
-    let fmt = match format {
+    let fmt = match format.to_ascii_lowercase().as_str() {
         "csv" => ExportFormat::Csv,
         "tsv" => ExportFormat::Tsv,
         "json" => ExportFormat::Json,

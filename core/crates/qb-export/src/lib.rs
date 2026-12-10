@@ -60,12 +60,13 @@ pub fn export_result_set<W: Write>(
             }
         }
         ExportFormat::Json => {
+            let unique_keys = unique_json_column_keys(result);
             writeln!(writer, "[").map_err(map_io)?;
             for r in 0..result.row_count {
                 let mut obj = serde_json::Map::with_capacity(result.columns.len());
-                for (c, col) in result.columns.iter().enumerate() {
+                for (c, key) in unique_keys.iter().enumerate() {
                     obj.insert(
-                        col.name.clone(),
+                        key.clone(),
                         cell_to_json(result.cell(r, c).unwrap_or(CellValue::Null)),
                     );
                 }
@@ -77,11 +78,12 @@ pub fn export_result_set<W: Write>(
             writeln!(writer, "]").map_err(map_io)?;
         }
         ExportFormat::Jsonl => {
+            let unique_keys = unique_json_column_keys(result);
             for r in 0..result.row_count {
                 let mut obj = serde_json::Map::with_capacity(result.columns.len());
-                for (c, col) in result.columns.iter().enumerate() {
+                for (c, key) in unique_keys.iter().enumerate() {
                     obj.insert(
-                        col.name.clone(),
+                        key.clone(),
                         cell_to_json(result.cell(r, c).unwrap_or(CellValue::Null)),
                     );
                 }
@@ -91,7 +93,12 @@ pub fn export_result_set<W: Write>(
             }
         }
         ExportFormat::SqlInsert => {
-            let tbl = quote_identifier(table_name, dialect);
+            let target_tbl = if table_name.trim().is_empty() {
+                "export_table"
+            } else {
+                table_name
+            };
+            let tbl = quote_identifier(target_tbl, dialect);
             let cols: Vec<String> = result
                 .columns
                 .iter()
@@ -166,6 +173,27 @@ pub fn export_result_set<W: Write>(
     Ok(())
 }
 
+fn unique_json_column_keys(result: &ColumnarResultSet) -> Vec<String> {
+    let mut seen = std::collections::HashSet::with_capacity(result.columns.len());
+    let mut out = Vec::with_capacity(result.columns.len());
+    for col in &result.columns {
+        if seen.insert(col.name.clone()) {
+            out.push(col.name.clone());
+        } else {
+            let mut n = 2usize;
+            loop {
+                let candidate = format!("{}_{n}", col.name);
+                if seen.insert(candidate.clone()) {
+                    out.push(candidate);
+                    break;
+                }
+                n += 1;
+            }
+        }
+    }
+    out
+}
+
 fn escape_delimited(s: &str, delim: char) -> String {
     if s.contains(delim) || s.contains('"') || s.contains('\n') || s.contains('\r') {
         format!("\"{}\"", s.replace('"', "\"\""))
@@ -179,6 +207,7 @@ fn escape_html(s: &str) -> String {
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('"', "&quot;")
+        .replace('\'', "&#39;")
 }
 
 fn cell_to_json(cell: CellValue) -> serde_json::Value {
@@ -252,5 +281,62 @@ mod tests {
             String::from_utf8(sql).unwrap(),
             "INSERT INTO \"users\" (\"id\", \"email\") VALUES (1, 'maya@pixelhaven.dev');\n"
         );
+    }
+
+    #[test]
+    fn disambiguates_duplicate_json_columns_and_escapes_html_quotes() {
+        let mut rs = ColumnarResultSet::new(vec![
+            ColumnMeta {
+                name: "id".to_owned(),
+                type_name: "bigint".to_owned(),
+                col_type: ColumnType::Int64,
+                is_primary_key: true,
+                foreign_key_table: None,
+            },
+            ColumnMeta {
+                name: "id".to_owned(),
+                type_name: "bigint".to_owned(),
+                col_type: ColumnType::Int64,
+                is_primary_key: false,
+                foreign_key_table: None,
+            },
+            ColumnMeta {
+                name: "note".to_owned(),
+                type_name: "text".to_owned(),
+                col_type: ColumnType::Text,
+                is_primary_key: false,
+                foreign_key_table: None,
+            },
+        ]);
+        rs.push_row(vec![
+            CellValue::Int64(10),
+            CellValue::Int64(20),
+            CellValue::Text("<script>'x'</script>".to_owned()),
+        ]);
+
+        let mut json_buf = Vec::new();
+        export_result_set(
+            &rs,
+            ExportFormat::Json,
+            "",
+            SqlDialect::Postgres,
+            &mut json_buf,
+        )
+        .unwrap();
+        let parsed: serde_json::Value = serde_json::from_slice(&json_buf).unwrap();
+        assert_eq!(parsed[0]["id"], 10);
+        assert_eq!(parsed[0]["id_2"], 20);
+
+        let mut html_buf = Vec::new();
+        export_result_set(
+            &rs,
+            ExportFormat::Html,
+            "",
+            SqlDialect::Postgres,
+            &mut html_buf,
+        )
+        .unwrap();
+        let html = String::from_utf8(html_buf).unwrap();
+        assert!(html.contains("&lt;script&gt;&#39;x&#39;&lt;/script&gt;"));
     }
 }

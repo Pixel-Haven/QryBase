@@ -917,6 +917,7 @@ dependencies = [
  "qb-cloud-api",
  "qb-core",
  "qb-keys",
+ "zeroize",
 ]
 
 [[package]]

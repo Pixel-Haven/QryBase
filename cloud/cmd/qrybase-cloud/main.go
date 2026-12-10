@@ -152,6 +152,9 @@ func runBootstrap(logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	if cfg.Profile != config.ProfileSelfhosted {
+		return errors.New("bootstrap is only supported when PROFILE=selfhosted")
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
@@ -187,7 +190,7 @@ func runHealthcheck() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("http://%s:%s/healthz", host, port), nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("http://%s/healthz", net.JoinHostPort(host, port)), nil)
 	if err != nil {
 		return err
 	}

@@ -287,6 +287,7 @@ impl CloudClient {
         device_id: &str,
         offline_requested: bool,
     ) -> QbResult<EntitlementTokenResponse> {
+        validate_path_segment(device_id, "device_id")?;
         let url = format!(
             "{}/v2/devices/{device_id}/entitlement",
             self.origin.as_str()
@@ -336,13 +337,14 @@ impl CloudClient {
         cursor: Option<&str>,
         limit: usize,
     ) -> QbResult<SyncPullResponse> {
+        validate_path_segment(scope, "scope")?;
         let mut url = format!(
             "{}/v2/sync/scopes/{scope}/changes?limit={limit}",
             self.origin.as_str()
         );
         if let Some(cur) = cursor {
             url.push_str("&cursor=");
-            url.push_str(cur);
+            url.push_str(&percent_encode_query(cur));
         }
         let resp = self
             .http
@@ -362,6 +364,7 @@ impl CloudClient {
         dpop_proof: &str,
         req: &SyncPushRequest,
     ) -> QbResult<SyncPushResponse> {
+        validate_path_segment(scope, "scope")?;
         let url = format!("{}/v2/sync/scopes/{scope}/changes", self.origin.as_str());
         let resp = self
             .http
@@ -375,6 +378,38 @@ impl CloudClient {
             .map_err(|e| QbError::new(ErrorCode::TransportFailed, e.to_string()))?;
         decode_or_problem(resp).await
     }
+}
+
+fn validate_path_segment(seg: &str, label: &str) -> QbResult<()> {
+    if seg.is_empty()
+        || seg == "."
+        || seg == ".."
+        || seg.contains('/')
+        || seg.contains('\\')
+        || seg.contains('?')
+        || seg.contains('#')
+        || seg.contains('%')
+        || seg.chars().any(char::is_whitespace)
+    {
+        return Err(QbError::new(
+            ErrorCode::InvalidArgument,
+            format!("invalid {label} path segment"),
+        ));
+    }
+    Ok(())
+}
+
+fn percent_encode_query(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for b in raw.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            use core::fmt::Write;
+            let _ = write!(&mut out, "%{b:02X}");
+        }
+    }
+    out
 }
 
 async fn decode_or_problem<T: serde::de::DeserializeOwned>(resp: reqwest::Response) -> QbResult<T> {
@@ -477,5 +512,14 @@ mod tests {
         let spec_codes: Vec<&str> = enum_vals.iter().filter_map(|v| v.as_str()).collect();
         let rust_codes: Vec<&str> = FeatureCode::ALL.iter().map(|c| c.as_str()).collect();
         assert_eq!(rust_codes, spec_codes);
+    }
+
+    #[test]
+    fn validates_path_segments_and_encodes_query_cursors() {
+        assert!(validate_path_segment("personal", "scope").is_ok());
+        assert!(validate_path_segment("team:019ae6e1-d1af", "scope").is_ok());
+        assert!(validate_path_segment("../admin", "scope").is_err());
+        assert!(validate_path_segment("personal?evil=1", "scope").is_err());
+        assert_eq!(percent_encode_query("a+b=c&d=1"), "a%2Bb%3Dc%26d%3D1");
     }
 }

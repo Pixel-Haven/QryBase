@@ -76,7 +76,10 @@
       setStatus("Please provide a 43-character share token.", true);
       return;
     }
-    deepLinkEl.href = `qrybase://share?token=${encodeURIComponent(token)}`;
+    const originSuffix = origin !== "https://api.qrybase.dev"
+      ? `&origin=${encodeURIComponent(origin)}`
+      : "";
+    deepLinkEl.href = `qrybase://share?token=${encodeURIComponent(token)}${originSuffix}`;
     setStatus("Fetching snapshot...");
 
     const headers = {};
@@ -85,7 +88,7 @@
     try {
       const resp = await fetch(`${origin}/v2/shared/${encodeURIComponent(token)}`, { headers });
       const data = await safeParseJSON(resp);
-      if (!resp.ok || !data || !data.snapshot) {
+      if (!resp.ok || !data || !data.snapshot || !Array.isArray(data.snapshot.columns) || !Array.isArray(data.snapshot.rows)) {
         viewEl.style.display = "none";
         lastSnapshot = null;
         const code = (data && data.code) || "error";

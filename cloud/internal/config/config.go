@@ -206,8 +206,14 @@ func validateOrigin(raw string) error {
 	if u.Host == "" {
 		return errors.New("host is required")
 	}
+	if u.User != nil {
+		return errors.New("origin must not contain userinfo")
+	}
 	if u.Path != "" && u.Path != "/" {
 		return errors.New("origin must not contain a path")
+	}
+	if u.RawQuery != "" || u.Fragment != "" {
+		return errors.New("origin must not contain query or fragment")
 	}
 	return nil
 }

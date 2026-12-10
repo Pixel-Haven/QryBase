@@ -23,6 +23,8 @@ jobs:
 
       - name: Install pinned Rust toolchain
         uses: dtolnay/rust-toolchain@master
+        with:
+          components: rustfmt, clippy
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -30,6 +32,9 @@ jobs:
             . -> target
             linux -> linux/target
 
-      - name: Check & build qrybase-linux
+      - name: Format, Clippy & Build qrybase-linux
         working-directory: linux
-        run: cargo build --release --manifest-path Cargo.toml
+        run: |
+          rustfmt --edition 2024 --check crates/app/src/main.rs
+          cargo clippy --manifest-path Cargo.toml --all-targets -- -D warnings
+          cargo build --release --manifest-path Cargo.toml

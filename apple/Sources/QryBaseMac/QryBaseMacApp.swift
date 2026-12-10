@@ -71,10 +71,10 @@ struct QryBaseMacApp: App {
                     .keyboardShortcut(.delete, modifiers: [.shift, .command])
                     .disabled(state.pendingCount == 0)
                 Button("Undo Staged Grid Change") { state.undoStagedChange() }
-                    .keyboardShortcut("z", modifiers: .command)
+                    .keyboardShortcut("z", modifiers: [.option, .command])
                     .disabled(!state.canUndo)
                 Button("Redo Staged Grid Change") { state.redoStagedChange() }
-                    .keyboardShortcut("z", modifiers: [.shift, .command])
+                    .keyboardShortcut("z", modifiers: [.shift, .option, .command])
                     .disabled(!state.canRedo)
                 Divider()
                 Button("Run Current Query") { state.runFirstStatementSQL() }

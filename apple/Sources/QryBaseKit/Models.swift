@@ -292,8 +292,10 @@ public final class QryBaseAppState: ObservableObject {
     // Assistant State
     @Published public var aiProvider: AiProviderChoice = .localOffline
     @Published public var aiPrivacy: AiPrivacyChoice = .schemaOnly
+    @Published public var aiSessionApproved: Bool = false
     @Published public var aiPrompt: String = ""
     @Published public var aiResponse: String = ""
+    @Published public var aiResponseIsSQL: Bool = false
 
     // Modals & Safe Mode Gates
     @Published public var showOpenDatabaseModal: Bool = false
@@ -546,6 +548,9 @@ public final class QryBaseAppState: ObservableObject {
         }
         activeConnection = nil
         activeSessionPassword = ""
+        aiSessionApproved = false
+        aiResponse = ""
+        aiResponseIsSQL = false
         activeTable = nil
         schema = nil
         tabs = []
@@ -1023,6 +1028,11 @@ public final class QryBaseAppState: ObservableObject {
             }
             let colDefs = defs.joined(separator: ", ")
             lines.append("-- Table: \(tbl.name)")
+            if conn.engine == .postgres && !tbl.schema.isEmpty && tbl.schema != "public" {
+                let schEsc = tbl.schema.replacingOccurrences(of: "\"", with: "\"\"")
+                lines.append("CREATE SCHEMA IF NOT EXISTS \"\(schEsc)\";")
+                lines.append("SET search_path TO \"\(schEsc)\";")
+            }
             if !colDefs.isEmpty {
                 lines.append("CREATE TABLE IF NOT EXISTS \(qualified) (\(colDefs));")
             }
@@ -1036,6 +1046,9 @@ public final class QryBaseAppState: ObservableObject {
             )
             if !sqlInserts.isEmpty {
                 lines.append(sqlInserts)
+            }
+            if conn.engine == .postgres && !tbl.schema.isEmpty && tbl.schema != "public" {
+                lines.append("RESET search_path;")
             }
         }
         return lines.joined(separator: "\n")
@@ -1087,6 +1100,12 @@ public final class QryBaseAppState: ObservableObject {
         guard !q.isEmpty else { return }
         if aiPrivacy == .never {
             aiResponse = "Blocked by AI Privacy Policy (`Never`). Switch policy to `Schema Only` to generate schema-aware SQL."
+            aiResponseIsSQL = false
+            return
+        }
+        if aiPrivacy == .ask && !aiSessionApproved {
+            aiResponse = "Confirmation required (`Ask` policy): approve schema metadata sharing for this session before generating SQL."
+            aiResponseIsSQL = false
             return
         }
         let tables = schema?.tables ?? []
@@ -1097,6 +1116,7 @@ public final class QryBaseAppState: ObservableObject {
 
         guard let tbl = matchedTable else {
             aiResponse = "SELECT 1;"
+            aiResponseIsSQL = true
             return
         }
 
@@ -1118,14 +1138,23 @@ public final class QryBaseAppState: ObservableObject {
             generated = "SELECT \(colList)\nFROM \(qTable)\nORDER BY \(orderCol) DESC\nLIMIT 100;"
         }
         aiResponse = QryBaseCore.beautifySQL(generated, dialect: activeConnection?.dialect ?? "postgres")
+        aiResponseIsSQL = true
     }
 
     // MARK: - Deep Link Handling (`qrybase://share?token=...`, `qrybase://connect?...`)
     public func handleDeepLink(_ url: URL) {
+        let scheme = url.scheme?.lowercased() ?? ""
+        guard scheme == "qrybase" || scheme == "dev.qrybase" else { return }
         guard let comps = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return }
         switch url.host?.lowercased() {
         case "share":
-            if let token = comps.queryItems?.first(where: { $0.name == "token" })?.value {
+            if let token = comps.queryItems?.first(where: { $0.name == "token" })?.value,
+               !token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                if let rawOrigin = comps.queryItems?.first(where: { $0.name == "origin" })?.value,
+                   let normalized = Self.validateServerOrigin(rawOrigin) {
+                    cloudOrigin = normalized
+                    isSelfHosted = (normalized != "https://api.qrybase.dev")
+                }
                 setStatus("Opened shared link token \(token.prefix(10))…")
                 showSelfHostModal = false
             }

@@ -18,6 +18,7 @@ pub fn split_statements(src: &str, dialect: SqlDialect) -> Vec<StatementSpan> {
     let mut stmt_start: Option<usize> = None;
     let mut last_non_ws_end: usize = 0;
     let mut block_depth: usize = 0;
+    let mut prev_was_dot = false;
 
     for tok in &tokens {
         match tok.kind {
@@ -27,13 +28,16 @@ pub fn split_statements(src: &str, dialect: SqlDialect) -> Vec<StatementSpan> {
                 if is_stmt_first {
                     stmt_start = Some(tok.byte_start);
                 }
-                let upper = tok.slice(src).to_ascii_uppercase();
-                // Standalone `BEGIN;` / `BEGIN TRANSACTION;` starts a SQL transaction (not a compound END block).
-                if (upper == "BEGIN" && !is_stmt_first) || upper == "CASE" {
-                    block_depth += 1;
-                } else if upper == "END" {
-                    block_depth = block_depth.saturating_sub(1);
+                if !prev_was_dot {
+                    let upper = tok.slice(src).to_ascii_uppercase();
+                    // Standalone `BEGIN;` / `BEGIN TRANSACTION;` starts a SQL transaction (not a compound END block).
+                    if (upper == "BEGIN" && !is_stmt_first) || upper == "CASE" {
+                        block_depth += 1;
+                    } else if upper == "END" {
+                        block_depth = block_depth.saturating_sub(1);
+                    }
                 }
+                prev_was_dot = false;
                 last_non_ws_end = tok.byte_end;
             }
             SqlTokenKind::Punctuation if tok.slice(src) == ";" && block_depth == 0 => {
@@ -48,11 +52,13 @@ pub fn split_statements(src: &str, dialect: SqlDialect) -> Vec<StatementSpan> {
                     }
                     stmt_start = None;
                 }
+                prev_was_dot = false;
             }
             _ => {
                 if stmt_start.is_none() {
                     stmt_start = Some(tok.byte_start);
                 }
+                prev_was_dot = tok.kind == SqlTokenKind::Punctuation && tok.slice(src) == ".";
                 last_non_ws_end = tok.byte_end;
             }
         }
@@ -128,5 +134,14 @@ mod tests {
         assert_eq!(trig_stmts.len(), 2);
         assert!(trig_stmts[0].text.ends_with("END"));
         assert_eq!(trig_stmts[1].text, "SELECT 1");
+    }
+
+    #[test]
+    fn dot_qualified_case_and_begin_columns_do_not_swallow_semicolons() {
+        let sql = "SELECT t.case, t.begin FROM tickets t; SELECT 2;";
+        let stmts = split_statements(sql, SqlDialect::Postgres);
+        assert_eq!(stmts.len(), 2);
+        assert_eq!(stmts[0].text, "SELECT t.case, t.begin FROM tickets t");
+        assert_eq!(stmts[1].text, "SELECT 2");
     }
 }

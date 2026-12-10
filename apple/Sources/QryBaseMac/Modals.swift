@@ -67,8 +67,10 @@ struct SelfHostServerSheet: View {
                             return
                         }
                         state.cloudOrigin = normalized
-                        state.isSelfHosted = true
-                        state.setStatus("Connected to self-hosted \(normalized)")
+                        state.isSelfHosted = (normalized != "https://api.qrybase.dev")
+                        state.setStatus(state.isSelfHosted
+                            ? "Connected to self-hosted \(normalized)"
+                            : "Switched to QryBase Cloud (api.qrybase.dev)")
                     }
                     state.showSelfHostModal = false
                 }
@@ -306,6 +308,7 @@ struct RawSQLSafeModeSheet: View {
 struct InsertRowSheet: View {
     @ObservedObject var state: QryBaseAppState
     @State private var fieldDrafts: [String: String] = [:]
+    @State private var validationError: String = ""
 
     private var t: QryBaseTheme { state.theme }
 
@@ -354,6 +357,12 @@ struct InsertRowSheet: View {
             }
             .frame(maxHeight: 260)
 
+            if !validationError.isEmpty {
+                Text(validationError)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(Color(hex: 0xE5484D))
+            }
+
             HStack {
                 Spacer()
                 Button("Cancel") { state.showInsertRowModal = false }
@@ -371,9 +380,12 @@ struct InsertRowSheet: View {
                             values.updateValue(raw, forKey: col.name)
                         }
                     }
-                    if !values.isEmpty {
-                        state.stageNewRow(values: values)
+                    guard !values.isEmpty else {
+                        validationError = "Enter at least one column value to stage a row."
+                        return
                     }
+                    validationError = ""
+                    state.stageNewRow(values: values)
                     state.showInsertRowModal = false
                 }
                 .buttonStyle(.borderedProminent)
@@ -509,22 +521,27 @@ struct CreateConnectionSheet: View {
     private var t: QryBaseTheme { state.theme }
 
     private func buildItem() -> SavedConnectionItem {
+        let trimmedHost = host.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedUser = user.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedDB = database.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedSQLite = sqlitePath.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedPort = UInt16(port.trimmingCharacters(in: .whitespacesAndNewlines)) ?? engine.defaultPort
         let subtitle: String
         switch engine {
-        case .sqlite:   subtitle = sqlitePath
-        case .postgres: subtitle = "\(host):\(port) : \(database)"
-        case .redis:    subtitle = "\(host):\(port) (Redis)"
+        case .sqlite:   subtitle = trimmedSQLite.isEmpty ? ":memory:" : trimmedSQLite
+        case .postgres: subtitle = "\(trimmedHost):\(resolvedPort) : \(trimmedDB)"
+        case .redis:    subtitle = "\(trimmedHost):\(resolvedPort) (Redis)"
         }
         return SavedConnectionItem(
-            name: name.trimmingCharacters(in: .whitespaces).isEmpty ? engine.displayName : name,
+            name: name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? engine.displayName : name.trimmingCharacters(in: .whitespacesAndNewlines),
             engine: engine,
             environment: env,
             subtitle: subtitle,
-            host: host,
-            port: UInt16(port) ?? engine.defaultPort,
-            username: user,
-            database: engine == .redis ? "db0" : database,
-            sqlitePath: engine == .sqlite ? sqlitePath : nil,
+            host: trimmedHost.isEmpty ? "127.0.0.1" : trimmedHost,
+            port: resolvedPort,
+            username: trimmedUser,
+            database: engine == .redis ? "db0" : trimmedDB,
+            sqlitePath: engine == .sqlite ? (trimmedSQLite.isEmpty ? ":memory:" : trimmedSQLite) : nil,
             safeMode: env == .production ? "guarded" : (env == .staging ? "alert" : "off")
         )
     }
@@ -543,9 +560,12 @@ struct CreateConnectionSheet: View {
             .pickerStyle(.segmented)
             .onChange(of: engine) { _, next in
                 port = String(next.defaultPort)
-                if next == .sqlite { name = "Local SQLite" }
-                if next == .postgres { name = "Local PostgreSQL" }
-                if next == .redis { name = "Local Redis" }
+                let defaultNames: Set<String> = ["", "Local SQLite", "Local PostgreSQL", "Local Redis"]
+                if defaultNames.contains(name.trimmingCharacters(in: .whitespacesAndNewlines)) {
+                    if next == .sqlite { name = "Local SQLite" }
+                    if next == .postgres { name = "Local PostgreSQL" }
+                    if next == .redis { name = "Local Redis" }
+                }
             }
 
             TextField("Connection Name", text: $name).textFieldStyle(.roundedBorder)
@@ -654,6 +674,7 @@ struct PasswordPromptSheet: View {
             HStack {
                 Spacer()
                 Button("Cancel") {
+                    password = ""
                     state.showPasswordPromptModal = false
                     state.passwordPromptConnection = nil
                 }

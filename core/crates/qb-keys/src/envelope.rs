@@ -259,12 +259,20 @@ pub fn wrap_key_ring_link(
     let key = LessSafeKey::new(unbound);
 
     let mut buf = prev_key.expose().to_vec();
-    key.seal_in_place_append_tag(
-        Nonce::assume_unique_for_key(nonce_bytes),
-        Aad::from(&aad),
-        &mut buf,
-    )
-    .map_err(|_| QbError::new(ErrorCode::CryptoFailed, "key ring wrap failed"))?;
+    if key
+        .seal_in_place_append_tag(
+            Nonce::assume_unique_for_key(nonce_bytes),
+            Aad::from(&aad),
+            &mut buf,
+        )
+        .is_err()
+    {
+        buf.zeroize();
+        return Err(QbError::new(
+            ErrorCode::CryptoFailed,
+            "key ring wrap failed",
+        ));
+    }
     Ok(buf)
 }
 

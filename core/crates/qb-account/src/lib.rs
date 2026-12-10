@@ -7,6 +7,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use qb_cloud_api::{CloudClient, ServerOrigin};
 use qb_core::{ErrorCode, FeatureCode, QbError, QbResult};
 use qb_keys::jws::{EntitlementClaims, verify_entitlement_jwt};
+use zeroize::Zeroize;
 
 /// Generated OAuth2 PKCE `S256` challenge bundle for native browser login.
 #[derive(Debug, Clone)]
@@ -31,7 +32,9 @@ pub fn build_pkce_authorize_request(
         .map_err(|_| QbError::new(ErrorCode::CryptoFailed, "CSPRNG failure"))?;
 
     let code_verifier = URL_SAFE_NO_PAD.encode(verifier_bytes);
+    verifier_bytes.zeroize();
     let state = URL_SAFE_NO_PAD.encode(state_bytes);
+    state_bytes.zeroize();
     let challenge_digest = digest(&SHA256, code_verifier.as_bytes());
     let code_challenge = URL_SAFE_NO_PAD.encode(challenge_digest.as_ref());
 

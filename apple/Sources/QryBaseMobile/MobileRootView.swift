@@ -9,6 +9,7 @@ public struct MobileRootView: View {
     @State private var showServerSheet: Bool = false
     @State private var customOrigin: String = ""
     @State private var originError: String = ""
+    @State private var mobilePassword: String = ""
 
     private enum MobileDetailMode: String, CaseIterable {
         case data = "Data"
@@ -247,10 +248,45 @@ public struct MobileRootView: View {
                         }
                         originError = ""
                         state.cloudOrigin = normalized
-                        state.isSelfHosted = true
+                        state.isSelfHosted = (normalized != "https://api.qrybase.dev")
                         showServerSheet = false
                     }
                     .buttonStyle(.borderedProminent)
+                }
+            }
+            .padding(20)
+        }
+        .sheet(isPresented: $state.showPasswordPromptModal) {
+            let conn = state.passwordPromptConnection
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Authenticate \(conn?.name ?? "Database")").font(.headline)
+                Text("Passwords stay in memory / Suite qb1 E2EE vault and are never written as plaintext.")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(t.muted)
+                if let conn {
+                    Text("\(conn.engine.displayName) · \(conn.host):\(conn.port) · \(conn.username)")
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .foregroundStyle(conn.environment.accent)
+                }
+                SecureField("Database Password", text: $mobilePassword)
+                    .textFieldStyle(.roundedBorder)
+                HStack {
+                    Button("Cancel") {
+                        mobilePassword = ""
+                        state.showPasswordPromptModal = false
+                        state.passwordPromptConnection = nil
+                    }
+                    Spacer()
+                    Button("Connect") {
+                        guard let target = state.passwordPromptConnection else { return }
+                        let pw = mobilePassword
+                        mobilePassword = ""
+                        state.showPasswordPromptModal = false
+                        state.passwordPromptConnection = nil
+                        state.openConnection(target, password: pw)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(conn?.environment.accent ?? QryBasePalette.brandEmerald)
                 }
             }
             .padding(20)

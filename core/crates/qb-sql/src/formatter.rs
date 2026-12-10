@@ -45,12 +45,25 @@ pub fn beautify_sql(src: &str, dialect: SqlDialect) -> String {
                 if need_space && !out.is_empty() && !out.ends_with('\n') {
                     out.push(' ');
                 }
-                out.push_str(tok.slice(src));
-                out.push('\n');
-                need_space = false;
+                let raw = tok.slice(src);
+                out.push_str(raw);
+                if raw.starts_with("--") {
+                    out.push('\n');
+                    need_space = false;
+                } else {
+                    need_space = true;
+                }
                 prev_was_keyword = false;
             }
             SqlTokenKind::Keyword => {
+                // Keywords immediately following `.` (e.g. `u.order`, `t.from`) are identifiers, not clauses.
+                if out.ends_with('.') {
+                    out.push_str(tok.slice(src));
+                    prev_was_join_prefix = false;
+                    prev_was_keyword = false;
+                    need_space = true;
+                    continue;
+                }
                 let upper = tok.slice(src).to_ascii_uppercase();
                 let starts_clause = paren_depth == 0
                     && NEWLINE_CLAUSES.contains(&upper.as_str())
@@ -160,5 +173,16 @@ mod tests {
         );
         assert!(formatted.contains("\nLEFT OUTER JOIN orders o ON (o.user_id = u.id)"));
         assert!(formatted.contains("\nWHERE u.id IN (1, 2, 3);"));
+    }
+
+    #[test]
+    fn preserves_dot_qualified_keyword_columns_and_inline_block_comments() {
+        let formatted = beautify_sql(
+            "select /*+ hint */ t.order, t.set from items t where t.values > 0;",
+            SqlDialect::Postgres,
+        );
+        assert!(formatted.contains("SELECT /*+ hint */ t.order, t.set"));
+        assert!(formatted.contains("\nFROM items t"));
+        assert!(formatted.contains("\nWHERE t.values > 0;"));
     }
 }

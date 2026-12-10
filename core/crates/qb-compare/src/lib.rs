@@ -97,10 +97,16 @@ pub fn diff_schemas(
                                 table: (*name).to_owned(),
                                 column: col.clone(),
                             });
-                            migration_sql.push(format!(
-                                "ALTER TABLE {q_tbl} ADD COLUMN {};",
-                                format_column_def(col, dialect, true)
-                            ));
+                            migration_sql.push(match dialect {
+                                SqlDialect::Mssql => format!(
+                                    "ALTER TABLE {q_tbl} ADD {};",
+                                    format_column_def(col, dialect, true)
+                                ),
+                                _ => format!(
+                                    "ALTER TABLE {q_tbl} ADD COLUMN {};",
+                                    format_column_def(col, dialect, true)
+                                ),
+                            });
                         }
                         Some(existing)
                             if !existing.data_type.eq_ignore_ascii_case(&col.data_type) =>
@@ -112,16 +118,23 @@ pub fn diff_schemas(
                                 to_type: col.data_type.clone(),
                             });
                             let q_col = quote_identifier(&col.name, dialect);
+                            let null_clause = if col.nullable { "" } else { " NOT NULL" };
                             migration_sql.push(match dialect {
                                 SqlDialect::Mysql => {
-                                    format!(
-                                        "ALTER TABLE {q_tbl} MODIFY COLUMN {q_col} {};",
+                                    let mut def = format!(
+                                        "ALTER TABLE {q_tbl} MODIFY COLUMN {q_col} {}{null_clause}",
                                         col.data_type
-                                    )
+                                    );
+                                    if let Some(d) = &col.default_expr {
+                                        def.push_str(" DEFAULT ");
+                                        def.push_str(d);
+                                    }
+                                    def.push(';');
+                                    def
                                 }
                                 SqlDialect::Mssql => {
                                     format!(
-                                        "ALTER TABLE {q_tbl} ALTER COLUMN {q_col} {};",
+                                        "ALTER TABLE {q_tbl} ALTER COLUMN {q_col} {}{null_clause};",
                                         col.data_type
                                     )
                                 }
@@ -328,5 +341,50 @@ mod tests {
         );
         let sqlite_plan = diff_schemas(&src_mssql, &dst_mssql, SqlDialect::Sqlite);
         assert!(sqlite_plan.migration_sql[0].starts_with("-- SQLite requires table rebuild"));
+
+        // MSSQL ADD column omits `COLUMN`, and MySQL MODIFY preserves NOT NULL + DEFAULT.
+        let src_not_null = vec![TableInfo {
+            schema: "dbo".to_owned(),
+            name: "users".to_owned(),
+            estimated_rows: None,
+            columns: vec![
+                ColumnInfo {
+                    name: "score".to_owned(),
+                    data_type: "bigint".to_owned(),
+                    nullable: false,
+                    default_expr: Some("0".to_owned()),
+                    is_primary_key: false,
+                    extra: None,
+                    comment: None,
+                },
+                ColumnInfo {
+                    name: "tier".to_owned(),
+                    data_type: "varchar(32)".to_owned(),
+                    nullable: false,
+                    default_expr: None,
+                    is_primary_key: false,
+                    extra: None,
+                    comment: None,
+                },
+            ],
+            indexes: vec![],
+            foreign_keys: vec![],
+            stats: None,
+        }];
+        let mssql_add = diff_schemas(&src_not_null, &dst_mssql, SqlDialect::Mssql);
+        assert!(
+            mssql_add
+                .migration_sql
+                .contains(&"ALTER TABLE [users] ADD [tier] varchar(32) NOT NULL;".to_owned())
+        );
+        assert!(
+            mssql_add
+                .migration_sql
+                .contains(&"ALTER TABLE [users] ALTER COLUMN [score] bigint NOT NULL;".to_owned())
+        );
+        let mysql_mod = diff_schemas(&src_not_null, &dst_mssql, SqlDialect::Mysql);
+        assert!(mysql_mod.migration_sql.contains(
+            &"ALTER TABLE `users` MODIFY COLUMN `score` bigint NOT NULL DEFAULT 0;".to_owned()
+        ));
     }
 }

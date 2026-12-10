@@ -88,3 +88,36 @@ func TestRateLimiterUsesSuppliedClock(t *testing.T) {
 		t.Fatalf("expected retryAfter=45s computed from supplied clock, got %d", retry)
 	}
 }
+
+func TestSecurityHeadersAndCORSOnRateLimit(t *testing.T) {
+	cfg := config.Config{
+		PublicAPIOrigin:     "https://api.qrybase.dev",
+		PublicShareOrigin:   "https://share.qrybase.dev",
+		PublicAccountOrigin: "https://account.qrybase.dev",
+		ClientIPMode:        config.ClientIPModeNone,
+	}
+	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
+	limiter := NewRateLimiter(1, time.Minute)
+	handler := Middleware(logger, cfg, limiter, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	for i := range 2 {
+		req := httptest.NewRequest(http.MethodGet, "/v2/me", nil)
+		req.RemoteAddr = "203.0.113.10:12345"
+		req.Header.Set("Origin", "https://account.qrybase.dev")
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Header().Get("X-Content-Type-Options") != "nosniff" || rec.Header().Get("X-Frame-Options") != "DENY" {
+			t.Fatalf("missing baseline security headers: %v", rec.Header())
+		}
+		if i == 1 {
+			if rec.Code != http.StatusTooManyRequests {
+				t.Fatalf("expected 429 on second request, got %d", rec.Code)
+			}
+			if got := rec.Header().Get("Access-Control-Allow-Origin"); got != "https://account.qrybase.dev" {
+				t.Fatalf("expected CORS ACAO on 429 response, got %q", got)
+			}
+		}
+	}
+}

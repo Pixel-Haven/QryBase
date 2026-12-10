@@ -21,6 +21,9 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
+      - name: Verify C FFI header parity
+        run: diff -u core/crates/qb-ffi/include/qrybase_ffi.h apple/Sources/CQryBaseFFI/include/qrybase_ffi.h
+
       - name: Build release libqb_ffi.a
         run: cargo build --release -p qb-ffi
 

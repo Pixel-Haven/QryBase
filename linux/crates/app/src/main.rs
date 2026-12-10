@@ -394,7 +394,7 @@ fn build_workspace_window(app: &adw::Application) {
             }
             let stmts = split_statements(&text, SqlDialect::Sqlite);
             let mut last_out = String::new();
-            let mut had_write = false;
+            let mut had_write = assess.safety_class != StatementSafetyClass::ReadOnly;
             for stmt in &stmts {
                 match st.driver.execute_query(&stmt.text, Some(500)) {
                     Ok(rs) => {
@@ -530,6 +530,24 @@ fn build_workspace_window(app: &adw::Application) {
                     CellValue::Text(format!("user{seq}@pixelhaven.dev")),
                 );
                 row.insert("status".to_owned(), CellValue::Text("pending".to_owned()));
+            } else if let Some(tbl) = st
+                .schema
+                .as_ref()
+                .and_then(|s| s.tables.iter().find(|t| t.name == st.active_table))
+            {
+                for col in &tbl.columns {
+                    let up = col.data_type.to_ascii_uppercase();
+                    let val = if up.contains("INT") {
+                        CellValue::Int64(100 + seq as i64)
+                    } else if up.contains("REAL") || up.contains("FLOA") || up.contains("DOUB") {
+                        CellValue::Float64(seq as f64)
+                    } else if col.nullable && !col.is_primary_key {
+                        CellValue::Null
+                    } else {
+                        CellValue::Text(format!("{}-{seq}", col.name))
+                    };
+                    row.insert(col.name.clone(), val);
+                }
             } else {
                 row.insert("id".to_owned(), CellValue::Int64(100 + seq as i64));
             }

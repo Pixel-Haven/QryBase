@@ -1,6 +1,7 @@
 //! Out-of-process Tier-2 Driver Plugin ABI (`PluginProtocol v1`) and offline
 //! Ed25519 registry manifest + SHA-256 binary verification (`ARCHITECTURE.md` §6).
 
+use aws_lc_rs::constant_time::verify_slices_are_equal;
 use aws_lc_rs::digest::{SHA256, digest};
 use aws_lc_rs::signature::{ED25519, UnparsedPublicKey};
 use base64::Engine as _;
@@ -68,13 +69,20 @@ pub fn verify_manifest_signature(
 
 /// Verify a downloaded plugin binary matches its signed SHA-256 digest before execution.
 pub fn verify_binary_sha256(binary_bytes: &[u8], expected_hex: &str) -> QbResult<()> {
+    let expected = expected_hex.trim().to_ascii_lowercase();
+    if expected.len() != 64 || !expected.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(QbError::new(
+            ErrorCode::CryptoFailed,
+            "invalid expected SHA-256 hex digest",
+        ));
+    }
     let sum = digest(&SHA256, binary_bytes);
     let mut actual = String::with_capacity(64);
     for &b in sum.as_ref() {
         use core::fmt::Write;
         let _ = write!(&mut actual, "{b:02x}");
     }
-    if actual != expected_hex.trim().to_ascii_lowercase() {
+    if verify_slices_are_equal(actual.as_bytes(), expected.as_bytes()).is_err() {
         return Err(QbError::new(
             ErrorCode::CryptoFailed,
             "plugin binary SHA-256 checksum mismatch",

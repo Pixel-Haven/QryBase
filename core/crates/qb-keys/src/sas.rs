@@ -353,6 +353,12 @@ pub fn parse_qbf1_qr(raw: &str) -> QbResult<(String, [u8; 32])> {
     let (account_id, key_b64) = rest
         .split_once(':')
         .ok_or_else(|| QbError::new(ErrorCode::InvalidArgument, "malformed QBF1 QR payload"))?;
+    if account_id.trim().is_empty() {
+        return Err(QbError::new(
+            ErrorCode::InvalidArgument,
+            "QBF1 account_id must not be empty",
+        ));
+    }
     let bytes = URL_SAFE_NO_PAD
         .decode(key_b64)
         .map_err(|_| QbError::new(ErrorCode::InvalidArgument, "invalid QBF1 public key"))?;
