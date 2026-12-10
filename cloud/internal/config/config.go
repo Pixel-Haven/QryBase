@@ -35,24 +35,25 @@ const (
 
 // Config holds validated runtime configuration for qrybase-cloud.
 type Config struct {
-	Profile            Profile
-	ListenAddr         string
-	DatabaseURL        string
-	PublicAPIOrigin    string
-	PublicShareOrigin  string
-	SigningPrivateKey  ed25519.PrivateKey
-	ClientIPMode       ClientIPMode
-	ClientIPHeader     string
-	TrustedProxyCIDRs  []netip.Prefix
-	PasswordSync       bool
-	HistorySync        bool
-	SharesEnabled      bool
-	ShareMaxLinks      int
-	ShareMaxRows       int
-	RateLimitPerMinute int
-	AccessTokenTTL     time.Duration
-	RefreshTokenTTL    time.Duration
-	StepUpWindow       time.Duration
+	Profile             Profile
+	ListenAddr          string
+	DatabaseURL         string
+	PublicAPIOrigin     string
+	PublicShareOrigin   string
+	PublicAccountOrigin string
+	SigningPrivateKey   ed25519.PrivateKey
+	ClientIPMode        ClientIPMode
+	ClientIPHeader      string
+	TrustedProxyCIDRs   []netip.Prefix
+	PasswordSync        bool
+	HistorySync         bool
+	SharesEnabled       bool
+	ShareMaxLinks       int
+	ShareMaxRows        int
+	RateLimitPerMinute  int
+	AccessTokenTTL      time.Duration
+	RefreshTokenTTL     time.Duration
+	StepUpWindow        time.Duration
 
 	// Self-hosted upstream OIDC IdP settings (optional when using bootstrap/dev mode)
 	OIDCIssuerURL     string
@@ -98,6 +99,11 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 	shareOrigin := strings.TrimRight(get("PUBLIC_SHARE_ORIGIN", apiOrigin), "/")
 	if err := validateOrigin(shareOrigin); err != nil {
 		return Config{}, fmt.Errorf("invalid PUBLIC_SHARE_ORIGIN: %w", err)
+	}
+
+	accountOrigin := strings.TrimRight(get("PUBLIC_ACCOUNT_ORIGIN", shareOrigin), "/")
+	if err := validateOrigin(accountOrigin); err != nil {
+		return Config{}, fmt.Errorf("invalid PUBLIC_ACCOUNT_ORIGIN: %w", err)
 	}
 
 	signingKey, err := parseSigningKey(get("SIGNING_ED25519_SEED_B64", ""))
@@ -146,29 +152,30 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 	}
 
 	cfg := Config{
-		Profile:            profile,
-		ListenAddr:         get("LISTEN_ADDR", ":8080"),
-		DatabaseURL:        dbURL,
-		PublicAPIOrigin:    apiOrigin,
-		PublicShareOrigin:  shareOrigin,
-		SigningPrivateKey:  signingKey,
-		ClientIPMode:       ipMode,
-		ClientIPHeader:     clientIPHeader,
-		TrustedProxyCIDRs:  trustedCIDRs,
-		PasswordSync:       passwordSync,
-		HistorySync:        historySync,
-		SharesEnabled:      sharesEnabled,
-		ShareMaxLinks:      shareMaxLinks,
-		ShareMaxRows:       shareMaxRows,
-		RateLimitPerMinute: rateLimit,
-		AccessTokenTTL:     15 * time.Minute,
-		RefreshTokenTTL:    30 * 24 * time.Hour,
-		StepUpWindow:       5 * time.Minute,
-		OIDCIssuerURL:      get("OIDC_ISSUER_URL", ""),
-		OIDCClientID:       get("OIDC_CLIENT_ID", ""),
-		OIDCClientSecret:   get("OIDC_CLIENT_SECRET", ""),
-		OIDCAdminGroupIDs:  adminGroups,
-		AllowDevAuth:       allowDevAuth,
+		Profile:             profile,
+		ListenAddr:          get("LISTEN_ADDR", ":8080"),
+		DatabaseURL:         dbURL,
+		PublicAPIOrigin:     apiOrigin,
+		PublicShareOrigin:   shareOrigin,
+		PublicAccountOrigin: accountOrigin,
+		SigningPrivateKey:   signingKey,
+		ClientIPMode:        ipMode,
+		ClientIPHeader:      clientIPHeader,
+		TrustedProxyCIDRs:   trustedCIDRs,
+		PasswordSync:        passwordSync,
+		HistorySync:         historySync,
+		SharesEnabled:       sharesEnabled,
+		ShareMaxLinks:       shareMaxLinks,
+		ShareMaxRows:        shareMaxRows,
+		RateLimitPerMinute:  rateLimit,
+		AccessTokenTTL:      15 * time.Minute,
+		RefreshTokenTTL:     30 * 24 * time.Hour,
+		StepUpWindow:        5 * time.Minute,
+		OIDCIssuerURL:       get("OIDC_ISSUER_URL", ""),
+		OIDCClientID:        get("OIDC_CLIENT_ID", ""),
+		OIDCClientSecret:    get("OIDC_CLIENT_SECRET", ""),
+		OIDCAdminGroupIDs:   adminGroups,
+		AllowDevAuth:        allowDevAuth,
 	}
 
 	return cfg, nil

@@ -48,8 +48,14 @@ pub fn complete_sql(
     tables: &[TableInfo],
     dialect: SqlDialect,
 ) -> Vec<CompletionItem> {
-    let prefix_src = src.get(..cursor_byte.min(src.len())).unwrap_or(src);
+    // Snap `cursor_byte` safely to a UTF-8 char boundary instead of falling back to full `src`.
+    let mut safe_end = cursor_byte.min(src.len());
+    while safe_end > 0 && !src.is_char_boundary(safe_end) {
+        safe_end -= 1;
+    }
+    let prefix_src = src.get(..safe_end).unwrap_or("");
     let tokens = tokenize(prefix_src, dialect);
+    let aliases = extract_table_aliases(src, dialect);
 
     // Determine the partial word being typed and the preceding non-whitespace token.
     let mut partial = "";
@@ -87,8 +93,11 @@ pub fn complete_sql(
     let mut items = Vec::new();
 
     if let Some(qual) = dot_qualifier {
+        let resolved_table = aliases.get(&qual.to_ascii_lowercase()).map(String::as_str);
         for table in tables {
-            if table.name.eq_ignore_ascii_case(qual)
+            let matches_alias = resolved_table.is_some_and(|t| table.name.eq_ignore_ascii_case(t));
+            if matches_alias
+                || table.name.eq_ignore_ascii_case(qual)
                 || table.name.starts_with(&qual.to_ascii_lowercase())
             {
                 for col in &table.columns {
@@ -145,6 +154,39 @@ pub fn complete_sql(
     items.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.label.cmp(&b.label)));
     items.truncate(25);
     items
+}
+
+fn extract_table_aliases(
+    src: &str,
+    dialect: SqlDialect,
+) -> std::collections::HashMap<String, String> {
+    let tokens = tokenize(src, dialect);
+    let non_ws: Vec<_> = tokens
+        .iter()
+        .filter(|t| !matches!(t.kind, SqlTokenKind::Whitespace | SqlTokenKind::Comment))
+        .collect();
+    let mut map = std::collections::HashMap::new();
+    let mut i = 0;
+    while i + 2 < non_ws.len() {
+        let kw = non_ws[i].slice(src);
+        if kw.eq_ignore_ascii_case("FROM") || kw.eq_ignore_ascii_case("JOIN") {
+            let tbl = non_ws[i + 1].slice(src).trim_matches(['"', '`', '[', ']']);
+            let next_tok = non_ws[i + 2];
+            if next_tok.kind == SqlTokenKind::Keyword
+                && next_tok.slice(src).eq_ignore_ascii_case("AS")
+            {
+                if i + 3 < non_ws.len() && non_ws[i + 3].kind == SqlTokenKind::Identifier {
+                    let alias = non_ws[i + 3].slice(src).trim_matches(['"', '`', '[', ']']);
+                    map.insert(alias.to_ascii_lowercase(), tbl.to_owned());
+                }
+            } else if next_tok.kind == SqlTokenKind::Identifier {
+                let alias = next_tok.slice(src).trim_matches(['"', '`', '[', ']']);
+                map.insert(alias.to_ascii_lowercase(), tbl.to_owned());
+            }
+        }
+        i += 1;
+    }
+    map
 }
 
 fn fuzzy_score(candidate: &str, query: &str) -> Option<i32> {

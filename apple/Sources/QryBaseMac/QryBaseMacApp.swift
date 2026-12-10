@@ -70,8 +70,11 @@ struct QryBaseMacApp: App {
                     .keyboardShortcut("z", modifiers: [.shift, .command])
                     .disabled(!state.canRedo)
                 Divider()
-                Button("Run Current Query") { state.runCurrentSQL() }
+                Button("Run Current Query") { state.runFirstStatementSQL() }
                     .keyboardShortcut(.return, modifiers: .command)
+                    .disabled(state.activeConnection == nil)
+                Button("Run All Statements") { state.runCurrentSQL() }
+                    .keyboardShortcut(.return, modifiers: [.shift, .command])
                     .disabled(state.activeConnection == nil)
                 Button("Beautify SQL") { state.beautifyCurrentSQL() }
                     .keyboardShortcut("i", modifiers: .command)
@@ -80,8 +83,8 @@ struct QryBaseMacApp: App {
                 Button("Toggle Left Sidebar") { state.showLeftSidebar.toggle() }
                     .keyboardShortcut("0", modifiers: .command)
                     .disabled(state.activeConnection == nil)
-                Button("Toggle Right Inspector") { state.showRightInspector.toggle() }
-                    .keyboardShortcut("r", modifiers: [.option, .command])
+                Button("Quick-Look Row Inspector") { state.showRightInspector.toggle() }
+                    .keyboardShortcut(.space, modifiers: [.option])
                     .disabled(state.activeConnection == nil)
                 Button("Data View") { state.bottomMode = .data }
                     .keyboardShortcut("[", modifiers: [.control, .command])

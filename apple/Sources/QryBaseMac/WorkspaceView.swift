@@ -333,24 +333,36 @@ struct WorkspaceView: View {
             .padding(.horizontal, 8)
 
             ForEach(filtered) { item in
-                Button {
-                    state.openSqlTab(withSQL: item.sql)
-                } label: {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Label(item.title, systemImage: "doc.text")
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(t.text)
-                            .lineLimit(1)
-                        Text(item.sql.replacingOccurrences(of: "\n", with: " "))
-                            .font(.system(size: 10, design: .monospaced))
-                            .foregroundStyle(t.muted)
-                            .lineLimit(1)
+                HStack(spacing: 4) {
+                    Button {
+                        state.openSqlTab(withSQL: item.sql)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Label(item.title, systemImage: "doc.text")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(t.text)
+                                .lineLimit(1)
+                            Text(item.sql.replacingOccurrences(of: "\n", with: " "))
+                                .font(.system(size: 10, design: .monospaced))
+                                .foregroundStyle(t.muted)
+                                .lineLimit(1)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 4)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .buttonStyle(.plain)
+
+                    Button {
+                        state.deleteSavedQuery(id: item.id)
+                    } label: {
+                        Image(systemName: "trash")
+                            .font(.system(size: 10))
+                            .foregroundStyle(t.muted)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Delete Saved Query")
                 }
-                .buttonStyle(.plain)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
             }
         }
     }
@@ -360,6 +372,16 @@ struct WorkspaceView: View {
             itemSearch.isEmpty || $0.localizedCaseInsensitiveContains(itemSearch)
         }
         return VStack(alignment: .leading, spacing: 6) {
+            if !state.queryHistory.isEmpty {
+                HStack {
+                    Spacer()
+                    Button("Clear History") { state.clearQueryHistory() }
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(t.muted)
+                        .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 10)
+            }
             if filtered.isEmpty {
                 Text("No executed queries yet")
                     .font(.system(size: 11.5))
@@ -994,7 +1016,9 @@ struct WorkspaceView: View {
 
                 Button("Beautify ⌘I") { state.beautifyCurrentSQL() }
                     .buttonStyle(NeutralOutlineButtonStyle(theme: t))
-                Button("Run Current ⌘↩") { state.runCurrentSQL() }
+                Button("Run Current ⌘↩") { state.runFirstStatementSQL() }
+                    .buttonStyle(NeutralOutlineButtonStyle(theme: t))
+                Button("Run All ⇧⌘↩") { state.runCurrentSQL() }
                     .buttonStyle(NeutralOutlineButtonStyle(theme: t))
             }
             .padding(.horizontal, 10)

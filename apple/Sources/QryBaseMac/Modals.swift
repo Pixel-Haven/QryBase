@@ -28,6 +28,18 @@ struct SelfHostServerSheet: View {
                     state.showSelfHostModal = false
                 }
                 .buttonStyle(NeutralOutlineButtonStyle(theme: t))
+
+                Spacer()
+
+                Button("Open Web Portal") {
+                    let portalURLString = state.isSelfHosted
+                        ? "\(state.cloudOrigin)/portal.html"
+                        : "https://account.qrybase.dev"
+                    if let url = URL(string: portalURLString) {
+                        NSWorkspace.shared.open(url)
+                    }
+                }
+                .buttonStyle(NeutralOutlineButtonStyle(theme: t))
             }
 
             TextField("Self-hosted origin (e.g. https://qrybase.acme.internal)", text: $customOrigin)

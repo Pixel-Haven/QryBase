@@ -4,99 +4,464 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>QryBase by PixelHaven — Query at native speed. Own the base.</title>
-  <link rel="stylesheet" href="styles.css?v=2">
+  <meta name="description" content="Open-source, clean-room native multi-engine database workbench for macOS, iOS, Linux, and Windows with self-hostable zero-knowledge Suite qb1 E2EE sync.">
+  <link rel="stylesheet" href="styles.css?v=3">
 </head>
 <body>
   <header class="topbar">
     <a class="brand" href="index.html">
       <svg width="24" height="24" viewBox="0 0 64 64" fill="none" aria-hidden="true">
-        <path d="M32 8L54 20.5L32 33L10 20.5Z" stroke="#E5E5E5" stroke-width="4.5" stroke-linejoin="round"/>
-        <path d="M10 31.5L32 44L44.5 36.8" stroke="#E5E5E5" stroke-width="4.5" stroke-linecap="round"/>
-        <path d="M10 42.5L32 55L40.5 50.2" stroke="#E5E5E5" stroke-width="4.5" stroke-linecap="round"/>
+        <path d="M32 8L54 20.5L32 33L10 20.5Z" stroke="currentColor" stroke-width="4.5" stroke-linejoin="round"/>
+        <path d="M10 31.5L32 44L44.5 36.8" stroke="currentColor" stroke-width="4.5" stroke-linecap="round"/>
+        <path d="M10 42.5L32 55L40.5 50.2" stroke="currentColor" stroke-width="4.5" stroke-linecap="round"/>
         <path d="M38 39L55 51" stroke="#22C55E" stroke-width="5.2" stroke-linecap="round"/>
       </svg>
       <span>QryBase</span>
       <span class="badge">Apache-2.0</span>
     </a>
     <nav class="nav">
-      <a href="#platforms">Native Apps</a>
+      <a href="#workbench">Workbench</a>
+      <a href="#platforms">Platforms</a>
+      <a href="#engines">Engines</a>
       <a href="#selfhost">Self-Host</a>
-      <a href="#security">Suite qb1 E2EE</a>
+      <a href="#pricing">Pricing</a>
+      <a href="docs.html">Docs</a>
       <a href="share.html">Share Viewer</a>
+      <button id="theme-toggle" class="btn btn-sm" type="button" title="Toggle Pure-Neutral Light / Dark Theme">Light Mode</button>
+      <a class="btn btn-sm btn-primary" href="portal.html">Account Portal</a>
     </nav>
   </header>
 
   <main class="container">
+    <!-- HERO -->
     <section class="hero">
-      <span class="badge">Open Source · by PixelHaven · qrybase.dev</span>
-      <h1>Query at native speed.<br>Own the base.</h1>
-      <p>
-        A clean-room, open-source native database workbench for macOS, iOS, iPadOS, Linux, and Windows.
-        Shared Rust engine, pure-neutral charcoal ergonomics, zero Electron, zero forced login, and a single-container Go + PostgreSQL 18 self-hostable E2EE sync server.
-      </p>
-      <div class="cta-row">
-        <a class="btn btn-primary" href="#selfhost">Self-Host in 2 Minutes</a>
-        <a class="btn" href="share.html">Open Share Snapshot Viewer</a>
+      <div class="hero-top">
+        <span class="badge">Open Source · Native Rust Core · by PixelHaven</span>
+        <h1>Query at native speed.<br>Own the base.</h1>
+        <p class="hero-sub">
+          A clean-room, open-source native database client for <strong>macOS, iOS, iPadOS, Linux, and Windows</strong>.
+          Pure-neutral charcoal ergonomics, non-auto-committing staged diffs, Safe Mode guardrails, local MCP &amp; AI Assistant, and a single-container Go + PostgreSQL 18 E2EE sync server you can self-host air-gapped.
+        </p>
+        <div class="cta-row">
+          <a class="btn btn-primary" href="#downloads">Download QryBase v0.1</a>
+          <a class="btn" href="portal.html">Open Account &amp; Team Portal</a>
+          <a class="btn" href="#selfhost">Self-Host in 2 Minutes</a>
+          <a class="btn" href="docs.html">Read Docs</a>
+        </div>
       </div>
-      <div class="code-box mono">
-        <span style="color:#22C55E;">●</span> qrybase query ./billing.sqlite "SELECT email, revenue FROM summary ORDER BY revenue DESC;" --safe-mode
+
+      <!-- INTERACTIVE 5-ZONE TABLEPLUS-PARITY WORKBENCH DEMO -->
+      <div id="workbench" style="margin-top: 24px;">
+        <div class="wb-controls">
+          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+            <span class="mono" style="font-size:11.5px;color:var(--qb-muted);">LIVE WORKSPACE PREVIEW · ENVIRONMENT CHROME:</span>
+            <div class="seg-group" role="tablist" aria-label="Environment Chrome">
+              <button class="seg-btn active" data-env="production" type="button">PRODUCTION</button>
+              <button class="seg-btn" data-env="staging" type="button">STAGING</button>
+              <button class="seg-btn" data-env="local" type="button">LOCAL</button>
+            </div>
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;">
+            <button id="demo-preview-sql" class="btn btn-sm" type="button">Preview Staged SQL (👁)</button>
+            <span id="demo-safe-pill" class="badge badge-danger mono">Safe Mode: GUARDED</span>
+          </div>
+        </div>
+
+        <div class="wb-frame">
+          <!-- Zone 1: Single-Row Toolbar + Wide Environment Banner -->
+          <div class="wb-toolbar">
+            <div class="wb-dots" aria-hidden="true">
+              <span class="wb-dot" style="background:#E5484D;"></span>
+              <span class="wb-dot" style="background:#D97706;"></span>
+              <span class="wb-dot" style="background:#22C55E;"></span>
+            </div>
+            <span class="mono" style="font-size:11px;color:var(--qb-muted);">◧ 🛡 ✕ 👁 ✓2 · SQL</span>
+            <div id="wb-env-banner" class="wb-banner env-production mono">
+              PRODUCTION | Pg : TLSv1.3 : PixelHaven Prod : billing : users
+            </div>
+            <span class="mono" style="font-size:11px;color:var(--qb-muted);">↻ ⌘P ◨</span>
+          </div>
+
+          <!-- Zones 2-5 -->
+          <div class="wb-body">
+            <!-- Zone 2: Vertical DB Rail -->
+            <div class="wb-rail mono">
+              <div class="wb-rail-item">def</div>
+              <div class="wb-rail-item active">bill</div>
+              <div class="wb-rail-item">ana</div>
+            </div>
+
+            <!-- Zone 3: Left Sidebar (Items | Queries | History) -->
+            <div class="wb-sidebar">
+              <div class="mono" style="font-size:10.5px;color:var(--qb-muted);margin-bottom:8px;display:flex;justify-content:space-between;">
+                <strong style="color:var(--qb-text-strong);">Items</strong>
+                <span>Queries</span>
+                <span>History</span>
+              </div>
+              <div class="wb-tree-row active-prod" id="tree-users" data-table="users">
+                <span>⌄ users</span><span class="mono" style="font-size:10px;opacity:0.85;">6</span>
+              </div>
+              <div class="wb-col-row mono"><span>🔑 id</span><span>uuid</span></div>
+              <div class="wb-col-row mono"><span>&nbsp;&nbsp;&nbsp;name</span><span>text</span></div>
+              <div class="wb-col-row mono"><span>&nbsp;&nbsp;&nbsp;role</span><span>text</span></div>
+              <div class="wb-col-row mono"><span>&nbsp;&nbsp;&nbsp;email</span><span>text</span></div>
+              <div class="wb-col-row mono" style="margin-bottom:6px;"><span>&nbsp;&nbsp;&nbsp;status</span><span>text</span></div>
+
+              <div class="wb-tree-row" id="tree-orders" data-table="orders">
+                <span>▸ orders</span><span class="mono" style="font-size:10px;color:var(--qb-muted);">3</span>
+              </div>
+              <div class="wb-tree-row" id="tree-invoices" data-table="invoices">
+                <span>▸ invoices</span><span class="mono" style="font-size:10px;color:var(--qb-muted);">42</span>
+              </div>
+              <div class="wb-tree-row" id="tree-audit" data-table="audit_logs">
+                <span>▸ audit_logs</span><span class="mono" style="font-size:10px;color:var(--qb-muted);">1.8k</span>
+              </div>
+            </div>
+
+            <!-- Zone 4: Center Canvas -->
+            <div class="wb-center">
+              <div class="wb-tabbar">
+                <button class="wb-tab active" data-wbtab="grid" type="button" id="wb-tab-table">users ×</button>
+                <button class="wb-tab" data-wbtab="sql" type="button">SQL Query ×</button>
+              </div>
+
+              <div id="wb-view-grid" class="wb-grid-area">
+                <table class="qb-grid" id="demo-grid-table">
+                  <thead>
+                    <tr>
+                      <th>#</th>
+                      <th>id</th>
+                      <th>name</th>
+                      <th>role</th>
+                      <th>email</th>
+                      <th>verified_at</th>
+                      <th>status</th>
+                    </tr>
+                  </thead>
+                  <tbody id="demo-grid-body"></tbody>
+                </table>
+              </div>
+
+              <div id="wb-view-sql" style="display:none;flex:1;flex-direction:column;">
+                <pre id="demo-sql-editor" class="code-box mono" style="border:0;border-radius:0;flex:1;background:var(--qb-canvas);">SELECT u.email, count(o.id) AS orders, sum(o.total_cents) AS revenue
+FROM users u
+JOIN orders o ON o.customer_id = u.id
+WHERE o.status = 'paid'
+GROUP BY u.email
+ORDER BY revenue DESC;</pre>
+                <div style="background:var(--qb-toolbar);border-top:1px solid var(--qb-border);border-bottom:1px solid var(--qb-border);padding:6px 10px;display:flex;justify-content:space-between;align-items:center;">
+                  <span class="mono" style="font-size:11px;color:var(--qb-muted);">3 rows in 1.2 ms · Safe Mode active</span>
+                  <div style="display:flex;gap:6px;">
+                    <button id="demo-beautify" class="btn btn-sm" type="button">Beautify ⌘I</button>
+                    <button id="demo-run-sql" class="btn btn-sm btn-primary" type="button">Run Current ⌘↩</button>
+                  </div>
+                </div>
+                <table class="qb-grid">
+                  <thead><tr><th>#</th><th>email</th><th>orders</th><th>revenue</th></tr></thead>
+                  <tbody>
+                    <tr><td class="null">1</td><td>maya@pixelhaven.dev</td><td>12</td><td>184200</td></tr>
+                    <tr><td class="null">2</td><td>liam@pixelhaven.dev</td><td>7</td><td>96500</td></tr>
+                    <tr><td class="null">3</td><td>sora@pixelhaven.dev</td><td>4</td><td>54000</td></tr>
+                  </tbody>
+                </table>
+              </div>
+
+              <div class="wb-footer mono">
+                <span><strong style="color:var(--qb-text-strong);">[ Data ]</strong> &nbsp;Structure &nbsp;Index &nbsp;+ Row</span>
+                <span id="wb-footer-status" style="color:var(--qb-stg-accent);">2 pending changes (1 edit, 1 insert) · ⌘S to commit</span>
+                <span>Export · Columns · Filters</span>
+              </div>
+            </div>
+
+            <!-- Zone 5: Right Inspector -->
+            <div class="wb-inspector mono">
+              <div style="font-size:10.5px;color:var(--qb-muted);margin-bottom:10px;display:flex;justify-content:space-between;">
+                <strong style="color:var(--qb-text-strong);">Details</strong>
+                <span>Assistant</span>
+              </div>
+              <div class="wb-field">
+                <div class="wb-field-label">table</div>
+                <div class="wb-field-val" id="insp-table">users</div>
+              </div>
+              <div class="wb-field">
+                <div class="wb-field-label">role (staged)</div>
+                <div class="wb-field-val" style="background:var(--qb-diff-edit);">principal</div>
+              </div>
+              <div class="wb-field">
+                <div class="wb-field-label">data_size</div>
+                <div class="wb-field-val">16 KB</div>
+              </div>
+              <div class="wb-field">
+                <div class="wb-field-label">index_size</div>
+                <div class="wb-field-val">48 KB</div>
+              </div>
+              <div class="wb-field">
+                <div class="wb-field-label">e2ee_sync</div>
+                <div class="wb-field-val" style="color:var(--qb-emerald);">Suite qb1 · Verified</div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div id="demo-sql-preview-box" class="card" style="display:none;margin-top:12px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+            <strong class="mono" style="font-size:12.5px;">SQL Preview (👁) &amp; Safe Mode Assessment — Never Auto-Commits</strong>
+            <button id="demo-close-preview" class="btn btn-sm" type="button">Close</button>
+          </div>
+          <pre class="code-box mono">BEGIN;
+UPDATE "public"."users" SET "role" = 'principal' WHERE "id" = '019ae6e3-4f90';
+INSERT INTO "public"."users" ("id", "name", "role", "email", "status")
+  VALUES ('019ae6e7-2c10', 'Ari Patel', 'member', 'ari@pixelhaven.dev', 'active');
+COMMIT;</pre>
+        </div>
+      </div>
+
+      <!-- PERFORMANCE METRICS STRIP -->
+      <div class="metrics-bar">
+        <div class="metric-card">
+          <div class="metric-val mono">6.6 MB</div>
+          <div class="metric-label">Standalone native macOS app binary</div>
+        </div>
+        <div class="metric-card">
+          <div class="metric-val mono">&lt; 350 ms</div>
+          <div class="metric-label">Cold start target — zero Electron/JVM</div>
+        </div>
+        <div class="metric-card">
+          <div class="metric-val mono">20 Crates</div>
+          <div class="metric-label">Unified clean-room Rust engine</div>
+        </div>
+        <div class="metric-card">
+          <div class="metric-val mono">Suite qb1</div>
+          <div class="metric-label">Zero-knowledge HPKE + AES-256-GCM</div>
+        </div>
       </div>
     </section>
 
-    <section id="platforms" style="margin-top:48px;">
-      <h2>100% Native Across All 5 Platforms — One Rust Core</h2>
+    <!-- PLATFORMS -->
+    <section id="platforms" class="section">
+      <div class="section-head">
+        <div>
+          <h2>100% Native Across All 5 Platforms</h2>
+          <p>One shared Rust core (<code>qrybase-core</code>) powers thin, strictly native UI shells on every OS—no Electron, no WebView data grids, no duplicated drivers.</p>
+        </div>
+      </div>
       <div class="grid">
         <div class="card">
-          <h3>macOS (Swift 6 · AppKit/SwiftUI)</h3>
-          <p>6.6 MB standalone Apple Silicon &amp; Intel binary linked directly to <code>libqb_ffi.a</code> with TablePlus keybindings &amp; Touch ID Safe Mode.</p>
+          <h3>macOS · Swift 6 + AppKit/SwiftUI</h3>
+          <p>Statically linked to <code>libqb_ffi.a</code> with TablePlus default keybindings (<code>⌘P</code>, <code>⌘K</code>, <code>⌘E</code>, <code>⌘S</code>, <code>⌘I</code>, <code>⌘↩</code>), pure-neutral Dark &amp; Light themes, and 1-click TablePlus <code>Connections.plist</code> import.</p>
         </div>
         <div class="card">
-          <h3>Linux (Rust · GTK 4 + libadwaita)</h3>
-          <p>Direct Cargo crate linking to <code>qrybase-core</code>, Wayland-native, Secret Service vault, Flatpak packaging.</p>
+          <h3>Linux · Rust + GTK 4 + libadwaita</h3>
+          <p>Directly links <code>qrybase-core</code> Cargo crates with zero FFI marshaling overhead, Wayland-native rendering, Secret Service integration, and Flathub Flatpak packaging.</p>
         </div>
         <div class="card">
-          <h3>Windows (C# · WinUI 3 Native AOT)</h3>
-          <p>AOT-compiled WinUI 3 shell speaking zero-copy C ABI to <code>qb_ffi.dll</code> with Credential Manager &amp; Windows Hello.</p>
+          <h3>Windows · C# + WinUI 3 Native AOT</h3>
+          <p>Ahead-of-time compiled WinUI 3 workbench speaking zero-copy C ABI to <code>qb_ffi.dll</code> with MSIX packaging and <code>qrybase://</code> protocol support.</p>
         </div>
         <div class="card">
-          <h3>iOS &amp; iPadOS (SwiftUI)</h3>
-          <p>Universal mobile workbench sharing <code>QryBaseKit</code> over the same Rust core with touch cards &amp; Face ID.</p>
+          <h3>iOS &amp; iPadOS + CLI &amp; MCP Server</h3>
+          <p>Universal SwiftUI mobile workbench over <code>QryBaseKit</code>, plus headless <code>qrybase</code> CLI and local Safe-Mode-gated JSON-RPC 2.0 MCP server for coding agents.</p>
         </div>
       </div>
     </section>
 
-    <section id="security" style="margin-top:48px;">
-      <h2>Zero-Knowledge Suite <code class="mono">qb1</code> E2EE</h2>
+    <!-- ENGINES MATRIX -->
+    <section id="engines" class="section">
+      <div class="section-head">
+        <div>
+          <h2>Built-In Engines &amp; Signed Tier-2 Plugin ABI</h2>
+          <p>Tier-1 engines compile directly into <code>qrybase-core</code>; Tier-2 plugins run out-of-process over <code>PluginProtocol v1</code> verified offline with Ed25519 + SHA-256.</p>
+        </div>
+        <div class="seg-group" role="tablist" aria-label="Engine Filter">
+          <button class="seg-btn active" data-engine-filter="all" type="button">All</button>
+          <button class="seg-btn" data-engine-filter="tier1" type="button">Tier-1 Built-In</button>
+          <button class="seg-btn" data-engine-filter="tier2" type="button">Tier-2 Plugins</button>
+        </div>
+      </div>
+      <div class="engine-pills" id="engine-pills">
+        <span class="engine-pill" data-tier="tier1"><span class="engine-dot" style="background:#3B82F6;"></span>PostgreSQL 18 / CockroachDB / Supabase / Neon</span>
+        <span class="engine-pill" data-tier="tier1"><span class="engine-dot" style="background:#22C55E;"></span>SQLite / LibSQL / Turso</span>
+        <span class="engine-pill" data-tier="tier1"><span class="engine-dot" style="background:#EF4444;"></span>Redis &amp; Valkey (RESP2)</span>
+        <span class="engine-pill" data-tier="tier1"><span class="engine-dot" style="background:#EA580C;"></span>MySQL &amp; MariaDB</span>
+        <span class="engine-pill" data-tier="tier1"><span class="engine-dot" style="background:#EAB308;"></span>DuckDB</span>
+        <span class="engine-pill" data-tier="tier1"><span class="engine-dot" style="background:#A855F7;"></span>Microsoft SQL Server</span>
+        <span class="engine-pill" data-tier="tier1"><span class="engine-dot" style="background:#F59E0B;"></span>ClickHouse</span>
+        <span class="engine-pill" data-tier="tier1"><span class="engine-dot" style="background:#10B981;"></span>MongoDB</span>
+        <span class="engine-pill" data-tier="tier1"><span class="engine-dot" style="background:#06B6D4;"></span>Cassandra &amp; ScyllaDB</span>
+        <span class="engine-pill" data-tier="tier2"><span class="engine-dot" style="background:#8E8E93;"></span>Oracle Database (Plugin)</span>
+        <span class="engine-pill" data-tier="tier2"><span class="engine-dot" style="background:#8E8E93;"></span>Snowflake (Plugin)</span>
+        <span class="engine-pill" data-tier="tier2"><span class="engine-dot" style="background:#8E8E93;"></span>Google BigQuery &amp; Spanner (Plugin)</span>
+        <span class="engine-pill" data-tier="tier2"><span class="engine-dot" style="background:#8E8E93;"></span>AWS DynamoDB &amp; Redshift (Plugin)</span>
+        <span class="engine-pill" data-tier="tier2"><span class="engine-dot" style="background:#8E8E93;"></span>Elasticsearch / OpenSearch (Plugin)</span>
+        <span class="engine-pill" data-tier="tier2"><span class="engine-dot" style="background:#8E8E93;"></span>Apache Kafka &amp; Neo4j (Plugin)</span>
+        <span class="engine-pill" data-tier="tier2"><span class="engine-dot" style="background:#8E8E93;"></span>Cloudflare D1 / Qdrant (Plugin)</span>
+      </div>
+    </section>
+
+    <!-- SECURITY & E2EE -->
+    <section id="security" class="section">
+      <div class="section-head">
+        <div>
+          <h2>Zero-Knowledge Suite <code class="mono">qb1</code> &amp; Safe Mode</h2>
+          <p>Your database passwords, SSH private keys, and query history never leave your devices in plaintext—even on PixelHaven Managed Cloud.</p>
+        </div>
+      </div>
       <div class="grid">
         <div class="card">
           <h3>Destination-Bound Envelopes</h3>
-          <p>Passwords and SSH keys are sealed with AES-256-GCM + ISO 7816-4 bucket padding bound to exact host, port, TLS, and SSH route.</p>
+          <p>Secrets are sealed with <code>AES-256-GCM</code> + ISO 7816-4 bucket padding bound to exact host, port, TLS mode, and SSH route so a compromised server cannot redirect credentials.</p>
         </div>
         <div class="card">
-          <h3>Non-Auto-Committing Diffs</h3>
-          <p>Grid edits stage locally (amber/crimson/emerald) until explicit SQL Preview (<code>👁</code>) and atomic <code>⌘S</code> commit with Safe Mode guardrails.</p>
+          <h3>DPoP + Rotating Refresh Tokens</h3>
+          <p>Every sync write requires a device-signed Ed25519 DPoP proof; refresh token replay revokes the entire token family immediately.</p>
         </div>
         <div class="card">
-          <h3>DPoP + Ed25519 Entitlements</h3>
-          <p>Every sync write is DPoP-bound to the device's hardware-protected signing key; self-hosted servers sign their own Ed25519 JWKS.</p>
+          <h3>Safe Mode (Off · Alert · Guarded)</h3>
+          <p>Multi-statement SQL splitter inspects every statement before execution—blocking piggybacked <code>DROP</code>/<code>DELETE</code> mutations across the GUI, CLI, and MCP server.</p>
+        </div>
+        <div class="card">
+          <h3>Read-Only Share Snapshots</h3>
+          <p>Share SQL + result tables up to 8 MiB with Argon2id password protection, expiry, revocation (<code>410 Gone</code>), and zero auto-execution in <a href="share.html">share.qrybase.dev</a>.</p>
         </div>
       </div>
     </section>
 
-    <section id="selfhost" style="margin-top:48px;">
-      <h2>Self-Host <code class="mono">qrybase-cloud</code> (Air-Gappable)</h2>
-      <p style="color:var(--qb-muted);font-size:14px;">
-        Single distroless Go binary + PostgreSQL 18 container (<code>PROFILE=selfhosted</code>). Zero runtime calls to <code>*.qrybase.dev</code>.
-      </p>
-      <pre class="code-box mono">cd cloud/deploy
+    <!-- SELF-HOST QUICKSTART -->
+    <section id="selfhost" class="section">
+      <div class="section-head">
+        <div>
+          <h2>Self-Host <code class="mono">qrybase-cloud</code> in 2 Minutes</h2>
+          <p>The exact same Go + PostgreSQL 18 modular monolith powers PixelHaven Cloud and air-gapped enterprise VPCs. Switch server origins at runtime with zero rebuilds.</p>
+        </div>
+        <div class="seg-group" role="tablist" aria-label="Self-Host Deploy Mode">
+          <button class="seg-btn active" data-deploy-tab="compose" type="button">Docker Compose</button>
+          <button class="seg-btn" data-deploy-tab="helm" type="button">Kubernetes Helm</button>
+          <button class="seg-btn" data-deploy-tab="cli" type="button">CLI &amp; MCP</button>
+        </div>
+      </div>
+
+      <div class="code-wrap">
+        <button id="copy-deploy-btn" class="btn btn-sm copy-btn" type="button">Copy</button>
+        <pre id="deploy-code" class="code-box mono">cd cloud/deploy
 cp .env.example .env
-docker compose up -d --wait
-docker compose exec qrybase-cloud /qrybase-cloud bootstrap</pre>
+# Set SIGNING_ED25519_SEED_B64 and POSTGRES_PASSWORD in .env
+docker compose up -d --build --wait
+docker compose exec qrybase-cloud /qrybase-cloud bootstrap --email admin@acme.internal</pre>
+      </div>
+    </section>
+
+    <!-- PRICING & HOSTING MODEL -->
+    <section id="pricing" class="section">
+      <div class="section-head">
+        <div>
+          <h2>Open Source Client · Honest Cloud · Free Self-Hosting</h2>
+          <p>Use QryBase offline free forever, self-host the open-source server inside your VPC, or let PixelHaven manage zero-knowledge E2EE Sync &amp; Team Libraries for you.</p>
+        </div>
+      </div>
+      <div class="grid">
+        <div class="card">
+          <span class="badge badge-neutral">Local / Offline</span>
+          <div class="price-num mono">$0<span> / forever</span></div>
+          <p>Zero login, zero telemetry, zero limits on local connections.</p>
+          <ul class="check-list">
+            <li>All native desktop &amp; mobile apps</li>
+            <li>Staged diffs, SQL Preview &amp; Safe Mode</li>
+            <li>TablePlus 1-click import &amp; SQL/CSV export</li>
+            <li>BYOK AI Assistant &amp; local MCP server</li>
+          </ul>
+          <a class="btn" style="width:100%;" href="#downloads">Download Free</a>
+        </div>
+
+        <div class="card card-featured">
+          <span class="badge">QryBase Cloud · Pro</span>
+          <div class="price-num mono">$9<span> / month</span></div>
+          <p>Managed zero-knowledge E2EE sync across up to 3 devices.</p>
+          <ul class="check-list">
+            <li>Suite qb1 E2EE sync (connections &amp; secrets)</li>
+            <li>Compare &amp; Sync, Data Rewind, Query Insights</li>
+            <li>Hosted Share Links (share.qrybase.dev)</li>
+            <li>Encrypted .qrybase archives &amp; env-var refs</li>
+          </ul>
+          <a class="btn btn-primary" style="width:100%;" href="portal.html">Start in Portal</a>
+        </div>
+
+        <div class="card">
+          <span class="badge">QryBase Cloud · Team</span>
+          <div class="price-num mono">$15<span> / seat / mo</span></div>
+          <p>Shared encrypted Team Libraries, RBAC, and audit trails.</p>
+          <ul class="check-list">
+            <li>Everything in Pro + Team Library scopes</li>
+            <li>Role-based access &amp; seat management</li>
+            <li>Key rotation &amp; member offboarding stop-states</li>
+            <li>Team Catalog &amp; priority engineering support</li>
+          </ul>
+          <a class="btn" style="width:100%;" href="portal.html">Create Team</a>
+        </div>
+
+        <div class="card">
+          <span class="badge">Self-Hosted · Apache-2.0</span>
+          <div class="price-num mono">$0<span> / your infra</span></div>
+          <p>Run <code>qrybase-cloud</code> on Docker or Kubernetes, 100% air-gapped.</p>
+          <ul class="check-list">
+            <li>Unlimited devices &amp; unlimited seats</li>
+            <li>Your own OIDC IdP (Keycloak, Okta, Entra ID)</li>
+            <li>Self-signed Ed25519 entitlements (all 12 codes)</li>
+            <li>Zero runtime calls to *.qrybase.dev</li>
+          </ul>
+          <a class="btn" style="width:100%;" href="docs.html#self-hosting">Self-Host Guide</a>
+        </div>
+      </div>
+    </section>
+
+    <!-- DOWNLOADS -->
+    <section id="downloads" class="section">
+      <div class="section-head">
+        <div>
+          <h2>Download &amp; Build QryBase</h2>
+          <p>Native artifacts across every desktop &amp; mobile OS, built directly from this Apache-2.0 monorepo.</p>
+        </div>
+      </div>
+      <div class="grid">
+        <div class="card">
+          <h3>macOS 14+ (Apple Silicon &amp; Intel)</h3>
+          <p style="margin-bottom:10px;">Standalone <code>QryBase.app</code> statically linked to <code>libqb_ffi.a</code>.</p>
+          <pre class="code-box mono" style="font-size:11.5px;">./apple/Scripts/bundle-macos-app.sh
+open apple/dist/QryBase.app</pre>
+        </div>
+        <div class="card">
+          <h3>Linux (GTK 4 + libadwaita)</h3>
+          <p style="margin-bottom:10px;">Wayland-native workbench &amp; Flathub Flatpak manifest.</p>
+          <pre class="code-box mono" style="font-size:11.5px;">cd linux
+cargo build --release</pre>
+        </div>
+        <div class="card">
+          <h3>Windows 10/11 (WinUI 3 AOT)</h3>
+          <p style="margin-bottom:10px;">Native AOT executable over <code>qb_ffi.dll</code> + MSIX.</p>
+          <pre class="code-box mono" style="font-size:11.5px;">cargo build --release -p qb-ffi
+dotnet build windows/QryBase.App</pre>
+        </div>
+        <div class="card">
+          <h3>CLI &amp; Local MCP Server</h3>
+          <p style="margin-bottom:10px;">Headless PostgreSQL/SQLite query runner &amp; stdio MCP.</p>
+          <pre class="code-box mono" style="font-size:11.5px;">cargo build --release -p qb-cli
+./target/release/qrybase --help</pre>
+        </div>
+      </div>
     </section>
   </main>
 
   <footer class="footer">
-    QryBase · Apache-2.0 Open Source by PixelHaven (<a href="https://qrybase.dev" style="color:var(--qb-emerald);text-decoration:none;">qrybase.dev</a>)
+    <div class="footer-inner">
+      <div><strong>QryBase</strong> · Clean-Room Apache-2.0 Open Source by <strong>PixelHaven</strong> (<a href="index.html">qrybase.dev</a>)</div>
+      <div class="footer-links">
+        <a href="docs.html">Documentation</a>
+        <a href="portal.html">Account Portal</a>
+        <a href="share.html">Share Viewer</a>
+        <a href="docs.html#self-hosting">Self-Host Guide</a>
+      </div>
+    </div>
   </footer>
+
+  <script src="site.js?v=3"></script>
 </body>
 </html>

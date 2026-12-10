@@ -11,11 +11,12 @@ import (
 	"github.com/pixelhaven/qrybase/cloud/internal/config"
 )
 
-func TestShareCORSMiddleware(t *testing.T) {
+func TestShareAndPortalCORSMiddleware(t *testing.T) {
 	cfg := config.Config{
-		PublicAPIOrigin:   "https://api.qrybase.dev",
-		PublicShareOrigin: "https://share.qrybase.dev",
-		ClientIPMode:      config.ClientIPModeNone,
+		PublicAPIOrigin:     "https://api.qrybase.dev",
+		PublicShareOrigin:   "https://share.qrybase.dev",
+		PublicAccountOrigin: "https://account.qrybase.dev",
+		ClientIPMode:        config.ClientIPModeNone,
 	}
 	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
 	limiter := NewRateLimiter(100, time.Minute)
@@ -23,7 +24,7 @@ func TestShareCORSMiddleware(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 	}))
 
-	// 1. Allowed preflight from PUBLIC_SHARE_ORIGIN
+	// 1. Allowed preflight from PUBLIC_SHARE_ORIGIN on /v2/shared/*
 	req := httptest.NewRequest(http.MethodOptions, "/v2/shared/abc123", nil)
 	req.Header.Set("Origin", "https://share.qrybase.dev")
 	rec := httptest.NewRecorder()
@@ -47,12 +48,24 @@ func TestShareCORSMiddleware(t *testing.T) {
 		t.Fatalf("expected empty ACAO for disallowed origin, got %q", got)
 	}
 
-	// 3. Authenticated sync routes must NEVER emit CORS headers
+	// 3. Share origin must NOT get CORS on authenticated /v2/sync routes
 	req = httptest.NewRequest(http.MethodGet, "/v2/sync/scopes", nil)
 	req.Header.Set("Origin", "https://share.qrybase.dev")
 	rec = httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	if got := rec.Header().Get("Access-Control-Allow-Origin"); got != "" {
-		t.Fatalf("expected no CORS on /v2/sync routes, got %q", got)
+		t.Fatalf("expected no CORS on /v2/sync for share origin, got %q", got)
+	}
+
+	// 4. Configured PUBLIC_ACCOUNT_ORIGIN gets strict CORS on portal /v2/* and /oauth/token routes
+	req = httptest.NewRequest(http.MethodOptions, "/v2/me", nil)
+	req.Header.Set("Origin", "https://account.qrybase.dev")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("expected 204 for portal preflight, got %d", rec.Code)
+	}
+	if got := rec.Header().Get("Access-Control-Allow-Origin"); got != "https://account.qrybase.dev" {
+		t.Fatalf("unexpected portal ACAO header: %q", got)
 	}
 }

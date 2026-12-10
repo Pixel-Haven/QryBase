@@ -158,20 +158,49 @@ func (sr *statusRecorder) WriteHeader(code int) {
 	sr.ResponseWriter.WriteHeader(code)
 }
 
-// applyShareCORS sets strict CORS headers on public snapshot viewer routes (/v2/shared/*)
-// only for the configured PUBLIC_SHARE_ORIGIN (or PUBLIC_API_ORIGIN). Returns true if an
-// OPTIONS preflight request was handled directly.
-func applyShareCORS(w http.ResponseWriter, r *http.Request, cfg config.Config) bool {
-	if !strings.HasPrefix(r.URL.Path, "/v2/shared/") {
+// applyCORS enforces strict origin-matched CORS headers:
+//   - /v2/shared/* allows PUBLIC_SHARE_ORIGIN, PUBLIC_ACCOUNT_ORIGIN, and PUBLIC_API_ORIGIN
+//   - Account Portal API/OAuth routes allow ONLY PUBLIC_ACCOUNT_ORIGIN (never wildcard *)
+//
+// Returns true if an OPTIONS preflight request was handled directly.
+func applyCORS(w http.ResponseWriter, r *http.Request, cfg config.Config) bool {
+	origin := strings.TrimRight(strings.TrimSpace(r.Header.Get("Origin")), "/")
+	if origin == "" && r.Method != http.MethodOptions {
 		return false
 	}
-	origin := strings.TrimRight(strings.TrimSpace(r.Header.Get("Origin")), "/")
-	allowed := origin != "" && (origin == cfg.PublicShareOrigin || origin == cfg.PublicAPIOrigin)
+
+	isShareRoute := strings.HasPrefix(r.URL.Path, "/v2/shared/")
+	isPortalRoute := strings.HasPrefix(r.URL.Path, "/v2/") ||
+		strings.HasPrefix(r.URL.Path, "/oauth/") ||
+		strings.HasPrefix(r.URL.Path, "/.well-known/") ||
+		r.URL.Path == "/bootstrap/redeem" ||
+		r.URL.Path == "/healthz" ||
+		r.URL.Path == "/readyz"
+
+	if !isShareRoute && !isPortalRoute {
+		return false
+	}
+
+	var allowed bool
+	if isShareRoute {
+		allowed = origin != "" && (origin == cfg.PublicShareOrigin ||
+			origin == cfg.PublicAccountOrigin ||
+			origin == cfg.PublicAPIOrigin)
+	} else {
+		allowed = origin != "" && cfg.PublicAccountOrigin != "" && origin == cfg.PublicAccountOrigin
+	}
+
 	w.Header().Add("Vary", "Origin")
 	if allowed {
 		w.Header().Set("Access-Control-Allow-Origin", origin)
-		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, X-Share-Password")
+		if isShareRoute {
+			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, X-Share-Password")
+		} else {
+			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PATCH, PUT, DELETE, OPTIONS")
+			w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, Idempotency-Key, If-None-Match, DPoP, X-Share-Password")
+			w.Header().Set("Access-Control-Expose-Headers", "ETag, Retry-After")
+		}
 		w.Header().Set("Access-Control-Max-Age", "600")
 	}
 	if r.Method == http.MethodOptions {
@@ -185,7 +214,7 @@ func applyShareCORS(w http.ResponseWriter, r *http.Request, cfg config.Config) b
 	return false
 }
 
-// Middleware wraps an http.Handler with structured JSON access logging, public-share CORS, and rate limiting.
+// Middleware wraps an http.Handler with structured JSON access logging, strict CORS, and rate limiting.
 // Never logs Authorization, DPoP, X-Share-Password, cookies, or query strings containing codes/tokens.
 func Middleware(logger *slog.Logger, cfg config.Config, limiter *RateLimiter, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -206,7 +235,7 @@ func Middleware(logger *slog.Logger, cfg config.Config, limiter *RateLimiter, ne
 		}
 
 		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
-		if !applyShareCORS(rec, r, cfg) {
+		if !applyCORS(rec, r, cfg) {
 			next.ServeHTTP(rec, r)
 		}
 

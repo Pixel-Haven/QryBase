@@ -13,6 +13,7 @@ config:
   profile: selfhosted
   publicApiOrigin: "https://qrybase.acme.internal"
   publicShareOrigin: "https://share.qrybase.acme.internal"
+  publicAccountOrigin: "https://account.qrybase.acme.internal"
   clientIpMode: "xff"
   trustedProxyCidrs: "10.0.0.0/8,172.16.0.0/12"
   policyPasswordSync: true

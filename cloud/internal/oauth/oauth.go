@@ -33,13 +33,14 @@ var (
 	ErrRefreshReuse       = errors.New("refresh token reuse detected; token family revoked")
 )
 
-// PublicClients lists the native QryBase public PKCE OAuth2 client IDs.
+// PublicClients lists the native and web portal QryBase public PKCE OAuth2 client IDs.
 var PublicClients = []string{
 	"qrybase-macos",
 	"qrybase-ios",
 	"qrybase-linux",
 	"qrybase-windows",
 	"qrybase-cli",
+	"qrybase-portal",
 }
 
 // Service manages OAuth 2.0 discovery, authorization codes, and rotating refresh tokens.
@@ -92,7 +93,7 @@ func (s *Service) ValidateAuthorizeParams(clientID, redirectURI, scope, state, c
 	if !slices.Contains(PublicClients, clientID) {
 		return ErrInvalidClient
 	}
-	if !isAllowedRedirectURI(clientID, redirectURI) {
+	if !isAllowedRedirectURI(clientID, redirectURI, s.cfg.PublicAccountOrigin) {
 		return ErrInvalidRedirectURI
 	}
 	if strings.TrimSpace(scope) == "" || len(state) < 8 {
@@ -409,7 +410,7 @@ func (s *Service) Revoke(ctx context.Context, rawToken string, ip *netip.Addr) e
 	return nil
 }
 
-func isAllowedRedirectURI(clientID, raw string) bool {
+func isAllowedRedirectURI(clientID, raw, accountOrigin string) bool {
 	u, err := url.Parse(raw)
 	if err != nil {
 		return false
@@ -418,6 +419,16 @@ func isAllowedRedirectURI(clientID, raw string) bool {
 	case (clientID == "qrybase-macos" || clientID == "qrybase-ios") &&
 		(u.Scheme == "dev.qrybase" || u.Scheme == "qrybase"):
 		return true
+	case clientID == "qrybase-portal" && accountOrigin != "":
+		if ao, err := url.Parse(accountOrigin); err == nil &&
+			u.Scheme == ao.Scheme && strings.EqualFold(u.Host, ao.Host) {
+			return true
+		}
+		if u.Scheme == "http" {
+			host := u.Hostname()
+			return host == "127.0.0.1" || host == "::1" || host == "localhost"
+		}
+		return false
 	case u.Scheme == "http":
 		host := u.Hostname()
 		return host == "127.0.0.1" || host == "::1" || host == "localhost"

@@ -709,6 +709,29 @@ public final class QryBaseAppState: ObservableObject {
         setStatus("Saved query \"\(trimmedTitle)\"")
     }
 
+    public func deleteSavedQuery(id: String) {
+        savedQueries.removeAll { $0.id == id }
+    }
+
+    public func clearQueryHistory() {
+        queryHistory.removeAll()
+        setStatus("Cleared query history")
+    }
+
+    public func runFirstStatementSQL() {
+        guard sessionHandle != 0 else { return }
+        let dialect = activeConnection?.dialect ?? "postgres"
+        if let stmts = try? QryBaseCore.splitStatements(sqlText, dialect: dialect),
+           let first = stmts.first {
+            let saved = sqlText
+            sqlText = first.text
+            runCurrentSQL()
+            sqlText = saved
+            return
+        }
+        runCurrentSQL()
+    }
+
     // MARK: - Staged Diffs (Edit, Insert, Delete, Undo, Redo, Preview, Commit, Discard)
     public func primaryKeyColumnIndex(for tableName: String?) -> Int {
         if let tblName = tableName,

@@ -65,9 +65,11 @@ const KEYWORDS: &[&str] = &[
     "ADD",
     "ALL",
     "ALTER",
+    "ANALYZE",
     "AND",
     "AS",
     "ASC",
+    "ATTACH",
     "BEGIN",
     "BETWEEN",
     "BY",
@@ -87,6 +89,8 @@ const KEYWORDS: &[&str] = &[
     "DEFAULT",
     "DELETE",
     "DESC",
+    "DESCRIBE",
+    "DETACH",
     "DISTINCT",
     "DO",
     "DROP",
@@ -129,8 +133,12 @@ const KEYWORDS: &[&str] = &[
     "OUTER",
     "OVER",
     "PARTITION",
+    "PRAGMA",
     "PRIMARY",
+    "RECURSIVE",
     "REFERENCES",
+    "RENAME",
+    "REPLACE",
     "RETURNING",
     "REVOKE",
     "RIGHT",
@@ -140,6 +148,8 @@ const KEYWORDS: &[&str] = &[
     "SET",
     "SHOW",
     "TABLE",
+    "TEMP",
+    "TEMPORARY",
     "THEN",
     "TRANSACTION",
     "TRUE",
@@ -148,10 +158,12 @@ const KEYWORDS: &[&str] = &[
     "UNIQUE",
     "UPDATE",
     "USING",
+    "VACUUM",
     "VALUES",
     "VIEW",
     "WHEN",
     "WHERE",
+    "WINDOW",
     "WITH",
 ];
 
@@ -384,6 +396,10 @@ pub fn tokenize(src: &str, dialect: SqlDialect) -> Vec<SqlToken> {
 
 fn scan_dollar_quote(bytes: &[u8], start: usize) -> Option<usize> {
     let mut j = start + 1;
+    // PostgreSQL dollar-quote tags cannot begin with an ASCII digit (e.g. `$1` is a bind param).
+    if j < bytes.len() && bytes[j].is_ascii_digit() {
+        return None;
+    }
     while j < bytes.len() && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_') {
         j += 1;
     }
@@ -462,5 +478,19 @@ mod tests {
             .find(|t| t.kind == SqlTokenKind::StringLiteral)
             .unwrap();
         assert_eq!(rocket_tok.utf16_len, 4);
+    }
+
+    #[test]
+    fn keywords_table_is_strictly_sorted_for_binary_search() {
+        for pair in KEYWORDS.windows(2) {
+            assert!(
+                pair[0] < pair[1],
+                "KEYWORDS out of order: {} >= {}",
+                pair[0],
+                pair[1]
+            );
+        }
+        assert!(is_keyword("PRAGMA"));
+        assert!(is_keyword("REPLACE"));
     }
 }
