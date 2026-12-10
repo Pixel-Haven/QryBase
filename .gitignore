@@ -1,0 +1,79 @@
+# OS & Editor artifacts
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~
+.idea/
+.vscode/
+!.vscode/extensions.json
+!.vscode/settings.json
+
+# Secrets & local environment files (never commit!)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.mobileprovision
+*.jks
+*.keystore
+
+# Rust
+/target/
+**/target/
+**/*.rs.bk
+*.pdb
+Cargo.lock.bak
+
+# Go
+/cloud/bin/
+/cloud/dist/
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+coverage.txt
+coverage.html
+
+# Apple / Xcode
+apple/**/build/
+apple/**/DerivedData/
+apple/**/*.xcarchive
+apple/**/*.ipa
+apple/**/*.dSYM.zip
+apple/**/*.dSYM
+apple/**/xcuserdata/
+apple/**/*.moved-aside
+apple/**/*.pbxuser
+apple/**/*.mode1v3
+apple/**/*.mode2v3
+apple/**/*.perspectivev3
+
+# Windows / .NET
+windows/**/bin/
+windows/**/obj/
+windows/**/*.user
+windows/**/*.suo
+windows/.vs/
+
+# Web / Node
+web/node_modules/
+web/.next/
+web/dist/
+web/.astro/
+
+# Local data, dumps & temporary outputs
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+*.db
+*.log
+tmp/
+.tmp/
+*.iconset/
