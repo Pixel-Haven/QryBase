@@ -78,8 +78,8 @@ func (s *Service) List(ctx context.Context, accountID uuid.UUID) ([]api.Team, er
 func (s *Service) Create(ctx context.Context, accountID uuid.UUID, req api.CreateTeamRequest, ip *netip.Addr) (api.Team, error) {
 	name := strings.TrimSpace(req.Name)
 	slug := strings.ToLower(strings.TrimSpace(req.Slug))
-	if name == "" || !slugRegex.MatchString(slug) {
-		return api.Team{}, fmt.Errorf("%w: valid team name and slug are required", ErrInvalidInput)
+	if name == "" || len(name) > 120 || !slugRegex.MatchString(slug) {
+		return api.Team{}, fmt.Errorf("%w: valid team name (1..120 chars) and slug are required", ErrInvalidInput)
 	}
 
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
@@ -376,9 +376,10 @@ func (s *Service) RemoveMember(ctx context.Context, caller auth.Principal, teamI
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	var targetRole string
+	var targetAccountID uuid.UUID
 	err = tx.QueryRow(ctx, `
-		SELECT role FROM team_members WHERE team_id = $1 AND id = $2 FOR UPDATE
-	`, teamID, memberID).Scan(&targetRole)
+		SELECT role, account_id FROM team_members WHERE team_id = $1 AND id = $2 FOR UPDATE
+	`, teamID, memberID).Scan(&targetRole, &targetAccountID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrNotFound
 	}
@@ -399,6 +400,9 @@ func (s *Service) RemoveMember(ctx context.Context, caller auth.Principal, teamI
 	}
 
 	if _, err := tx.Exec(ctx, `DELETE FROM team_members WHERE team_id = $1 AND id = $2`, teamID, memberID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM sync_stopped_devices WHERE team_id = $1 AND account_id = $2`, teamID, targetAccountID); err != nil {
 		return err
 	}
 	if err := tx.Commit(ctx); err != nil {

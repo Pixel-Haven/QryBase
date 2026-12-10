@@ -41,7 +41,11 @@ impl PostgresDriver {
         database: &str,
     ) -> QbResult<Self> {
         let mut cfg = tokio_postgres::Config::new();
-        cfg.host(host).port(port).user(user).dbname(database);
+        cfg.host(host)
+            .port(port)
+            .user(user)
+            .dbname(database)
+            .connect_timeout(std::time::Duration::from_secs(10));
         if let Some(pw) = password {
             cfg.password(pw);
         }
@@ -453,35 +457,28 @@ impl<'a> FromSql<'a> for UniversalPgCell {
                 CellValue::Timestamp(format_pg_time(micros))
             }
             Type::NUMERIC => CellValue::Decimal(decode_pg_numeric(raw)?),
+            Type::INET | Type::CIDR => CellValue::Text(decode_pg_inet(raw)?),
             Type::TEXT_ARRAY | Type::VARCHAR_ARRAY => {
                 let arr = <Vec<Option<String>> as FromSql>::from_sql(ty, raw)?;
-                CellValue::Text(format_pg_array(
-                    arr.iter().map(|v| v.as_deref().unwrap_or("NULL")),
-                ))
+                CellValue::Text(format_pg_text_array(arr.iter().map(|v| v.as_deref())))
             }
             Type::INT4_ARRAY => {
                 let arr = <Vec<Option<i32>> as FromSql>::from_sql(ty, raw)?;
-                let strs: Vec<String> = arr
-                    .iter()
-                    .map(|v| v.map_or_else(|| "NULL".to_owned(), |n| n.to_string()))
-                    .collect();
-                CellValue::Text(format_pg_array(strs.iter().map(String::as_str)))
+                let strs: Vec<Option<String>> =
+                    arr.iter().map(|v| v.map(|n| n.to_string())).collect();
+                CellValue::Text(format_pg_text_array(strs.iter().map(|v| v.as_deref())))
             }
             Type::INT8_ARRAY => {
                 let arr = <Vec<Option<i64>> as FromSql>::from_sql(ty, raw)?;
-                let strs: Vec<String> = arr
-                    .iter()
-                    .map(|v| v.map_or_else(|| "NULL".to_owned(), |n| n.to_string()))
-                    .collect();
-                CellValue::Text(format_pg_array(strs.iter().map(String::as_str)))
+                let strs: Vec<Option<String>> =
+                    arr.iter().map(|v| v.map(|n| n.to_string())).collect();
+                CellValue::Text(format_pg_text_array(strs.iter().map(|v| v.as_deref())))
             }
             Type::UUID_ARRAY => {
                 let arr = <Vec<Option<uuid::Uuid>> as FromSql>::from_sql(ty, raw)?;
-                let strs: Vec<String> = arr
-                    .iter()
-                    .map(|v| v.map_or_else(|| "NULL".to_owned(), |u| u.to_string()))
-                    .collect();
-                CellValue::Text(format_pg_array(strs.iter().map(String::as_str)))
+                let strs: Vec<Option<String>> =
+                    arr.iter().map(|v| v.map(|u| u.to_string())).collect();
+                CellValue::Text(format_pg_text_array(strs.iter().map(|v| v.as_deref())))
             }
             _ => match std::str::from_utf8(raw) {
                 Ok(s) => CellValue::Text(s.to_owned()),
@@ -517,9 +514,60 @@ fn read_i64_be(raw: &[u8]) -> Result<i64, Box<dyn Error + Sync + Send>> {
     Ok(i64::from_be_bytes(bytes))
 }
 
-fn format_pg_array<'a>(items: impl Iterator<Item = &'a str>) -> String {
-    let joined: Vec<&'a str> = items.collect();
-    format!("{{{}}}", joined.join(","))
+fn format_pg_text_array<'a>(items: impl Iterator<Item = Option<&'a str>>) -> String {
+    let parts: Vec<String> = items
+        .map(|opt| match opt {
+            None => "NULL".to_owned(),
+            Some(s) => {
+                let needs_quote = s.is_empty()
+                    || s.eq_ignore_ascii_case("NULL")
+                    || s.chars()
+                        .any(|c| matches!(c, ',' | '{' | '}' | '"' | '\\') || c.is_whitespace());
+                if needs_quote {
+                    format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
+                } else {
+                    s.to_owned()
+                }
+            }
+        })
+        .collect();
+    format!("{{{}}}", parts.join(","))
+}
+
+/// Decode PostgreSQL binary `INET` / `CIDR` (`[family, bits, is_cidr, addr_len, addr...]`).
+fn decode_pg_inet(raw: &[u8]) -> Result<String, Box<dyn Error + Sync + Send>> {
+    if raw.len() < 4 {
+        return Err("truncated PostgreSQL INET header".into());
+    }
+    let family = raw[0];
+    let bits = raw[1];
+    let is_cidr = raw[2] != 0;
+    let addr_len = usize::from(raw[3]);
+    if raw.len() < 4 + addr_len {
+        return Err("truncated PostgreSQL INET address bytes".into());
+    }
+    let addr_bytes = &raw[4..4 + addr_len];
+    match (family, addr_len) {
+        (2, 4) => {
+            let ip =
+                std::net::Ipv4Addr::new(addr_bytes[0], addr_bytes[1], addr_bytes[2], addr_bytes[3]);
+            if is_cidr || bits != 32 {
+                Ok(format!("{ip}/{bits}"))
+            } else {
+                Ok(ip.to_string())
+            }
+        }
+        (3, 16) => {
+            let arr: [u8; 16] = addr_bytes.try_into()?;
+            let ip = std::net::Ipv6Addr::from(arr);
+            if is_cidr || bits != 128 {
+                Ok(format!("{ip}/{bits}"))
+            } else {
+                Ok(ip.to_string())
+            }
+        }
+        _ => Err("unsupported PostgreSQL INET address family".into()),
+    }
 }
 
 /// Convert civil days since Unix epoch (1970-01-01) to `(year, month, day)` (Howard Hinnant's algorithm).
@@ -629,7 +677,7 @@ fn decode_pg_numeric(raw: &[u8]) -> Result<String, Box<dyn Error + Sync + Send>>
         out.push('.');
         let mut frac = String::new();
         let leading_zero_groups = if weight < -1 {
-            (-weight - 1) as usize
+            ((-i32::from(weight) - 1) as usize).min(dscale / 4 + 1)
         } else {
             0
         };
@@ -687,5 +735,21 @@ mod tests {
         small.extend_from_slice(&4u16.to_be_bytes());
         small.extend_from_slice(&42u16.to_be_bytes());
         assert_eq!(decode_pg_numeric(&small).unwrap(), "0.0042");
+
+        // Binary INET IPv4 host & CIDR subnet
+        assert_eq!(
+            decode_pg_inet(&[2, 32, 0, 4, 127, 0, 0, 1]).unwrap(),
+            "127.0.0.1"
+        );
+        assert_eq!(
+            decode_pg_inet(&[2, 24, 1, 4, 10, 0, 4, 0]).unwrap(),
+            "10.0.4.0/24"
+        );
+
+        // Quoted TEXT[] formatting distinguishes SQL NULL vs string "NULL" and escapes commas/quotes
+        let arr = format_pg_text_array(
+            [Some("hello, world"), Some("NULL"), None, Some("a\"b")].into_iter(),
+        );
+        assert_eq!(arr, r#"{"hello, world","NULL",NULL,"a\"b"}"#);
     }
 }

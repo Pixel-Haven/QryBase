@@ -40,7 +40,7 @@ pub fn import_connection_url(raw: &str, name: Option<&str>) -> QbResult<Connecti
     };
 
     if matches!(engine, EngineKind::Sqlite | EngineKind::Duckdb) {
-        let path = rest.split('?').next().unwrap_or(rest).to_owned();
+        let path = percent_decode(rest.split('?').next().unwrap_or(rest));
         return Ok(ConnectionConfig {
             id: Uuid::now_v7().to_string(),
             name: name.unwrap_or("Local File DB").to_owned(),
@@ -70,20 +70,22 @@ pub fn import_connection_url(raw: &str, name: Option<&str>) -> QbResult<Connecti
         Some((u, h)) => (Some(u), h),
         None => (None, authority),
     };
-    let username = userinfo.map(|u| u.split(':').next().unwrap_or(u).to_owned());
+    let username = userinfo.map(|u| percent_decode(u.split(':').next().unwrap_or(u)));
     let (host, port) = parse_host_port(hostport, engine.default_port());
 
     let scheme_low = scheme.to_ascii_lowercase();
-    let tls_mode = if query.contains("sslmode=verify-full")
-        || matches!(scheme_low.as_str(), "rediss" | "clickhouses")
-    {
-        TlsMode::VerifyFull
-    } else if query.contains("sslmode=require") {
-        TlsMode::Require
-    } else if query.contains("sslmode=disable") {
-        TlsMode::Disable
-    } else {
-        TlsMode::Prefer
+    let sslmode = query
+        .split('&')
+        .filter_map(|pair| pair.split_once('='))
+        .find(|(k, _)| k.eq_ignore_ascii_case("sslmode"))
+        .map(|(_, v)| v.to_ascii_lowercase());
+    let tls_mode = match sslmode.as_deref() {
+        Some("verify-full") => TlsMode::VerifyFull,
+        Some("verify-ca") => TlsMode::VerifyCa,
+        Some("require") => TlsMode::Require,
+        Some("disable") => TlsMode::Disable,
+        _ if matches!(scheme_low.as_str(), "rediss" | "clickhouses") => TlsMode::VerifyFull,
+        _ => TlsMode::Prefer,
     };
 
     let environment = if host == "localhost" || host == "127.0.0.1" || host == "::1" {
@@ -95,7 +97,7 @@ pub fn import_connection_url(raw: &str, name: Option<&str>) -> QbResult<Connecti
     let database = if db_part.is_empty() {
         None
     } else {
-        Some(db_part.to_owned())
+        Some(percent_decode(db_part))
     };
 
     let display_name = name
@@ -320,11 +322,32 @@ fn find_matching_dict_end(after_open: &str) -> Option<usize> {
 }
 
 fn unescape_xml(s: &str) -> String {
-    s.replace("&amp;", "&")
-        .replace("&lt;", "<")
+    // Replace &amp; LAST so double-encoded entities like &amp;lt; become &lt; instead of <.
+    s.replace("&lt;", "<")
         .replace("&gt;", ">")
         .replace("&quot;", "\"")
         .replace("&apos;", "'")
+        .replace("&amp;", "&")
+}
+
+fn percent_decode(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let Ok(hex) = core::str::from_utf8(&bytes[i + 1..i + 3])
+            && let Ok(val) = u8::from_str_radix(hex, 16)
+        {
+            out.push(val);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 #[cfg(test)]
@@ -376,5 +399,16 @@ mod tests {
         assert_eq!(local_pg.port, 5433);
         assert_eq!(local_pg.environment, EnvironmentKind::Local);
         assert_eq!(local_pg.tls_mode, TlsMode::Prefer);
+
+        // Percent-encoded username/database and XML double-escaped entities must decode cleanly.
+        let enc_pg = import_connection_url(
+            "postgres://alice%40acme.com:p%3Ass@db.acme.internal/my%20db?sslmode=verify-ca",
+            None,
+        )
+        .unwrap();
+        assert_eq!(enc_pg.username.as_deref(), Some("alice@acme.com"));
+        assert_eq!(enc_pg.database.as_deref(), Some("my db"));
+        assert_eq!(enc_pg.tls_mode, TlsMode::VerifyCa);
+        assert_eq!(unescape_xml("A &amp;lt; B &amp; C"), "A &lt; B & C");
     }
 }

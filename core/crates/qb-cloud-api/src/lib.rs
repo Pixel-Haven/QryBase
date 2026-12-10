@@ -47,30 +47,42 @@ impl ServerOrigin {
     /// (`localhost` or `127.0.0.1`). Strips trailing slashes.
     pub fn parse(raw: &str) -> QbResult<Self> {
         let trimmed = raw.trim().trim_end_matches('/');
-        let is_https = trimmed.starts_with("https://");
-        let is_local_http = trimmed.starts_with("http://localhost")
-            || trimmed.starts_with("http://127.0.0.1")
-            || trimmed.starts_with("http://[::1]");
-
-        if !is_https && !is_local_http {
+        let Some((scheme, rest)) = trimmed.split_once("://") else {
             return Err(QbError::new(
                 ErrorCode::InvalidOrigin,
                 "server origin must use https:// (or http:// on loopback for local development)",
             ));
-        }
-
-        let rest = trimmed
-            .split_once("://")
-            .map(|(_, host_and_path)| host_and_path)
-            .unwrap_or_default();
-        if rest.is_empty() || rest.contains('/') || rest.contains('?') || rest.contains('#') {
+        };
+        if rest.is_empty()
+            || rest.contains('/')
+            || rest.contains('?')
+            || rest.contains('#')
+            || rest.contains('@')
+            || rest.chars().any(char::is_whitespace)
+        {
             return Err(QbError::new(
                 ErrorCode::InvalidOrigin,
                 "server origin must contain only scheme, host, and optional port",
             ));
         }
 
-        Ok(Self(trimmed.to_owned()))
+        let scheme_low = scheme.to_ascii_lowercase();
+        let host_low = rest.to_ascii_lowercase();
+        let is_loopback_host = host_low == "localhost"
+            || host_low.starts_with("localhost:")
+            || host_low == "127.0.0.1"
+            || host_low.starts_with("127.0.0.1:")
+            || host_low == "[::1]"
+            || host_low.starts_with("[::1]:");
+
+        if scheme_low != "https" && !(scheme_low == "http" && is_loopback_host) {
+            return Err(QbError::new(
+                ErrorCode::InvalidOrigin,
+                "server origin must use https:// (or http:// on loopback for local development)",
+            ));
+        }
+
+        Ok(Self(format!("{scheme_low}://{rest}")))
     }
 
     #[must_use]
@@ -229,6 +241,8 @@ impl CloudClient {
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let http = reqwest::Client::builder()
             .user_agent("QryBase/0.1.0")
+            .connect_timeout(std::time::Duration::from_secs(10))
+            .timeout(std::time::Duration::from_secs(30))
             .build()
             .map_err(|e| QbError::new(ErrorCode::TransportFailed, e.to_string()))?;
         Ok(Self { origin, http })
@@ -429,6 +443,25 @@ mod tests {
         );
         assert_eq!(
             ServerOrigin::parse("https://api.qrybase.dev/v2")
+                .unwrap_err()
+                .code(),
+            ErrorCode::InvalidOrigin
+        );
+        // Must reject look-alike loopback prefixes like http://localhost.evil.com
+        assert_eq!(
+            ServerOrigin::parse("http://localhost.evil.com")
+                .unwrap_err()
+                .code(),
+            ErrorCode::InvalidOrigin
+        );
+        assert_eq!(
+            ServerOrigin::parse("http://127.0.0.1.evil.com:8080")
+                .unwrap_err()
+                .code(),
+            ErrorCode::InvalidOrigin
+        );
+        assert_eq!(
+            ServerOrigin::parse("https://user:pass@api.qrybase.dev")
                 .unwrap_err()
                 .code(),
             ErrorCode::InvalidOrigin

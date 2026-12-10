@@ -177,10 +177,15 @@ final class QryBaseKitTests: XCTestCase {
         XCTAssertEqual(restoreState.currentRows.count, 6)
         restoreState.closeActiveSession()
 
-        // Theme toggle
+        // Theme toggle & strict server origin validation
         XCTAssertTrue(state.theme.isDark)
         state.isDarkMode = false
         XCTAssertFalse(state.theme.isDark)
+        XCTAssertEqual(QryBaseAppState.validateServerOrigin("https://qrybase.acme.internal/"), "https://qrybase.acme.internal")
+        XCTAssertEqual(QryBaseAppState.validateServerOrigin("http://127.0.0.1:8080"), "http://127.0.0.1:8080")
+        XCTAssertNil(QryBaseAppState.validateServerOrigin("http://localhost.evil.com"))
+        XCTAssertNil(QryBaseAppState.validateServerOrigin("javascript:alert(1)"))
+        XCTAssertNil(QryBaseAppState.validateServerOrigin("https://qrybase.acme.internal/v2"))
 
         state.closeActiveSession()
         XCTAssertEqual(state.sessionHandle, 0)

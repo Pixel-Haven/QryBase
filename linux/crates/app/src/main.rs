@@ -375,14 +375,18 @@ fn build_workspace_window(app: &adw::Application) {
         let res_buf = result_view.buffer();
         let footer_status = footer_status.clone();
         let refresh_sidebar = refresh_sidebar.clone();
+        let search = search.clone();
         run_btn.connect_clicked(move |_| {
             let (start, end) = sql_buf.bounds();
             let text = sql_buf.text(&start, &end, false).to_string();
             let mut st = state.borrow_mut();
             let assess = evaluate_safe_mode(&text, st.safe_mode, SqlDialect::Sqlite);
-            if assess.safety_class == StatementSafetyClass::Destructive {
+            if matches!(
+                assess.safety_class,
+                StatementSafetyClass::Destructive | StatementSafetyClass::MutatingWithoutWhere
+            ) {
                 res_buf.set_text(&format!(
-                    "Safe Mode blocked destructive query: {}\nUse WHERE clause or disable Safe Mode.",
+                    "Safe Mode blocked unsafe query: {}\nUse WHERE clause or disable Safe Mode.",
                     assess.reason
                 ));
                 footer_status.set_text("Blocked by Safe Mode");
@@ -396,13 +400,23 @@ fn build_workspace_window(app: &adw::Application) {
                     Ok(rs) => {
                         if rs.columns.is_empty() {
                             had_write = true;
-                            last_out = format!("OK ({} row(s) affected)", rs.affected_rows.unwrap_or(0));
+                            last_out =
+                                format!("OK ({} row(s) affected)", rs.affected_rows.unwrap_or(0));
                         } else {
                             let mut buf = Vec::new();
-                            let _ = export_result_set(&rs, ExportFormat::Markdown, "result", SqlDialect::Sqlite, &mut buf);
+                            let _ = export_result_set(
+                                &rs,
+                                ExportFormat::Markdown,
+                                "result",
+                                SqlDialect::Sqlite,
+                                &mut buf,
+                            );
                             last_out = String::from_utf8_lossy(&buf).into_owned();
                         }
-                        footer_status.set_text(&format!("{} rows in {} ms", rs.row_count, rs.execution_time_ms));
+                        footer_status.set_text(&format!(
+                            "{} rows in {} ms",
+                            rs.row_count, rs.execution_time_ms
+                        ));
                     }
                     Err(e) => {
                         last_out = format!("SQL Error: {e}");
@@ -414,10 +428,11 @@ fn build_workspace_window(app: &adw::Application) {
             if had_write {
                 st.schema = st.driver.introspect_schema().ok();
             }
+            let filter_text = search.text();
             drop(st);
             res_buf.set_text(&last_out);
             if had_write {
-                refresh_sidebar("");
+                refresh_sidebar(&filter_text);
             }
         });
     }

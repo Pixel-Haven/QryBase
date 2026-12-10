@@ -798,6 +798,33 @@ public final class QryBaseAppState: ObservableObject {
         }
     }
 
+    /// Validate and normalize a QryBase Cloud / self-hosted server origin (`https://` or loopback `http://`).
+    /// Rejects look-alike hosts like `http://localhost.evil.com`, embedded credentials, paths, queries, or fragments.
+    public static func validateServerOrigin(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let comps = URLComponents(string: trimmed),
+              let scheme = comps.scheme?.lowercased(),
+              let host = comps.host?.lowercased(),
+              !host.isEmpty,
+              comps.user == nil,
+              comps.password == nil,
+              comps.query == nil,
+              comps.fragment == nil,
+              comps.path.isEmpty || comps.path == "/" else {
+            return nil
+        }
+        let isLoopback = host == "localhost" || host == "127.0.0.1" || host == "::1"
+        guard scheme == "https" || (scheme == "http" && isLoopback) else {
+            return nil
+        }
+        let hostPart = host.contains(":") ? "[\(host)]" : host
+        if let port = comps.port {
+            return "\(scheme)://\(hostPart):\(port)"
+        }
+        return "\(scheme)://\(hostPart)"
+    }
+
     public func stageDeleteRow(rowIndex: Int) {
         guard sessionHandle != 0, rowIndex < currentRows.count, !currentColumns.isEmpty else { return }
         let pkIdx = primaryKeyColumnIndex(for: activeTable)
@@ -806,7 +833,7 @@ public final class QryBaseAppState: ObservableObject {
         var origRow: [String: String?] = [:]
         for (i, col) in currentColumns.enumerated() where i < currentRows[rowIndex].count {
             let cell = currentRows[rowIndex][i]
-            origRow[col.name] = cell.null ? nil : cell.text
+            origRow.updateValue(cell.null ? nil : cell.text, forKey: col.name)
         }
         do {
             let snap = try QryBaseCore.stageDelete(

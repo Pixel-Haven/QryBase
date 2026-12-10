@@ -174,7 +174,10 @@ func (s *Service) Create(ctx context.Context, accountID uuid.UUID, req api.Creat
 	}
 
 	var expiresAt *time.Time
-	if req.ExpiresInHours != nil && *req.ExpiresInHours > 0 {
+	if req.ExpiresInHours != nil {
+		if *req.ExpiresInHours < 1 || *req.ExpiresInHours > 8760 {
+			return api.ShareCreatedResponse{}, fmt.Errorf("%w: expires_in_hours must be between 1 and 8760", ErrInvalidInput)
+		}
 		exp := time.Now().UTC().Add(time.Duration(*req.ExpiresInHours) * time.Hour)
 		expiresAt = &exp
 	}
@@ -246,8 +249,12 @@ func (s *Service) Get(ctx context.Context, accountID, shareID uuid.UUID) (api.Sh
 
 // Update modifies mutable share properties for the owner.
 func (s *Service) Update(ctx context.Context, accountID, shareID uuid.UUID, req api.UpdateShareRequest) (api.ShareDetail, error) {
-	if _, err := s.Get(ctx, accountID, shareID); err != nil {
+	existing, err := s.Get(ctx, accountID, shareID)
+	if err != nil {
 		return api.ShareDetail{}, err
+	}
+	if existing.RevokedAt != nil {
+		return api.ShareDetail{}, ErrExpiredOrRevoked
 	}
 
 	var cleanTitle *string
@@ -276,7 +283,7 @@ func (s *Service) Update(ctx context.Context, accountID, shareID uuid.UUID, req 
 		pwHash = &h
 	}
 
-	_, err := s.pool.Exec(ctx, `
+	_, err = s.pool.Exec(ctx, `
 		UPDATE shares
 		SET title          = COALESCE($3, title),
 		    allow_download = COALESCE($4, allow_download),
@@ -380,6 +387,14 @@ func (s *Service) GetPublic(ctx context.Context, rawToken string, suppliedPasswo
 
 // Report records an abuse or leaked-secret report against a public share token.
 func (s *Service) Report(ctx context.Context, rawToken string, req api.ReportShareRequest, ip *netip.Addr) error {
+	switch req.Reason {
+	case api.Abuse, api.LeakedSecret, api.Pii, api.Other:
+	default:
+		return fmt.Errorf("%w: unsupported report reason", ErrInvalidInput)
+	}
+	if req.Details != nil && len(*req.Details) > 2000 {
+		return fmt.Errorf("%w: report details must be <= 2000 characters", ErrInvalidInput)
+	}
 	if len(rawToken) != TokenLength {
 		return ErrNotFound
 	}

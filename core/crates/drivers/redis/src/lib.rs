@@ -37,7 +37,13 @@ impl RedisDriver {
     }
 
     pub async fn connect_tcp(host: &str, port: u16, password: Option<&str>) -> QbResult<Self> {
-        let stream = TcpStream::connect((host, port)).await.map_err(|e| {
+        let stream = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            TcpStream::connect((host, port)),
+        )
+        .await
+        .map_err(|_| QbError::new(ErrorCode::TransportFailed, "redis connect timed out"))?
+        .map_err(|e| {
             QbError::new(
                 ErrorCode::TransportFailed,
                 format!("redis connect failed: {e}"),
@@ -68,7 +74,7 @@ impl RedisDriver {
             .flush()
             .await
             .map_err(|e| QbError::new(ErrorCode::TransportFailed, e.to_string()))?;
-        read_resp_value(&mut self.reader).await
+        read_resp_value(&mut self.reader, 0).await
     }
 
     /// Scan keys matching `pattern` into a native Key-Value `ColumnarResultSet` (`key`, `type`, `ttl`).
@@ -164,10 +170,21 @@ pub fn encode_resp_command(args: &[&str]) -> Vec<u8> {
     buf
 }
 
+const MAX_RESP_BULK_BYTES: usize = 64 * 1024 * 1024;
+const MAX_RESP_ARRAY_ITEMS: usize = 1_000_000;
+const MAX_RESP_DEPTH: usize = 16;
+
 fn read_resp_value<'a>(
     reader: &'a mut BufReader<TcpStream>,
+    depth: usize,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = QbResult<RespValue>> + Send + 'a>> {
     Box::pin(async move {
+        if depth > MAX_RESP_DEPTH {
+            return Err(QbError::new(
+                ErrorCode::TransportFailed,
+                "RESP nesting depth limit exceeded",
+            ));
+        }
         let mut line = String::new();
         let n = reader
             .read_line(&mut line)
@@ -202,7 +219,14 @@ fn read_resp_value<'a>(
                 if len < 0 {
                     return Ok(RespValue::Bulk(None));
                 }
-                let mut buf = vec![0u8; len as usize];
+                let byte_len = len as usize;
+                if byte_len > MAX_RESP_BULK_BYTES {
+                    return Err(QbError::new(
+                        ErrorCode::TransportFailed,
+                        "RESP bulk string exceeds 64 MiB limit",
+                    ));
+                }
+                let mut buf = vec![0u8; byte_len];
                 reader
                     .read_exact(&mut buf)
                     .await
@@ -221,9 +245,16 @@ fn read_resp_value<'a>(
                 if count <= 0 {
                     return Ok(RespValue::Array(Vec::new()));
                 }
-                let mut items = Vec::with_capacity(count as usize);
-                for _ in 0..count {
-                    items.push(read_resp_value(reader).await?);
+                let item_count = count as usize;
+                if item_count > MAX_RESP_ARRAY_ITEMS {
+                    return Err(QbError::new(
+                        ErrorCode::TransportFailed,
+                        "RESP array exceeds element limit",
+                    ));
+                }
+                let mut items = Vec::with_capacity(item_count.min(4096));
+                for _ in 0..item_count {
+                    items.push(read_resp_value(reader, depth + 1).await?);
                 }
                 Ok(RespValue::Array(items))
             }

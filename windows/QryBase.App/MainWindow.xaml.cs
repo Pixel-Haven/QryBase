@@ -207,10 +207,10 @@ public sealed partial class MainWindow : Window
         var safeJson = QryBaseCoreInterop.EvaluateSafeModeJson(sql, "alert", "sqlite");
         using var sDoc = JsonDocument.Parse(safeJson);
         var safetyClass = sDoc.RootElement.GetProperty("safety_class").GetString() ?? "";
-        if (safetyClass == "destructive")
+        if (safetyClass == "destructive" || safetyClass == "mutating_without_where")
         {
-            var reason = sDoc.RootElement.GetProperty("reason").GetString() ?? "Destructive statement";
-            ResultPreview.Text = $"Safe Mode blocked destructive query: {reason}";
+            var reason = sDoc.RootElement.GetProperty("reason").GetString() ?? "Unsafe statement without WHERE";
+            ResultPreview.Text = $"Safe Mode blocked unsafe query: {reason}";
             FooterStatus.Text = "Blocked by Safe Mode";
             return;
         }

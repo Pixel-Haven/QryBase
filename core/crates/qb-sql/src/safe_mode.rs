@@ -89,15 +89,30 @@ fn evaluate_single_statement(
         .any(|t| t.kind == SqlTokenKind::Operator && t.slice(sql) == "=");
 
     let (safety_class, reason) = match first {
-        "" | "SELECT" | "SHOW" | "DESCRIBE" | "DESC" | "VALUES" => {
+        "" | "SHOW" | "DESCRIBE" | "DESC" | "VALUES" => {
             (StatementSafetyClass::ReadOnly, "Read-only query".to_owned())
+        }
+        "SELECT" => {
+            if has_top_level_keyword(sql, &non_ws, "INTO") {
+                (
+                    StatementSafetyClass::Ddl,
+                    "SELECT INTO creates a new database table".to_owned(),
+                )
+            } else {
+                (StatementSafetyClass::ReadOnly, "Read-only query".to_owned())
+            }
         }
         "EXPLAIN" => classify_explain(sql, &non_ws, level, dialect),
         "PRAGMA" => {
-            if has_assignment {
+            let pragma_name = words.get(1).map(String::as_str).unwrap_or("");
+            let is_mutating_pragma = matches!(
+                pragma_name,
+                "WAL_CHECKPOINT" | "INCREMENTAL_VACUUM" | "OPTIMIZE" | "SHRINK_MEMORY"
+            );
+            if has_assignment || is_mutating_pragma {
                 (
                     StatementSafetyClass::Ddl,
-                    "PRAGMA assignment modifies database session or schema settings".to_owned(),
+                    "PRAGMA modifies database session, storage, or schema settings".to_owned(),
                 )
             } else {
                 (
@@ -227,17 +242,65 @@ fn classify_explain(
     )
 }
 
+fn has_top_level_keyword(sql: &str, non_ws: &[&crate::lexer::SqlToken], target: &str) -> bool {
+    let mut depth: usize = 0;
+    for tok in non_ws {
+        let s = tok.slice(sql);
+        if tok.kind == SqlTokenKind::Punctuation {
+            if s == "(" {
+                depth += 1;
+            } else if s == ")" {
+                depth = depth.saturating_sub(1);
+            }
+        } else if depth == 0 && tok.kind == SqlTokenKind::Keyword && s.eq_ignore_ascii_case(target)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn has_where_in_same_scope(
+    sql: &str,
+    non_ws: &[&crate::lexer::SqlToken],
+    start_idx: usize,
+) -> bool {
+    let mut rel_depth: usize = 0;
+    for tok in &non_ws[start_idx + 1..] {
+        let s = tok.slice(sql);
+        if tok.kind == SqlTokenKind::Punctuation {
+            if s == "(" {
+                rel_depth += 1;
+            } else if s == ")" {
+                if rel_depth == 0 {
+                    // Exited the enclosing CTE parentheses before seeing a WHERE clause.
+                    return false;
+                }
+                rel_depth -= 1;
+            }
+        } else if rel_depth == 0
+            && tok.kind == SqlTokenKind::Keyword
+            && s.eq_ignore_ascii_case("WHERE")
+        {
+            return true;
+        }
+    }
+    false
+}
+
 fn classify_cte(sql: &str, non_ws: &[&crate::lexer::SqlToken]) -> (StatementSafetyClass, String) {
+    let mut strictest = (
+        StatementSafetyClass::ReadOnly,
+        "Read-only CTE query".to_owned(),
+    );
+
     for (idx, tok) in non_ws.iter().enumerate() {
         if tok.kind != SqlTokenKind::Keyword {
             continue;
         }
-        let has_where_after = non_ws[idx + 1..]
-            .iter()
-            .any(|t| t.kind == SqlTokenKind::Keyword && t.slice(sql).eq_ignore_ascii_case("WHERE"));
-        match tok.slice(sql).to_ascii_uppercase().as_str() {
+        let candidate = match tok.slice(sql).to_ascii_uppercase().as_str() {
             "DELETE" => {
-                return if has_where_after {
+                if has_where_in_same_scope(sql, non_ws, idx) {
                     (
                         StatementSafetyClass::MutatingWithWhere,
                         "CTE executes DELETE".to_owned(),
@@ -247,10 +310,10 @@ fn classify_cte(sql: &str, non_ws: &[&crate::lexer::SqlToken]) -> (StatementSafe
                         StatementSafetyClass::Destructive,
                         "CTE executes DELETE without WHERE".to_owned(),
                     )
-                };
+                }
             }
             "UPDATE" => {
-                return if has_where_after {
+                if has_where_in_same_scope(sql, non_ws, idx) {
                     (
                         StatementSafetyClass::MutatingWithWhere,
                         "CTE executes UPDATE".to_owned(),
@@ -260,21 +323,19 @@ fn classify_cte(sql: &str, non_ws: &[&crate::lexer::SqlToken]) -> (StatementSafe
                         StatementSafetyClass::MutatingWithoutWhere,
                         "CTE executes UPDATE without WHERE".to_owned(),
                     )
-                };
+                }
             }
-            "INSERT" => {
-                return (
-                    StatementSafetyClass::MutatingWithWhere,
-                    "CTE executes INSERT".to_owned(),
-                );
-            }
-            _ => {}
+            "INSERT" => (
+                StatementSafetyClass::MutatingWithWhere,
+                "CTE executes INSERT".to_owned(),
+            ),
+            _ => continue,
+        };
+        if class_rank(candidate.0) > class_rank(strictest.0) {
+            strictest = candidate;
         }
     }
-    (
-        StatementSafetyClass::ReadOnly,
-        "Read-only CTE query".to_owned(),
-    )
+    strictest
 }
 
 #[cfg(test)]
@@ -358,5 +419,39 @@ mod tests {
             SqlDialect::Postgres,
         );
         assert_eq!(cte_del.safety_class, StatementSafetyClass::Destructive);
+
+        // Leading INSERT CTE must NOT mask trailing unguarded DELETE, and outer WHERE must NOT mask inner DELETE!
+        let cte_ins_del = evaluate_safe_mode(
+            "WITH ins AS (INSERT INTO audit VALUES (1) RETURNING id) DELETE FROM users;",
+            SafeModeLevel::Guarded,
+            SqlDialect::Postgres,
+        );
+        assert_eq!(cte_ins_del.safety_class, StatementSafetyClass::Destructive);
+
+        let cte_inner_del = evaluate_safe_mode(
+            "WITH wiped AS (DELETE FROM temp RETURNING id) SELECT * FROM users WHERE id = 1;",
+            SafeModeLevel::Guarded,
+            SqlDialect::Postgres,
+        );
+        assert_eq!(
+            cte_inner_del.safety_class,
+            StatementSafetyClass::Destructive
+        );
+
+        // SELECT INTO creates a table -> DDL, not ReadOnly!
+        let sel_into = evaluate_safe_mode(
+            "SELECT * INTO users_backup FROM users;",
+            SafeModeLevel::Guarded,
+            SqlDialect::Postgres,
+        );
+        assert_eq!(sel_into.safety_class, StatementSafetyClass::Ddl);
+
+        // Mutating SQLite PRAGMAs without `=` must also be caught.
+        let wal_ckpt = evaluate_safe_mode(
+            "PRAGMA wal_checkpoint(TRUNCATE);",
+            SafeModeLevel::Guarded,
+            SqlDialect::Sqlite,
+        );
+        assert_eq!(wal_ckpt.safety_class, StatementSafetyClass::Ddl);
     }
 }

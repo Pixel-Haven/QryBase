@@ -572,7 +572,7 @@ func (s *Service) applySingleChangeTx(
 	}
 
 	// Install & team sync policies.
-	if sc.ScopeType == "history" && !s.cfg.HistorySync {
+	if (sc.ScopeType == "history" || item.Kind == "query_history") && !s.cfg.HistorySync {
 		return reject(api.Policy, "history sync is disabled by server policy")
 	}
 	if item.Kind == "secret_envelope" && !sc.PasswordSyncEnabled {

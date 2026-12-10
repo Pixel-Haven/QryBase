@@ -88,6 +88,13 @@ func (s *Service) OpenIDConfiguration() api.OpenIdConfiguration {
 	}
 }
 
+var allowedScopes = map[string]bool{
+	"openid":         true,
+	"email":          true,
+	"offline_access": true,
+	"app":            true,
+}
+
 // ValidateAuthorizeParams verifies client_id, redirect_uri, PKCE S256 challenge, and state.
 func (s *Service) ValidateAuthorizeParams(clientID, redirectURI, scope, state, codeChallenge, method string) error {
 	if !slices.Contains(PublicClients, clientID) {
@@ -96,8 +103,14 @@ func (s *Service) ValidateAuthorizeParams(clientID, redirectURI, scope, state, c
 	if !isAllowedRedirectURI(clientID, redirectURI, s.cfg.PublicAccountOrigin, s.cfg.AllowDevAuth) {
 		return ErrInvalidRedirectURI
 	}
-	if strings.TrimSpace(scope) == "" || len(state) < 8 {
+	scopeTokens := strings.Fields(scope)
+	if len(scopeTokens) == 0 || len(state) < 8 {
 		return fmt.Errorf("%w: scope and state (>=8 chars) are required", ErrInvalidRequest)
+	}
+	for _, tok := range scopeTokens {
+		if !allowedScopes[tok] {
+			return fmt.Errorf("%w: unsupported OAuth scope %q", ErrInvalidRequest, tok)
+		}
 	}
 	if method != "S256" || len(codeChallenge) < 43 || len(codeChallenge) > 128 {
 		return fmt.Errorf("%w: PKCE S256 code_challenge is required", ErrInvalidRequest)
@@ -413,6 +426,10 @@ func (s *Service) Revoke(ctx context.Context, rawToken string, ip *netip.Addr) e
 func isAllowedRedirectURI(clientID, raw, accountOrigin string, allowDevAuth bool) bool {
 	u, err := url.Parse(raw)
 	if err != nil {
+		return false
+	}
+	// RFC 6749 §3.1.2 forbids fragments in redirect_uri; also reject embedded userinfo.
+	if u.Fragment != "" || u.User != nil {
 		return false
 	}
 	switch {

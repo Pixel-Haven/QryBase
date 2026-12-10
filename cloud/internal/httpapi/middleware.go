@@ -134,11 +134,19 @@ func (rl *RateLimiter) Allow(key string, now time.Time) (bool, int) {
 
 	b, ok := rl.buckets[key]
 	if !ok || now.After(b.reset) {
+		// Cap map growth under distributed IP floods to protect server memory.
+		if !ok && len(rl.buckets) >= 50_000 {
+			retryAfter := int(rl.window.Seconds())
+			if retryAfter < 1 {
+				retryAfter = 1
+			}
+			return false, retryAfter
+		}
 		rl.buckets[key] = &rateBucket{count: 1, reset: now.Add(rl.window)}
 		return true, 0
 	}
 	if b.count >= rl.limit {
-		retryAfter := int(time.Until(b.reset).Seconds())
+		retryAfter := int(b.reset.Sub(now).Seconds())
 		if retryAfter < 1 {
 			retryAfter = 1
 		}

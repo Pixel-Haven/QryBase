@@ -45,9 +45,32 @@
     }
   }
 
+  function validateOrigin(raw) {
+    const trimmed = (raw || "").trim().replace(/\/+$/, "");
+    let u;
+    try {
+      u = new URL(trimmed);
+    } catch {
+      return null;
+    }
+    if ((u.pathname && u.pathname !== "/") || u.search || u.hash || u.username || u.password) {
+      return null;
+    }
+    const host = u.hostname.toLowerCase();
+    const isLoopback = host === "localhost" || host === "127.0.0.1" || host === "[::1]" || host === "::1";
+    if (u.protocol !== "https:" && !(u.protocol === "http:" && isLoopback)) {
+      return null;
+    }
+    return u.origin;
+  }
+
   async function loadSnapshot(event) {
     if (event) event.preventDefault();
-    const origin = originEl.value.trim().replace(/\/+$/, "");
+    const origin = validateOrigin(originEl.value);
+    if (!origin) {
+      setStatus("API origin must use https:// (or loopback http://) with no path.", true);
+      return;
+    }
     const token = tokenEl.value.trim();
     if (!token) {
       setStatus("Please provide a 43-character share token.", true);
@@ -165,9 +188,12 @@
   });
 
   reportBtn.addEventListener("click", async () => {
-    const origin = originEl.value.trim().replace(/\/+$/, "");
+    const origin = validateOrigin(originEl.value);
     const token = tokenEl.value.trim();
-    if (!token) return;
+    if (!origin || !token) {
+      setStatus("Provide a valid API origin and share token before reporting.", true);
+      return;
+    }
     reportBtn.disabled = true;
     try {
       const resp = await fetch(`${origin}/v2/shared/${encodeURIComponent(token)}/report`, {

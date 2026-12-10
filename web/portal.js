@@ -47,8 +47,31 @@
     originInput.value = "https://api.qrybase.dev";
   }
 
+  function validateOrigin(raw) {
+    const trimmed = (raw || "").trim().replace(/\/+$/, "");
+    let u;
+    try {
+      u = new URL(trimmed);
+    } catch {
+      return null;
+    }
+    if ((u.pathname && u.pathname !== "/") || u.search || u.hash || u.username || u.password) {
+      return null;
+    }
+    const host = u.hostname.toLowerCase();
+    const isLoopback = host === "localhost" || host === "127.0.0.1" || host === "[::1]" || host === "::1";
+    if (u.protocol !== "https:" && !(u.protocol === "http:" && isLoopback)) {
+      return null;
+    }
+    return u.origin;
+  }
+
   function getOrigin() {
-    return originInput.value.trim().replace(/\/+$/, "");
+    const valid = validateOrigin(originInput.value);
+    if (!valid) {
+      throw new Error("Server origin must be https://host[:port] (or loopback http://) with no path.");
+    }
+    return valid;
   }
 
   function getAccessToken() {
@@ -110,7 +133,15 @@
 
   // ================= Server Health & Discovery =================
   async function checkServer() {
-    const origin = getOrigin();
+    let origin;
+    try {
+      origin = getOrigin();
+    } catch (err) {
+      healthPill.className = "badge badge-danger mono";
+      healthPill.textContent = "Invalid Origin";
+      showBanner(err.message, "error");
+      return false;
+    }
     sessionStorage.setItem(STORAGE_ORIGIN, origin);
     healthPill.className = "badge badge-neutral mono";
     healthPill.textContent = "Checking…";
@@ -205,7 +236,13 @@
   }
 
   async function startPKCESignIn(email) {
-    const origin = getOrigin();
+    let origin;
+    try {
+      origin = getOrigin();
+    } catch (err) {
+      showBanner(err.message, "error");
+      return;
+    }
     sessionStorage.setItem(STORAGE_ORIGIN, origin);
     const verifier = randomBase64Url(48);
     const state = randomBase64Url(18);
@@ -243,8 +280,8 @@
       showBanner("OAuth state mismatch — sign-in aborted for CSRF safety.", "error");
       return;
     }
-    if (iss && iss.replace(/\/+$/, "") !== expectedIss) {
-      showBanner(`RFC 9207 issuer mismatch: expected ${expectedIss}, got ${iss}.`, "error");
+    if (!iss || iss.replace(/\/+$/, "") !== expectedIss) {
+      showBanner(`RFC 9207 issuer mismatch: expected ${expectedIss}, got ${iss || "(missing)"}.`, "error");
       return;
     }
     if (!verifier) {

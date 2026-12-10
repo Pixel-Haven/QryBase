@@ -38,7 +38,7 @@ pub fn build_pkce_authorize_request(
     let authorize_url = format!(
         "{}/oauth/authorize?response_type=code&client_id={}&redirect_uri={}&scope=openid%20email%20offline_access%20app&state={}&code_challenge={}&code_challenge_method=S256",
         origin.as_str(),
-        client_id,
+        url_encode_minimal(client_id),
         url_encode_minimal(redirect_uri),
         state,
         code_challenge,

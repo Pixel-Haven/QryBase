@@ -69,3 +69,22 @@ func TestShareAndPortalCORSMiddleware(t *testing.T) {
 		t.Fatalf("unexpected portal ACAO header: %q", got)
 	}
 }
+
+func TestRateLimiterUsesSuppliedClock(t *testing.T) {
+	rl := NewRateLimiter(2, time.Minute)
+	base := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
+
+	if ok, _ := rl.Allow("10.0.0.1", base); !ok {
+		t.Fatal("expected first request allowed")
+	}
+	if ok, _ := rl.Allow("10.0.0.1", base.Add(10*time.Second)); !ok {
+		t.Fatal("expected second request allowed")
+	}
+	ok, retry := rl.Allow("10.0.0.1", base.Add(15*time.Second))
+	if ok {
+		t.Fatal("expected third request rate-limited")
+	}
+	if retry != 45 {
+		t.Fatalf("expected retryAfter=45s computed from supplied clock, got %d", retry)
+	}
+}

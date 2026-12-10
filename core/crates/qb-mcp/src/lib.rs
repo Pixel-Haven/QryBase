@@ -141,18 +141,33 @@ fn handle_tool_call(driver: &SqliteDriver, id: Value, params: &Value) -> JsonRpc
         },
         "describe_table" => {
             let tbl = args.get("table").and_then(Value::as_str).unwrap_or("");
+            let normalized = tbl.strip_suffix(" (view)").unwrap_or(tbl);
             match driver.introspect_schema() {
-                Ok(schema) => match schema.tables.into_iter().find(|t| t.name == tbl) {
-                    Some(info) => JsonRpcResponse {
-                        jsonrpc: "2.0",
-                        id,
-                        result: Some(json!({
-                            "content": [{ "type": "text", "text": serde_json::to_string_pretty(&info).unwrap_or_default() }]
-                        })),
-                        error: None,
-                    },
-                    None => rpc_err(id, -32004, format!("table not found: {tbl}")),
-                },
+                Ok(schema) => {
+                    if let Some(info) = schema.tables.into_iter().find(|t| t.name == normalized) {
+                        JsonRpcResponse {
+                            jsonrpc: "2.0",
+                            id,
+                            result: Some(json!({
+                                "content": [{ "type": "text", "text": serde_json::to_string_pretty(&info).unwrap_or_default() }]
+                            })),
+                            error: None,
+                        }
+                    } else if let Some(view) =
+                        schema.views.into_iter().find(|v| v.name == normalized)
+                    {
+                        JsonRpcResponse {
+                            jsonrpc: "2.0",
+                            id,
+                            result: Some(json!({
+                                "content": [{ "type": "text", "text": serde_json::to_string_pretty(&view).unwrap_or_default() }]
+                            })),
+                            error: None,
+                        }
+                    } else {
+                        rpc_err(id, -32004, format!("table or view not found: {tbl}"))
+                    }
+                }
                 Err(e) => rpc_err(id, -32000, e.to_string()),
             }
         }
@@ -161,7 +176,7 @@ fn handle_tool_call(driver: &SqliteDriver, id: Value, params: &Value) -> JsonRpc
             let max_rows = args
                 .get("max_rows")
                 .and_then(Value::as_u64)
-                .map_or(100, |v| (v as usize).min(1000));
+                .map_or(100, |v| (v as usize).clamp(1, 1000));
             let assessment = evaluate_safe_mode(sql, SafeModeLevel::Guarded, SqlDialect::Sqlite);
             if assessment.safety_class != StatementSafetyClass::ReadOnly {
                 return rpc_err(
@@ -224,6 +239,7 @@ mod tests {
         let mut drv = SqliteDriver::open_in_memory().unwrap();
         drv.execute_transaction(&[
             "CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT)".to_owned(),
+            "CREATE VIEW active_users AS SELECT id, email FROM users".to_owned(),
             "INSERT INTO users VALUES (1, 'maya@pixelhaven.dev')".to_owned(),
         ])
         .unwrap();
@@ -274,5 +290,39 @@ mod tests {
             params: json!({}),
         };
         assert!(handle_mcp_request(&drv, &ping).error.is_none());
+
+        // describe_table must also support views listed by list_tables.
+        let desc_view = JsonRpcRequest {
+            jsonrpc: "2.0".to_owned(),
+            id: Some(json!(5)),
+            method: "tools/call".to_owned(),
+            params: json!({ "name": "describe_table", "arguments": { "table": "active_users (view)" } }),
+        };
+        let view_res = handle_mcp_request(&drv, &desc_view);
+        assert!(view_res.error.is_none());
+        assert!(
+            view_res
+                .result
+                .unwrap()
+                .to_string()
+                .contains("active_users")
+        );
+
+        // max_rows: 0 must clamp safely to 1 (never returning 0 rows unexpectedly).
+        let read_zero = JsonRpcRequest {
+            jsonrpc: "2.0".to_owned(),
+            id: Some(json!(6)),
+            method: "tools/call".to_owned(),
+            params: json!({ "name": "run_read_query", "arguments": { "sql": "SELECT * FROM users;", "max_rows": 0 } }),
+        };
+        let read_res = handle_mcp_request(&drv, &read_zero);
+        assert!(read_res.error.is_none());
+        assert!(
+            read_res
+                .result
+                .unwrap()
+                .to_string()
+                .contains("maya@pixelhaven.dev")
+        );
     }
 }

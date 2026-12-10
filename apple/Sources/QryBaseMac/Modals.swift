@@ -62,15 +62,13 @@ struct SelfHostServerSheet: View {
                     let email = emailDraft.trimmingCharacters(in: .whitespacesAndNewlines)
                     state.accountEmail = email.isEmpty ? nil : email
                     if !trimmed.isEmpty {
-                        guard trimmed.hasPrefix("https://")
-                            || trimmed.hasPrefix("http://127.0.0.1")
-                            || trimmed.hasPrefix("http://localhost") else {
-                            validationError = "Origin must use https:// (or http://localhost / http://127.0.0.1 for dev)."
+                        guard let normalized = QryBaseAppState.validateServerOrigin(trimmed) else {
+                            validationError = "Origin must be https://host[:port] (or http://localhost / http://127.0.0.1 for dev) with no path."
                             return
                         }
-                        state.cloudOrigin = trimmed
+                        state.cloudOrigin = normalized
                         state.isSelfHosted = true
-                        state.setStatus("Connected to self-hosted \(trimmed)")
+                        state.setStatus("Connected to self-hosted \(normalized)")
                     }
                     state.showSelfHostModal = false
                 }
@@ -364,11 +362,13 @@ struct InsertRowSheet: View {
                     for col in columns {
                         let raw = fieldDrafts[col.name] ?? ""
                         if raw.isEmpty {
-                            if col.nullable { values[col.name] = nil }
+                            if col.nullable && col.default_expr == nil {
+                                values.updateValue(nil, forKey: col.name)
+                            }
                         } else if raw == "NULL" {
-                            values[col.name] = nil
+                            values.updateValue(nil, forKey: col.name)
                         } else {
-                            values[col.name] = raw
+                            values.updateValue(raw, forKey: col.name)
                         }
                     }
                     if !values.isEmpty {

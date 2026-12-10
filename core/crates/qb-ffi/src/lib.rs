@@ -112,7 +112,12 @@ fn c_str_to_rust(ptr: *const c_char) -> String {
 }
 
 fn to_c_string(s: String) -> *mut c_char {
-    match CString::new(s) {
+    let clean = if s.as_bytes().contains(&0) {
+        s.replace('\0', "")
+    } else {
+        s
+    };
+    match CString::new(clean) {
         Ok(cs) => cs.into_raw(),
         Err(_) => CString::new("{}").map_or(std::ptr::null_mut(), CString::into_raw),
     }
@@ -615,8 +620,21 @@ pub extern "C" fn qb_session_execute_query_json(
     };
 
     let dialect = sess.dialect;
+    let mut selected_redis_db: Option<String> = None;
     let res = match &mut sess.driver {
-        ActiveDriver::Redis(d) => execute_redis_text(d, &sql_str, max_rows.max(100)),
+        ActiveDriver::Redis(d) => {
+            let r = execute_redis_text(d, &sql_str, max_rows.max(100));
+            if r.is_ok() {
+                let parts = parse_redis_args(sql_str.trim());
+                if parts.len() == 2
+                    && parts[0].eq_ignore_ascii_case("SELECT")
+                    && let Ok(db_idx) = parts[1].parse::<u32>()
+                {
+                    selected_redis_db = Some(format!("db{db_idx}"));
+                }
+            }
+            r
+        }
         ActiveDriver::Sqlite(d) => {
             let stmts = split_statements(&sql_str, dialect);
             if stmts.len() <= 1 {
@@ -687,6 +705,10 @@ pub extern "C" fn qb_session_execute_query_json(
             None => return json_err("internal", "tokio runtime unavailable"),
         },
     };
+
+    if let Some(new_db) = selected_redis_db {
+        sess.database = new_db;
+    }
 
     match res {
         Ok(rs) => {
@@ -1088,24 +1110,43 @@ pub extern "C" fn qb_compare_schemas_json(
     json_ok(&plan)
 }
 
+fn is_integer_sql_type(ty: &str) -> bool {
+    let base = ty.split(['(', ' ']).next().unwrap_or("").trim();
+    matches!(
+        base,
+        "INT"
+            | "INT2"
+            | "INT4"
+            | "INT8"
+            | "INTEGER"
+            | "BIGINT"
+            | "SMALLINT"
+            | "TINYINT"
+            | "MEDIUMINT"
+            | "SERIAL"
+            | "BIGSERIAL"
+            | "SMALLSERIAL"
+    )
+}
+
 /// Convert a string cell input to a typed `CellValue` honoring introspected schema column types.
-/// Never strips leading zeros or coerces string/UUID/TEXT columns to integers!
+/// Never strips leading zeros or coerces string/UUID/TEXT/INTERVAL/POINT columns to integers,
+/// and preserves exact arbitrary-precision values for `NUMERIC`/`DECIMAL`.
 fn parse_typed_cell(raw: &str, col_type: Option<&str>) -> CellValue {
     if raw == "NULL" {
         return CellValue::Null;
     }
     if let Some(ty) = col_type {
-        if ty.contains("INT") || ty == "SERIAL" || ty == "BIGSERIAL" {
+        if is_integer_sql_type(ty) {
             if let Ok(i) = raw.parse::<i64>() {
                 return CellValue::Int64(i);
             }
-        } else if ty.contains("REAL")
-            || ty.contains("FLOAT")
-            || ty.contains("DOUBLE")
-            || ty.contains("NUMERIC")
-            || ty.contains("DECIMAL")
-        {
-            if let Ok(f) = raw.parse::<f64>() {
+        } else if ty.contains("NUMERIC") || ty.contains("DECIMAL") {
+            return CellValue::Decimal(raw.to_owned());
+        } else if ty.contains("REAL") || ty.contains("FLOAT") || ty.contains("DOUBLE") {
+            if let Ok(f) = raw.parse::<f64>()
+                && f.is_finite()
+            {
                 return CellValue::Float64(f);
             }
         } else if ty.contains("BOOL") {
@@ -1115,7 +1156,7 @@ fn parse_typed_cell(raw: &str, col_type: Option<&str>) -> CellValue {
                 _ => {}
             }
         } else {
-            // TEXT, VARCHAR, CHAR, UUID, TIMESTAMP, JSON, etc. stay exact strings.
+            // TEXT, VARCHAR, CHAR, UUID, TIMESTAMP, INTERVAL, POINT, JSON, etc. stay exact strings.
             return CellValue::Text(raw.to_owned());
         }
     }
@@ -1249,5 +1290,27 @@ mod tests {
 
         qb_session_close(h);
         Ok(())
+    }
+
+    #[test]
+    fn parse_typed_cell_preserves_numeric_precision_and_non_integer_types() {
+        assert_eq!(
+            parse_typed_cell("12345678901234567890.01", Some("NUMERIC(22,2)")),
+            CellValue::Decimal("12345678901234567890.01".to_owned())
+        );
+        // INTERVAL and POINT contain "INT" substring but MUST stay Text!
+        assert_eq!(
+            parse_typed_cell("42", Some("INTERVAL")),
+            CellValue::Text("42".to_owned())
+        );
+        assert_eq!(
+            parse_typed_cell("(1,2)", Some("POINT")),
+            CellValue::Text("(1,2)".to_owned())
+        );
+        assert_eq!(parse_typed_cell("42", Some("INT4")), CellValue::Int64(42));
+        // Embedded NUL byte must not corrupt C string JSON return.
+        let p = to_c_string("{\"ok\":\"a\0b\"}".to_owned());
+        assert_eq!(c_str_to_rust(p), "{\"ok\":\"ab\"}");
+        unsafe { qb_string_free(p) };
     }
 }

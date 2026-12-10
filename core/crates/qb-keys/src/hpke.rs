@@ -140,24 +140,42 @@ pub fn open_base(
     let mut dh = agreement::agree(&priv_key, peer, (), |shared| Ok::<_, ()>(shared.to_vec()))
         .map_err(|_| QbError::new(ErrorCode::CryptoFailed, "X25519 decap agreement failed"))?;
 
-    let mut shared_secret = extract_and_expand(&dh, enc, recipient.public_bytes())?;
+    let ss_res = extract_and_expand(&dh, enc, recipient.public_bytes());
     dh.zeroize();
+    let mut shared_secret = ss_res?;
 
-    let (mut key, mut nonce) = key_schedule_base(&shared_secret, info)?;
+    let ks_res = key_schedule_base(&shared_secret, info);
     shared_secret.zeroize();
+    let (mut key, mut nonce) = ks_res?;
 
-    let unbound = UnboundKey::new(&AES_256_GCM, &key)
-        .map_err(|_| QbError::new(ErrorCode::CryptoFailed, "AES-256-GCM key init failed"))?;
+    let unbound_res = UnboundKey::new(&AES_256_GCM, &key);
     key.zeroize();
+    let unbound = match unbound_res {
+        Ok(u) => u,
+        Err(_) => {
+            nonce.zeroize();
+            return Err(QbError::new(
+                ErrorCode::CryptoFailed,
+                "AES-256-GCM key init failed",
+            ));
+        }
+    };
     let aead_key = LessSafeKey::new(unbound);
 
     let aead_nonce = Nonce::assume_unique_for_key(nonce);
     nonce.zeroize();
 
     let mut buf = ciphertext.to_vec();
-    let plain = aead_key
-        .open_in_place(aead_nonce, Aad::from(aad), &mut buf)
-        .map_err(|_| QbError::new(ErrorCode::CryptoFailed, "HPKE AEAD authentication failed"))?;
+    let plain = match aead_key.open_in_place(aead_nonce, Aad::from(aad), &mut buf) {
+        Ok(p) => p,
+        Err(_) => {
+            buf.zeroize();
+            return Err(QbError::new(
+                ErrorCode::CryptoFailed,
+                "HPKE AEAD authentication failed",
+            ));
+        }
+    };
     let plain_len = plain.len();
     buf.truncate(plain_len);
     Ok(buf)
@@ -172,21 +190,38 @@ fn seal_from_dh(
     plaintext: &[u8],
 ) -> QbResult<HpkeCiphertext> {
     let mut shared_secret = extract_and_expand(dh, enc, recipient_pub)?;
-    let (mut key, mut nonce) = key_schedule_base(&shared_secret, info)?;
+    let ks_res = key_schedule_base(&shared_secret, info);
     shared_secret.zeroize();
+    let (mut key, mut nonce) = ks_res?;
 
-    let unbound = UnboundKey::new(&AES_256_GCM, &key)
-        .map_err(|_| QbError::new(ErrorCode::CryptoFailed, "AES-256-GCM key init failed"))?;
+    let unbound_res = UnboundKey::new(&AES_256_GCM, &key);
     key.zeroize();
+    let unbound = match unbound_res {
+        Ok(u) => u,
+        Err(_) => {
+            nonce.zeroize();
+            return Err(QbError::new(
+                ErrorCode::CryptoFailed,
+                "AES-256-GCM key init failed",
+            ));
+        }
+    };
     let aead_key = LessSafeKey::new(unbound);
 
     let aead_nonce = Nonce::assume_unique_for_key(nonce);
     nonce.zeroize();
 
     let mut buf = plaintext.to_vec();
-    aead_key
+    if aead_key
         .seal_in_place_append_tag(aead_nonce, Aad::from(aad), &mut buf)
-        .map_err(|_| QbError::new(ErrorCode::CryptoFailed, "HPKE AEAD seal failed"))?;
+        .is_err()
+    {
+        buf.zeroize();
+        return Err(QbError::new(
+            ErrorCode::CryptoFailed,
+            "HPKE AEAD seal failed",
+        ));
+    }
 
     Ok(HpkeCiphertext {
         enc: *enc,
@@ -200,9 +235,10 @@ fn extract_and_expand(dh: &[u8], enc: &[u8; 32], pk_r: &[u8; 32]) -> QbResult<[u
     kem_context.extend_from_slice(pk_r);
 
     let prk = labeled_extract(b"", KEM_SUITE_ID, b"eae_prk", dh);
-    let expanded = labeled_expand(&prk, KEM_SUITE_ID, b"shared_secret", &kem_context, 32)?;
+    let mut expanded = labeled_expand(&prk, KEM_SUITE_ID, b"shared_secret", &kem_context, 32)?;
     let mut ss = [0u8; 32];
     ss.copy_from_slice(&expanded);
+    expanded.zeroize();
     Ok(ss)
 }
 
@@ -216,13 +252,22 @@ fn key_schedule_base(shared_secret: &[u8; 32], info: &[u8]) -> QbResult<([u8; 32
     ks_context.extend_from_slice(&info_hash);
 
     let secret = labeled_extract(shared_secret, HPKE_SUITE_ID, b"secret", b"");
-    let key_vec = labeled_expand(&secret, HPKE_SUITE_ID, b"key", &ks_context, 32)?;
-    let nonce_vec = labeled_expand(&secret, HPKE_SUITE_ID, b"base_nonce", &ks_context, 12)?;
+    let mut key_vec = labeled_expand(&secret, HPKE_SUITE_ID, b"key", &ks_context, 32)?;
+    let nonce_res = labeled_expand(&secret, HPKE_SUITE_ID, b"base_nonce", &ks_context, 12);
+    let mut nonce_vec = match nonce_res {
+        Ok(n) => n,
+        Err(e) => {
+            key_vec.zeroize();
+            return Err(e);
+        }
+    };
 
     let mut key = [0u8; 32];
     key.copy_from_slice(&key_vec);
+    key_vec.zeroize();
     let mut nonce = [0u8; 12];
     nonce.copy_from_slice(&nonce_vec);
+    nonce_vec.zeroize();
     Ok((key, nonce))
 }
 

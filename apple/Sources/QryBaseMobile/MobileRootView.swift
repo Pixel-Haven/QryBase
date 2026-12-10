@@ -8,6 +8,7 @@ public struct MobileRootView: View {
     @State private var activeSection: MobileDetailMode = .data
     @State private var showServerSheet: Bool = false
     @State private var customOrigin: String = ""
+    @State private var originError: String = ""
 
     private enum MobileDetailMode: String, CaseIterable {
         case data = "Data"
@@ -225,8 +226,14 @@ public struct MobileRootView: View {
                 Text("QryBase Cloud / Self-Host").font(.headline)
                 TextField("https://qrybase.acme.internal", text: $customOrigin)
                     .textFieldStyle(.roundedBorder)
+                if !originError.isEmpty {
+                    Text(originError)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(Color(hex: 0xE5484D))
+                }
                 HStack {
                     Button("Use QryBase Cloud") {
+                        originError = ""
                         state.cloudOrigin = "https://api.qrybase.dev"
                         state.isSelfHosted = false
                         showServerSheet = false
@@ -234,10 +241,13 @@ public struct MobileRootView: View {
                     Spacer()
                     Button("Apply") {
                         let trimmed = customOrigin.trimmingCharacters(in: .whitespacesAndNewlines)
-                        if !trimmed.isEmpty {
-                            state.cloudOrigin = trimmed
-                            state.isSelfHosted = true
+                        guard let normalized = QryBaseAppState.validateServerOrigin(trimmed) else {
+                            originError = "Origin must use https:// (or loopback http://) with no path."
+                            return
                         }
+                        originError = ""
+                        state.cloudOrigin = normalized
+                        state.isSelfHosted = true
                         showServerSheet = false
                     }
                     .buttonStyle(.borderedProminent)

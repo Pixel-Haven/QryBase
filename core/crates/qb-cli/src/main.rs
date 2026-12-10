@@ -127,6 +127,26 @@ fn open_sqlite_target(target: &str) -> Result<SqliteDriver, String> {
     }
 }
 
+fn percent_decode(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let Ok(hex) = core::str::from_utf8(&bytes[i + 1..i + 3])
+            && let Ok(val) = u8::from_str_radix(hex, 16)
+        {
+            out.push(val);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 fn parse_postgres_password(url: &str) -> Option<String> {
     let rest = url.split_once("://")?.1;
     let before_query = rest.split_once('?').map_or(rest, |(b, _)| b);
@@ -138,7 +158,7 @@ fn parse_postgres_password(url: &str) -> Option<String> {
     if pw.is_empty() {
         None
     } else {
-        Some(pw.to_owned())
+        Some(percent_decode(pw))
     }
 }
 

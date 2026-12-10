@@ -237,6 +237,28 @@ pub fn tokenize(src: &str, dialect: SqlDialect) -> Vec<SqlToken> {
                 }
             }
             SqlTokenKind::Comment
+        } else if dialect == SqlDialect::Postgres
+            && (b == b'e' || b == b'E')
+            && i + 1 < len
+            && bytes[i + 1] == b'\''
+        {
+            i += 2;
+            while i < len {
+                if bytes[i] == b'\\' && i + 1 < len {
+                    i += 2;
+                    continue;
+                }
+                if bytes[i] == b'\'' {
+                    i += 1;
+                    if i < len && bytes[i] == b'\'' {
+                        i += 1;
+                        continue;
+                    }
+                    break;
+                }
+                i += 1;
+            }
+            SqlTokenKind::StringLiteral
         } else if b == b'\'' {
             i += 1;
             while i < len {
@@ -285,10 +307,15 @@ pub fn tokenize(src: &str, dialect: SqlDialect) -> Vec<SqlToken> {
             SqlTokenKind::Identifier
         } else if dialect == SqlDialect::Mssql && b == b'[' {
             i += 1;
-            while i < len && bytes[i] != b']' {
-                i += 1;
-            }
-            if i < len {
+            while i < len {
+                if bytes[i] == b']' {
+                    i += 1;
+                    if i < len && bytes[i] == b']' {
+                        i += 1;
+                        continue;
+                    }
+                    break;
+                }
                 i += 1;
             }
             SqlTokenKind::Identifier
@@ -492,5 +519,26 @@ mod tests {
         }
         assert!(is_keyword("PRAGMA"));
         assert!(is_keyword("REPLACE"));
+    }
+
+    #[test]
+    fn tokenizes_postgres_escape_strings_and_mssql_escaped_brackets() {
+        let pg = "SELECT E'it\\'s; safe', 'plain';";
+        let toks = tokenize(pg, SqlDialect::Postgres);
+        let strings: Vec<&str> = toks
+            .iter()
+            .filter(|t| t.kind == SqlTokenKind::StringLiteral)
+            .map(|t| t.slice(pg))
+            .collect();
+        assert_eq!(strings, vec!["E'it\\'s; safe'", "'plain'"]);
+
+        let ms = "SELECT [col]]name] FROM [dbo].[t];";
+        let ms_toks = tokenize(ms, SqlDialect::Mssql);
+        let idents: Vec<&str> = ms_toks
+            .iter()
+            .filter(|t| t.kind == SqlTokenKind::Identifier)
+            .map(|t| t.slice(ms))
+            .collect();
+        assert_eq!(idents, vec!["[col]]name]", "[dbo]", "[t]"]);
     }
 }
