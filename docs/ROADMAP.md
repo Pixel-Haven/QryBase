@@ -10,10 +10,10 @@
 
 **Goal:** Repository skeleton, CI guardrails, shared OpenAPI contract, and master vector assets.
 
-- [ ] Initialize Git repo, choose open-source license (`LICENSE`), and commit `AGENTS.md`, `README.md`, and `docs/`.
-- [ ] Finalize icon master (**Concept A** vs **Concept B**) and export vector SVG + `.icns` + `.ico` + Xcode `AppIcon.appiconset`.
-- [ ] Author canonical `core/openapi/v2.openapi.json` shared by `cloud/` (Go server codegen/contracts) and `core/crates/qb-cloud-api` (Rust client codegen).
-- [ ] Configure root Cargo workspace (`Cargo.toml`, `rust-toolchain.toml`, `clippy.toml`, `deny.toml`) and Go module (`cloud/go.mod`) with GitHub Actions CI checks.
+- [x] Initialize Git repo, choose open-source license (`LICENSE`), and commit `AGENTS.md`, `README.md`, and `docs/`.
+- [x] Finalize icon master (**Concept B** selected) and export vector SVG + `.icns` + `.ico` + Xcode `AppIcon.appiconset`.
+- [x] Author canonical `core/openapi/v2.openapi.json` shared by `cloud/` (Go server codegen/contracts) and `core/crates/qb-cloud-api` (Rust client codegen).
+- [x] Configure root Cargo workspace (`Cargo.toml`, `rust-toolchain.toml`, `clippy.toml`, `deny.toml`) and Go module (`cloud/go.mod`) with GitHub Actions CI checks.
 
 **Exit Criteria:** Empty Rust workspace & Go module build cleanly in CI; `v2.openapi.json` validates with zero lint errors.
 

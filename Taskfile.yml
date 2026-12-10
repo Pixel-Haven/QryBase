@@ -1,0 +1,100 @@
+version: "3"
+
+vars:
+  GO: '{{default "go" .GO}}'
+
+tasks:
+  default:
+    desc: Run all M0 verification checks (OpenAPI, Rust, Go)
+    cmds:
+      - task: openapi:validate
+      - task: rust:check
+      - task: cloud:check
+
+  openapi:validate:
+    desc: Validate canonical /v2 OpenAPI contract and verify Go codegen stays in sync
+    cmds:
+      - python3 scripts/validate-openapi.py core/openapi/v2.openapi.json
+      - |
+        cd cloud
+        oapi-codegen -config oapi-codegen.yaml ../core/openapi/v2.openapi.json
+        git diff --exit-code internal/api/openapi.gen.go
+
+  openapi:gen:
+    desc: Regenerate Go /v2 server types and interfaces from core/openapi/v2.openapi.json
+    dir: cloud
+    cmds:
+      - oapi-codegen -config oapi-codegen.yaml ../core/openapi/v2.openapi.json
+
+  rust:fmt:
+    desc: Verify Rust formatting across the workspace
+    cmds:
+      - cargo fmt --all -- --check
+
+  rust:clippy:
+    desc: Run strict Clippy lints across all Rust targets
+    cmds:
+      - cargo clippy --workspace --all-targets -- -D warnings
+
+  rust:test:
+    desc: Run Rust workspace test suite
+    cmds:
+      - cargo test --workspace
+
+  rust:check:
+    desc: Run fmt, clippy, and test for core/
+    cmds:
+      - task: rust:fmt
+      - task: rust:clippy
+      - task: rust:test
+
+  cloud:fmt:
+    desc: Check Go formatting under cloud/
+    dir: cloud
+    cmds:
+      - |
+        UNFORMATTED="$(gofmt -l $(find . -name '*.go' ! -name '*.gen.go'))"
+        if [ -n "$UNFORMATTED" ]; then
+          echo "Unformatted Go files:"
+          echo "$UNFORMATTED"
+          exit 1
+        fi
+
+  cloud:lint:
+    desc: Run golangci-lint on cloud/
+    dir: cloud
+    cmds:
+      - golangci-lint run ./...
+
+  cloud:test:
+    desc: Run race-enabled Go tests for qrybase-cloud
+    dir: cloud
+    cmds:
+      - go test -race ./...
+
+  cloud:check:
+    desc: Run fmt, lint, and race-enabled tests for cloud/
+    cmds:
+      - task: cloud:fmt
+      - task: cloud:lint
+      - task: cloud:test
+
+  icons:build:
+    desc: Regenerate all platform icons from brand/icons/*.svg
+    cmds:
+      - ./scripts/build-icons.sh
+
+  lint:
+    desc: Run all repository linters
+    cmds:
+      - task: openapi:validate
+      - task: rust:fmt
+      - task: rust:clippy
+      - task: cloud:fmt
+      - task: cloud:lint
+
+  test:
+    desc: Run all unit and integration tests
+    cmds:
+      - task: rust:test
+      - task: cloud:test

@@ -1,0 +1,38 @@
+name: CI — OpenAPI /v2 Contract
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-openapi-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  openapi-contract:
+    name: Validate v2.openapi.json & Go codegen sync
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Validate OpenAPI structural & domain invariants
+        run: python3 scripts/validate-openapi.py core/openapi/v2.openapi.json
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: cloud/go.mod
+          cache-dependency-path: cloud/go.sum
+
+      - name: Install oapi-codegen v2.4.1
+        run: go install github.com/oapi-codegen/oapi-codegen/v2/cmd/oapi-codegen@v2.4.1
+
+      - name: Verify generated Go API matches committed v2.openapi.json
+        working-directory: cloud
+        run: |
+          oapi-codegen -config oapi-codegen.yaml ../core/openapi/v2.openapi.json
+          git diff --exit-code internal/api/openapi.gen.go

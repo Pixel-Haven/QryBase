@@ -1,0 +1,62 @@
+name: CI — qrybase-cloud (Go + PostgreSQL 18)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-cloud-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  cloud-check:
+    name: gofmt, golangci-lint, test -race (PG 18)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_USER: qrybase
+          POSTGRES_PASSWORD: qrybase_test_password
+          POSTGRES_DB: qrybase_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U qrybase -d qrybase_test"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+    defaults:
+      run:
+        working-directory: cloud
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: cloud/go.mod
+          cache-dependency-path: cloud/go.sum
+
+      - name: Verify gofmt
+        run: |
+          UNFORMATTED="$(gofmt -l $(find . -name '*.go' ! -name '*.gen.go'))"
+          if [ -n "$UNFORMATTED" ]; then
+            echo "Unformatted Go files:"
+            echo "$UNFORMATTED"
+            exit 1
+          fi
+
+      - name: golangci-lint
+        uses: golangci/golangci-lint-action@v7
+        with:
+          version: v2.1.6
+          working-directory: cloud
+
+      - name: Build binary
+        run: go build ./cmd/qrybase-cloud
+
+      - name: Test with race detector
+        env:
+          TEST_DATABASE_URL: postgres://qrybase:qrybase_test_password@127.0.0.1:5432/qrybase_test?sslmode=disable
+        run: go test -race -count=1 ./...
