@@ -384,6 +384,7 @@ public final class QryBaseAppState: ObservableObject {
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             let data = try JSONEncoder().encode(connections)
             try data.write(to: url, options: .atomic)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
         } catch {
             setError("Failed to save connections: \(error.localizedDescription)")
         }
@@ -427,8 +428,8 @@ public final class QryBaseAppState: ObservableObject {
             case .redis:
                 handle = try QryBaseCore.openRedis(host: item.host, port: item.port, password: password)
             }
+            defer { QryBaseCore.closeSession(handle) }
             let dbs = try QryBaseCore.listDatabases(handle: handle)
-            QryBaseCore.closeSession(handle)
             return .success("Connected successfully (\(dbs.count) database(s) visible)")
         } catch {
             return .failure(error)
@@ -597,8 +598,7 @@ public final class QryBaseAppState: ObservableObject {
             if let next = tabs.last {
                 activeTabID = next.id
                 if case .tableData(let tbl) = next.kind {
-                    activeTable = tbl
-                    loadTableData(tbl)
+                    openTableTab(tbl)
                 }
             } else {
                 openSqlTab()
@@ -674,8 +674,12 @@ public final class QryBaseAppState: ObservableObject {
 
     // MARK: - SQL Editor with Safe Mode Gate & Auto Schema Refresh
     public func runCurrentSQL(bypassSafeMode: Bool = false) {
+        runSQLText(sqlText, bypassSafeMode: bypassSafeMode)
+    }
+
+    public func runSQLText(_ rawSQL: String, bypassSafeMode: Bool = false) {
         guard sessionHandle != 0 else { return }
-        let trimmed = sqlText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = rawSQL.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
 
         let dialect = activeConnection?.dialect ?? "postgres"
@@ -710,8 +714,7 @@ public final class QryBaseAppState: ObservableObject {
         pendingRawSQL = ""
         pendingRawSafeMode = nil
         guard !sql.isEmpty else { return }
-        sqlText = sql
-        runCurrentSQL(bypassSafeMode: true)
+        runSQLText(sql, bypassSafeMode: true)
     }
 
     public func beautifyCurrentSQL() {
@@ -741,10 +744,7 @@ public final class QryBaseAppState: ObservableObject {
         let dialect = activeConnection?.dialect ?? "postgres"
         if let stmts = try? QryBaseCore.splitStatements(sqlText, dialect: dialect),
            let first = stmts.first {
-            let saved = sqlText
-            sqlText = first.text
-            runCurrentSQL()
-            sqlText = saved
+            runSQLText(first.text)
             return
         }
         runCurrentSQL()

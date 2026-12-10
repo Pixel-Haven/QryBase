@@ -137,6 +137,11 @@ impl LocalStore {
         let conn = Connection::open(path).map_err(|e| {
             QbError::new(ErrorCode::StorageFailed, format!("open sqlite store: {e}"))
         })?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+        }
         let store = Self { conn };
         store.init_schema()?;
         Ok(store)
@@ -159,6 +164,7 @@ impl LocalStore {
                 PRAGMA journal_mode = WAL;
                 PRAGMA synchronous = NORMAL;
                 PRAGMA foreign_keys = ON;
+                PRAGMA busy_timeout = 5000;
 
                 CREATE TABLE IF NOT EXISTS connections (
                     id TEXT PRIMARY KEY,

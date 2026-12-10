@@ -618,7 +618,7 @@ struct WorkspaceView: View {
                 HStack(spacing: 8) {
                     Picker("Column", selection: $state.filterColumn) {
                         Text("Column…").tag("")
-                        ForEach(state.currentColumns) { col in
+                        ForEach(Array(state.currentColumns.enumerated()), id: \.offset) { _, col in
                             Text(col.name).tag(col.name)
                         }
                     }
@@ -698,7 +698,7 @@ struct WorkspaceView: View {
                     state.showInsertRowModal = true
                 }
                 .buttonStyle(NeutralOutlineButtonStyle(theme: t))
-                .disabled(state.activeTable == nil || state.activeConnection?.engine == .redis)
+                .disabled(!isEditableTableGrid)
 
                 Button("- Row") {
                     if let idx = state.selectedRowIndex {
@@ -706,7 +706,7 @@ struct WorkspaceView: View {
                     }
                 }
                 .buttonStyle(NeutralOutlineButtonStyle(theme: t))
-                .disabled(state.selectedRowIndex == nil || state.activeConnection?.engine == .redis)
+                .disabled(!isEditableTableGrid || state.selectedRowIndex == nil)
 
                 Spacer(minLength: 4)
 
@@ -736,7 +736,7 @@ struct WorkspaceView: View {
                     VStack(alignment: .leading, spacing: 6) {
                         Text("Visible Columns")
                             .font(.system(size: 12, weight: .semibold))
-                        ForEach(state.currentColumns) { col in
+                        ForEach(Array(state.currentColumns.enumerated()), id: \.offset) { _, col in
                             Toggle(col.name, isOn: Binding(
                                 get: { !state.hiddenColumns.contains(col.name) },
                                 set: { show in

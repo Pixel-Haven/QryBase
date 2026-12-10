@@ -93,13 +93,19 @@ pub fn complete_sql(
     let mut items = Vec::new();
 
     if let Some(qual) = dot_qualifier {
-        let resolved_table = aliases.get(&qual.to_ascii_lowercase()).map(String::as_str);
+        let clean_qual = qual.trim_matches(['"', '`', '[', ']']);
+        let qual_lc = clean_qual.to_ascii_lowercase();
+        let resolved_table = aliases.get(&qual_lc).map(String::as_str);
+        let has_exact_match = tables.iter().any(|t| {
+            resolved_table.is_some_and(|rt| t.name.eq_ignore_ascii_case(rt))
+                || t.name.eq_ignore_ascii_case(clean_qual)
+        });
         for table in tables {
-            let matches_alias = resolved_table.is_some_and(|t| table.name.eq_ignore_ascii_case(t));
-            if matches_alias
-                || table.name.eq_ignore_ascii_case(qual)
-                || table.name.starts_with(&qual.to_ascii_lowercase())
-            {
+            let matches_exact = resolved_table.is_some_and(|t| table.name.eq_ignore_ascii_case(t))
+                || table.name.eq_ignore_ascii_case(clean_qual);
+            let matches_prefix =
+                !has_exact_match && table.name.to_ascii_lowercase().starts_with(&qual_lc);
+            if matches_exact || matches_prefix {
                 for col in &table.columns {
                     if let Some(score) = fuzzy_score(&col.name, partial) {
                         items.push(CompletionItem {
@@ -170,13 +176,28 @@ fn extract_table_aliases(
     while i + 2 < non_ws.len() {
         let kw = non_ws[i].slice(src);
         if kw.eq_ignore_ascii_case("FROM") || kw.eq_ignore_ascii_case("JOIN") {
-            let tbl = non_ws[i + 1].slice(src).trim_matches(['"', '`', '[', ']']);
-            let next_tok = non_ws[i + 2];
+            let mut tbl_idx = i + 1;
+            // Handle schema-qualified table names like `FROM public.users u`.
+            if tbl_idx + 2 < non_ws.len() && non_ws[tbl_idx + 1].slice(src) == "." {
+                tbl_idx += 2;
+            }
+            if tbl_idx + 1 >= non_ws.len() {
+                i += 1;
+                continue;
+            }
+            let tbl = non_ws[tbl_idx]
+                .slice(src)
+                .trim_matches(['"', '`', '[', ']']);
+            let next_tok = non_ws[tbl_idx + 1];
             if next_tok.kind == SqlTokenKind::Keyword
                 && next_tok.slice(src).eq_ignore_ascii_case("AS")
             {
-                if i + 3 < non_ws.len() && non_ws[i + 3].kind == SqlTokenKind::Identifier {
-                    let alias = non_ws[i + 3].slice(src).trim_matches(['"', '`', '[', ']']);
+                if tbl_idx + 2 < non_ws.len()
+                    && non_ws[tbl_idx + 2].kind == SqlTokenKind::Identifier
+                {
+                    let alias = non_ws[tbl_idx + 2]
+                        .slice(src)
+                        .trim_matches(['"', '`', '[', ']']);
                     map.insert(alias.to_ascii_lowercase(), tbl.to_owned());
                 }
             } else if next_tok.kind == SqlTokenKind::Identifier {
@@ -257,5 +278,29 @@ mod tests {
         let after_dot = complete_sql("SELECT orders.tot", 17, &tables, SqlDialect::Postgres);
         assert_eq!(after_dot.first().unwrap().label, "total_cents");
         assert_eq!(after_dot.first().unwrap().kind, CompletionKind::Column);
+
+        // Schema-qualified alias (`FROM public.orders o`) must resolve cleanly without unrelated prefix matches.
+        let mut multi = tables.clone();
+        multi.push(TableInfo {
+            schema: "public".to_owned(),
+            name: "other_logs".to_owned(),
+            estimated_rows: None,
+            columns: vec![ColumnInfo {
+                name: "other_col".to_owned(),
+                data_type: "text".to_owned(),
+                nullable: true,
+                default_expr: None,
+                is_primary_key: false,
+                extra: None,
+                comment: None,
+            }],
+            indexes: vec![],
+            foreign_keys: vec![],
+            stats: None,
+        });
+        let alias_q = "SELECT o. FROM public.orders o";
+        let alias_hits = complete_sql(alias_q, 9, &multi, SqlDialect::Postgres);
+        assert!(alias_hits.iter().any(|c| c.label == "total_cents"));
+        assert!(!alias_hits.iter().any(|c| c.label == "other_col"));
     }
 }

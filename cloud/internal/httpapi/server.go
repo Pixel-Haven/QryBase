@@ -112,8 +112,10 @@ func (s *Server) Handler() http.Handler {
 		},
 	})
 
-	// Mount self-hosted owner bootstrap redemption endpoint.
-	mux.HandleFunc("POST /bootstrap/redeem", s.handleBootstrapRedeem)
+	// Mount self-hosted owner bootstrap redemption endpoint only in selfhosted profile.
+	if s.cfg.Profile == config.ProfileSelfhosted {
+		mux.HandleFunc("POST /bootstrap/redeem", s.handleBootstrapRedeem)
+	}
 
 	return Middleware(s.logger, s.cfg, s.limiter, apiHandler)
 }
@@ -123,6 +125,12 @@ func (s *Server) requireAuth(w http.ResponseWriter, r *http.Request) (auth.Princ
 	if err != nil {
 		w.Header().Set("WWW-Authenticate", `Bearer realm="qrybase", error="invalid_token"`)
 		WriteProblem(w, http.StatusUnauthorized, "unauthorized", "Unauthorized", err.Error())
+		return auth.Principal{}, false
+	}
+	var lockedAt *time.Time
+	if err := s.pool.QueryRow(r.Context(), `SELECT locked_at FROM accounts WHERE id = $1`, p.AccountID).Scan(&lockedAt); err != nil || lockedAt != nil {
+		w.Header().Set("WWW-Authenticate", `Bearer realm="qrybase", error="invalid_token"`)
+		WriteProblem(w, http.StatusUnauthorized, "account_locked", "Unauthorized", "account is locked or no longer exists")
 		return auth.Principal{}, false
 	}
 	return p, true
@@ -433,6 +441,7 @@ func (s *Server) IssueDeviceEntitlement(w http.ResponseWriter, r *http.Request, 
 		WriteProblem(w, http.StatusInternalServerError, "internal_error", "Internal Server Error", "failed to issue entitlement")
 		return
 	}
+	w.Header().Set("Cache-Control", "no-store")
 	WriteJSON(w, http.StatusOK, resp)
 }
 
@@ -870,6 +879,7 @@ func (s *Server) GetPublicSharedSnapshot(w http.ResponseWriter, r *http.Request,
 		writeShareError(w, err)
 		return
 	}
+	w.Header().Set("Cache-Control", "no-store")
 	WriteJSON(w, http.StatusOK, resp)
 }
 

@@ -744,6 +744,13 @@ func (s *Service) SetTeamStopped(ctx context.Context, accountID, teamID uuid.UUI
 		return api.ScopeStoppedState{}, err
 	}
 
+	reason := strings.TrimSpace(req.Reason)
+	if reason == "" {
+		reason = "verification_stopped"
+	} else if len(reason) > 200 {
+		reason = reason[:200]
+	}
+
 	var updatedAt time.Time
 	err = s.pool.QueryRow(ctx, `
 		INSERT INTO sync_stopped_devices (team_id, account_id, device_id, key_device_id, reason, updated_at)
@@ -751,7 +758,7 @@ func (s *Service) SetTeamStopped(ctx context.Context, accountID, teamID uuid.UUI
 		ON CONFLICT (team_id, device_id) DO UPDATE
 		SET reason = EXCLUDED.reason, key_device_id = EXCLUDED.key_device_id, updated_at = NOW()
 		RETURNING updated_at
-	`, teamID, accountID, deviceID, req.KeyDeviceId, strings.TrimSpace(req.Reason)).Scan(&updatedAt)
+	`, teamID, accountID, deviceID, req.KeyDeviceId, reason).Scan(&updatedAt)
 	if err != nil {
 		return api.ScopeStoppedState{}, err
 	}
@@ -759,7 +766,7 @@ func (s *Service) SetTeamStopped(ctx context.Context, accountID, teamID uuid.UUI
 		TeamId:    teamID,
 		DeviceId:  deviceID,
 		Stopped:   true,
-		Reason:    strings.TrimSpace(req.Reason),
+		Reason:    reason,
 		UpdatedAt: updatedAt.UTC(),
 	}, nil
 }

@@ -126,6 +126,9 @@ func (s *TokenService) VerifyBearer(r *http.Request, now time.Time) (Principal, 
 	if claims.Aud != "qrybase-app" {
 		return Principal{}, errors.New("token audience mismatch")
 	}
+	if claims.Exp <= claims.Iat || claims.Iat > now.Unix()+300 {
+		return Principal{}, errors.New("access token validity window invalid")
+	}
 	if now.Unix() >= claims.Exp {
 		return Principal{}, errors.New("access token expired")
 	}
@@ -156,19 +159,7 @@ func (s *TokenService) VerifyDeviceDPoP(ctx context.Context, r *http.Request, p 
 		return uuid.Nil, nil, err
 	}
 
-	// Enforce single-use jti replay protection (5-minute window).
-	tag, err := s.pool.Exec(ctx, `
-		INSERT INTO dpop_replay_nonces (jti, expires_at)
-		VALUES ($1, $2)
-		ON CONFLICT (jti) DO NOTHING
-	`, claims.Jti, now.Add(5*time.Minute))
-	if err != nil {
-		return uuid.Nil, nil, fmt.Errorf("record DPoP nonce: %w", err)
-	}
-	if tag.RowsAffected() == 0 {
-		return uuid.Nil, nil, errors.New("DPoP proof replay detected")
-	}
-
+	// Verify active device ownership BEFORE persisting replay nonce so bogus keys cannot bloat dpop_replay_nonces.
 	dskB64 := base64.RawURLEncoding.EncodeToString(pub)
 	var deviceID uuid.UUID
 	var keyDeviceID *uuid.UUID
@@ -180,5 +171,23 @@ func (s *TokenService) VerifyDeviceDPoP(ctx context.Context, r *http.Request, p 
 	if err != nil {
 		return uuid.Nil, nil, errors.New("DPoP signing key does not match any active device for account")
 	}
+
+	// Enforce single-use jti replay protection (5-minute window), allowing reuse only after expiry.
+	tag, err := s.pool.Exec(ctx, `
+		INSERT INTO dpop_replay_nonces (jti, expires_at)
+		VALUES ($1, $2)
+		ON CONFLICT (jti) DO UPDATE
+		SET expires_at = EXCLUDED.expires_at
+		WHERE dpop_replay_nonces.expires_at <= NOW()
+	`, claims.Jti, now.Add(5*time.Minute))
+	if err != nil {
+		return uuid.Nil, nil, fmt.Errorf("record DPoP nonce: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return uuid.Nil, nil, errors.New("DPoP proof replay detected")
+	}
+	// Best-effort cleanup of expired replay nonces using idx_dpop_replay_nonces_expires_at.
+	_, _ = s.pool.Exec(ctx, `DELETE FROM dpop_replay_nonces WHERE expires_at <= NOW()`)
+
 	return deviceID, keyDeviceID, nil
 }

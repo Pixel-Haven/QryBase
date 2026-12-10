@@ -60,12 +60,13 @@ impl RecoveryKey {
         payload.zeroize();
 
         let mut grouped = String::with_capacity(56 + 13);
-        for (i, ch) in chars.into_iter().enumerate() {
+        for (i, ch) in chars.iter().enumerate() {
             if i > 0 && i % 4 == 0 {
                 grouped.push('-');
             }
-            grouped.push(ch);
+            grouped.push(*ch);
         }
+        chars.zeroize();
         grouped
     }
 
@@ -76,15 +77,17 @@ impl RecoveryKey {
             if ch == '-' || ch.is_ascii_whitespace() {
                 continue;
             }
-            let val = decode_crockford_char(ch).ok_or_else(|| {
-                QbError::new(
+            let Some(val) = decode_crockford_char(ch) else {
+                symbols.zeroize();
+                return Err(QbError::new(
                     ErrorCode::InvalidArgument,
                     "invalid Crockford Base32 character in Recovery Key",
-                )
-            })?;
+                ));
+            };
             symbols.push(val);
         }
         if symbols.len() != 56 {
+            symbols.zeroize();
             return Err(QbError::new(
                 ErrorCode::InvalidArgument,
                 "Recovery Key must contain exactly 56 Crockford Base32 characters",
@@ -95,7 +98,7 @@ impl RecoveryKey {
         let mut bit_buf: u32 = 0;
         let mut bits: u8 = 0;
         let mut out_idx = 0usize;
-        for sym in symbols {
+        for &sym in &symbols {
             bit_buf = (bit_buf << 5) | u32::from(sym);
             bits += 5;
             if bits >= 8 {
@@ -104,6 +107,7 @@ impl RecoveryKey {
                 out_idx += 1;
             }
         }
+        symbols.zeroize();
 
         let sum = digest(&SHA256, &payload[..32]);
         let checksum_ok = payload[32] == sum.as_ref()[0]

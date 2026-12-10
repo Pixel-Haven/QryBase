@@ -236,7 +236,7 @@ struct WelcomeView: View {
         let panel = NSSavePanel()
         panel.title = "Backup \(conn.name) to SQL Dump"
         panel.nameFieldStringValue = "\(conn.database)-backup.sql"
-        panel.allowedContentTypes = [.plainText]
+        panel.allowedContentTypes = [UTType(filenameExtension: "sql") ?? .plainText]
         if panel.runModal() == .OK, let url = panel.url {
             do {
                 let dump = try state.generateSQLBackup(for: conn)

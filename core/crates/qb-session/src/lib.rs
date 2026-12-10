@@ -421,7 +421,7 @@ impl PendingChangeLedger {
 
         // 1. UPDATE statements for modified rows not also marked deleted.
         for (pk, (pk_vals, edits)) in &self.modified {
-            if self.deleted.contains_key(pk) || edits.is_empty() {
+            if self.deleted.contains_key(pk) || edits.is_empty() || pk_vals.is_empty() {
                 continue;
             }
             let set_clauses: Vec<String> = edits
@@ -445,13 +445,24 @@ impl PendingChangeLedger {
                 })
                 .collect();
             let where_clause = format_pk_where(pk_vals, dialect);
+            // If any PK column itself was edited, rollback WHERE must match the new PK value!
+            let rollback_pk_vals: Vec<(String, CellValue)> = pk_vals
+                .iter()
+                .map(|(col, val)| {
+                    let next_val = edits
+                        .get(col)
+                        .map_or_else(|| val.clone(), |e| e.new_value.clone());
+                    (col.clone(), next_val)
+                })
+                .collect();
+            let rollback_where = format_pk_where(&rollback_pk_vals, dialect);
 
             statements.push(format!(
                 "UPDATE {qualified_table} SET {} WHERE {where_clause};",
                 set_clauses.join(", ")
             ));
             let rollback_sql = format!(
-                "UPDATE {qualified_table} SET {} WHERE {where_clause};",
+                "UPDATE {qualified_table} SET {} WHERE {rollback_where};",
                 rollback_clauses.join(", ")
             );
             rewind_entries.push(RewindEntry {
@@ -499,6 +510,9 @@ impl PendingChangeLedger {
 
         // 3. DELETE statements for deleted rows (with full INSERT rollback for Data Rewind!).
         for (pk, (pk_vals, orig)) in &self.deleted {
+            if pk_vals.is_empty() {
+                continue;
+            }
             let where_clause = format_pk_where(pk_vals, dialect);
             statements.push(format!(
                 "DELETE FROM {qualified_table} WHERE {where_clause};"
@@ -674,9 +688,17 @@ pub fn build_table_browse_query(params: &TableBrowseQuery<'_>) -> String {
         sql.push_str(" ORDER BY ");
         sql.push_str(&quote_identifier(col, dialect));
         sql.push_str(if desc { " DESC" } else { " ASC" });
+    } else if dialect == SqlDialect::Mssql {
+        sql.push_str(" ORDER BY (SELECT NULL)");
     }
 
-    sql.push_str(&format!(" LIMIT {limit} OFFSET {offset}"));
+    if dialect == SqlDialect::Mssql {
+        sql.push_str(&format!(
+            " OFFSET {offset} ROWS FETCH NEXT {limit} ROWS ONLY"
+        ));
+    } else {
+        sql.push_str(&format!(" LIMIT {limit} OFFSET {offset}"));
+    }
     sql
 }
 
@@ -899,5 +921,52 @@ mod tests {
         assert_eq!(ledger.pending_count(), 1);
         assert_eq!(ledger.staged_snapshot().edits.len(), 1);
         assert!(ledger.staged_snapshot().deleted_pks.is_empty());
+    }
+
+    #[test]
+    fn pk_edit_rewind_sql_matches_new_pk_and_mssql_pagination_syntax() {
+        let mut ledger = PendingChangeLedger::new();
+        let pk = PrimaryKeyRef::single("id", &CellValue::Text("old-id".to_owned()));
+        ledger.stage_edit(
+            pk,
+            vec![("id".to_owned(), CellValue::Text("old-id".to_owned()))],
+            "id",
+            CellValue::Text("old-id".to_owned()),
+            CellValue::Text("new-id".to_owned()),
+        );
+        let plan = ledger.build_commit_plan(
+            CommitTarget {
+                connection_id: "c1",
+                database_name: "db",
+                schema: Some("public"),
+                table: "users",
+                dialect: SqlDialect::Postgres,
+                safe_mode: SafeModeLevel::Alert,
+            },
+            1_700_000_000,
+        );
+        assert_eq!(
+            plan.statements,
+            vec![r#"UPDATE "public"."users" SET "id" = 'new-id' WHERE "id" = 'old-id';"#]
+        );
+        assert_eq!(
+            plan.rewind_entries[0].rollback_sql,
+            r#"UPDATE "public"."users" SET "id" = 'old-id' WHERE "id" = 'new-id';"#
+        );
+
+        let mssql = build_table_browse_query(&TableBrowseQuery {
+            schema: Some("dbo"),
+            table: "users",
+            filters: &[],
+            raw_where: None,
+            order_by: None,
+            limit: 50,
+            offset: 100,
+            dialect: SqlDialect::Mssql,
+        });
+        assert_eq!(
+            mssql,
+            "SELECT * FROM [dbo].[users] ORDER BY (SELECT NULL) OFFSET 100 ROWS FETCH NEXT 50 ROWS ONLY"
+        );
     }
 }

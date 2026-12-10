@@ -745,6 +745,23 @@ func TestSaasDeviceCapAndRateLimiting(t *testing.T) {
 		}
 	}
 
+	// Bootstrap endpoint must NOT be mounted in PROFILE=saas.
+	bsRes := env.doJSON(http.MethodPost, "/bootstrap/redeem", "", nil, map[string]string{
+		"code": "anything", "email": "pro@pixelhaven.dev",
+	})
+	if bsRes.Status != http.StatusNotFound {
+		t.Fatalf("expected 404 for /bootstrap/redeem in saas profile, got %d", bsRes.Status)
+	}
+
+	// Locking an account must immediately reject active access tokens with 401.
+	if _, err := env.pool.Exec(context.Background(), `UPDATE accounts SET locked_at = NOW() WHERE email = 'pro@pixelhaven.dev'`); err != nil {
+		t.Fatalf("lock account: %v", err)
+	}
+	lockedRes := env.doJSON(http.MethodGet, "/v2/me", tok.AccessToken, nil, nil)
+	if lockedRes.Status != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for locked account token, got %d %s", lockedRes.Status, string(lockedRes.Body))
+	}
+
 	tight := setupPostgresEnv(t, config.ProfileSelfhosted, 2)
 	for i := range 3 {
 		res := tight.doJSON(http.MethodGet, "/v2/pricing", "", nil, nil)

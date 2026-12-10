@@ -133,7 +133,15 @@ final class QryBaseKitTests: XCTestCase {
         XCTAssertEqual(state.currentRows.count, 3)
         state.openTableTab("users")
 
-        // Safe Mode MUST intercept destructive raw SQL on guarded connection!
+        // Safe Mode MUST intercept destructive raw SQL on guarded connection,
+        // and approving Run Current must NOT overwrite multi-statement sqlText!
+        let multiScript = "DELETE FROM users WHERE id = 'nonexistent';\nSELECT 1;"
+        state.sqlText = multiScript
+        state.runFirstStatementSQL()
+        XCTAssertTrue(state.showRawSQLSafeModeModal)
+        state.confirmPendingRawSQL()
+        XCTAssertEqual(state.sqlText, multiScript)
+
         state.sqlText = "DELETE FROM users;"
         state.runCurrentSQL()
         XCTAssertTrue(state.showRawSQLSafeModeModal)

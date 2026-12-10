@@ -142,6 +142,16 @@
       showBanner(err.message, "error");
       return false;
     }
+    const prevOrigin = sessionStorage.getItem(STORAGE_ORIGIN);
+    if (prevOrigin && prevOrigin !== origin) {
+      // Zero-trust isolation: never reuse tokens issued by a different server origin.
+      sessionStorage.removeItem(STORAGE_ACCESS);
+      sessionStorage.removeItem(STORAGE_REFRESH);
+      sessionStorage.removeItem(STORAGE_PKCE_VERIFIER);
+      sessionStorage.removeItem(STORAGE_PKCE_STATE);
+      clearAuthenticatedDOM();
+      updateAuthChrome(null);
+    }
     sessionStorage.setItem(STORAGE_ORIGIN, origin);
     healthPill.className = "badge badge-neutral mono";
     healthPill.textContent = "Checking…";
@@ -399,10 +409,10 @@
   }
 
   // ================= Load Live Authenticated Portal Data =================
-  async function loadAllAuthenticatedData() {
+  async function loadAllAuthenticatedData(allowSilentRefresh = true) {
     if (!getAccessToken()) {
+      clearAuthenticatedDOM();
       updateAuthChrome(null);
-      renderFeatureGrid();
       return;
     }
     try {
@@ -423,7 +433,31 @@
       updateAuthChrome(meRes.data);
     } catch (err) {
       if (err.status === 401) {
+        if (allowSilentRefresh && getRefreshToken()) {
+          const rt = getRefreshToken();
+          try {
+            const form = new URLSearchParams({
+              grant_type: "refresh_token",
+              client_id: "qrybase-portal",
+              refresh_token: rt,
+            });
+            const { data } = await apiFetch("/oauth/token", {
+              method: "POST",
+              noAuth: true,
+              headers: { "Content-Type": "application/x-www-form-urlencoded" },
+              body: form.toString(),
+            });
+            sessionStorage.setItem(STORAGE_ACCESS, data.access_token);
+            if (data.refresh_token) sessionStorage.setItem(STORAGE_REFRESH, data.refresh_token);
+            await loadAllAuthenticatedData(false);
+            return;
+          } catch {
+            // Fall through to full sign-out state cleanup below.
+          }
+        }
         sessionStorage.removeItem(STORAGE_ACCESS);
+        sessionStorage.removeItem(STORAGE_REFRESH);
+        clearAuthenticatedDOM();
         updateAuthChrome(null);
         showBanner("Session expired — please sign in again.", "error");
       } else {
