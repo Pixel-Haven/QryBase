@@ -158,7 +158,34 @@ func (sr *statusRecorder) WriteHeader(code int) {
 	sr.ResponseWriter.WriteHeader(code)
 }
 
-// Middleware wraps an http.Handler with structured JSON access logging and rate limiting.
+// applyShareCORS sets strict CORS headers on public snapshot viewer routes (/v2/shared/*)
+// only for the configured PUBLIC_SHARE_ORIGIN (or PUBLIC_API_ORIGIN). Returns true if an
+// OPTIONS preflight request was handled directly.
+func applyShareCORS(w http.ResponseWriter, r *http.Request, cfg config.Config) bool {
+	if !strings.HasPrefix(r.URL.Path, "/v2/shared/") {
+		return false
+	}
+	origin := strings.TrimRight(strings.TrimSpace(r.Header.Get("Origin")), "/")
+	allowed := origin != "" && (origin == cfg.PublicShareOrigin || origin == cfg.PublicAPIOrigin)
+	w.Header().Add("Vary", "Origin")
+	if allowed {
+		w.Header().Set("Access-Control-Allow-Origin", origin)
+		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, X-Share-Password")
+		w.Header().Set("Access-Control-Max-Age", "600")
+	}
+	if r.Method == http.MethodOptions {
+		if allowed {
+			w.WriteHeader(http.StatusNoContent)
+		} else {
+			w.WriteHeader(http.StatusForbidden)
+		}
+		return true
+	}
+	return false
+}
+
+// Middleware wraps an http.Handler with structured JSON access logging, public-share CORS, and rate limiting.
 // Never logs Authorization, DPoP, X-Share-Password, cookies, or query strings containing codes/tokens.
 func Middleware(logger *slog.Logger, cfg config.Config, limiter *RateLimiter, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -179,7 +206,9 @@ func Middleware(logger *slog.Logger, cfg config.Config, limiter *RateLimiter, ne
 		}
 
 		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
-		next.ServeHTTP(rec, r)
+		if !applyShareCORS(rec, r, cfg) {
+			next.ServeHTTP(rec, r)
+		}
 
 		logger.Info("http_request",
 			"method", r.Method,

@@ -925,7 +925,6 @@ version = "0.1.0"
 dependencies = [
  "qb-core",
  "serde",
- "serde_json",
 ]
 
 [[package]]
@@ -1053,6 +1052,17 @@ dependencies = [
  "qb-core",
  "qb-driver-sqlite",
  "qb-sql",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "qb-plugin-abi"
+version = "0.1.0"
+dependencies = [
+ "aws-lc-rs",
+ "base64 0.22.1",
+ "qb-core",
  "serde",
  "serde_json",
 ]

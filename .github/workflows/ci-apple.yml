@@ -1,0 +1,32 @@
+name: CI — Apple Native Shell (macOS + iOS)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-apple-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  macos-build-test:
+    name: Build libqb_ffi.a + Swift 6 QryBaseMac & QryBaseKitTests
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build release libqb_ffi.a
+        run: cargo build --release -p qb-ffi
+
+      - name: Run Swift <-> Rust FFI unit tests
+        working-directory: apple
+        run: swift test
+
+      - name: Bundle standalone QryBase.app
+        run: ./apple/Scripts/bundle-macos-app.sh

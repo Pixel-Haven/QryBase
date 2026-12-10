@@ -1,0 +1,34 @@
+name: CI — Windows Native Shell (WinUI 3 + Native AOT)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows-winui3-build:
+    name: Build qb_ffi.dll + WinUI 3 Native AOT shell
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Setup .NET 9 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "9.0.x"
+
+      - name: Build release qb_ffi.dll
+        run: cargo build --release -p qb-ffi
+
+      - name: Build QryBase.App (x64)
+        run: |
+          dotnet build windows/QryBase.App/QryBase.App.csproj -c Release -p:Platform=x64

@@ -1,0 +1,27 @@
+replicaCount: 2
+
+image:
+  repository: ghcr.io/pixelhaven/qrybase-cloud
+  tag: "0.1.0"
+  pullPolicy: IfNotPresent
+
+service:
+  type: ClusterIP
+  port: 8080
+
+config:
+  profile: selfhosted
+  publicApiOrigin: "https://qrybase.acme.internal"
+  publicShareOrigin: "https://share.qrybase.acme.internal"
+  clientIpMode: "xff"
+  trustedProxyCidrs: "10.0.0.0/8,172.16.0.0/12"
+  policyPasswordSync: true
+  policyHistorySync: true
+  policySharesEnabled: true
+
+# Reference an existing Kubernetes Secret containing DATABASE_URL and SIGNING_ED25519_SEED_B64
+existingSecret: "qrybase-cloud-secrets"
+
+networkPolicy:
+  enabled: true
+  allowExternalEgress: false

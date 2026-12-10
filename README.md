@@ -31,7 +31,50 @@ Visual brand and UI mockups live in [`brand/mockups/`](brand/mockups/).
 
 ---
 
-## Status
+## Repository Layout
 
-**Phase:** Pre-implementation specification complete (`M0` ready).  
-See [docs/ROADMAP.md](docs/ROADMAP.md) to begin **Milestone 1 (`qrybase-cloud`)** or **Milestone 2 (`qrybase-core`)**.
+| Path | Description |
+| :--- | :--- |
+| `core/` | 20-crate clean-room Rust workspace (`qb-core`, `qb-sql`, `qb-keys` Suite `qb1` E2EE, `qb-records`, `qb-storage`, `qb-foreign-import`, `qb-export`, `qb-compare`, `qb-session`, `qb-cloud-api`, `qb-account`, `qb-sync`, `qb-ai`, `qb-mcp`, `qb-plugin-abi`, `qb-cli`, `qb-ffi`, plus SQLite, PostgreSQL & Redis drivers) and canonical `core/openapi/v2.openapi.json` |
+| `cloud/` | Go + PostgreSQL 18 `qrybase-cloud` modular monolith (`PROFILE=saas|selfhosted`), multi-stage distroless `Dockerfile`, Docker Compose stack (`cloud/deploy/`), and Kubernetes Helm chart (`cloud/deploy/helm/qrybase-cloud/`) |
+| `apple/` | Swift 6 native macOS (`QryBaseMac`) + universal iOS/iPadOS (`QryBaseMobile`) apps statically linked to `libqb_ffi.a`, plus standalone `QryBase.app` bundler |
+| `linux/` | Native Rust + GTK 4 + libadwaita workbench & Flathub Flatpak manifest (`dev.qrybase.QryBase.yml`) |
+| `windows/` | Native C# + WinUI 3 (Native AOT) workbench with `[LibraryImport("qb_ffi")]` interop |
+| `web/` | Pure-neutral `qrybase.dev` landing site and interactive `share.qrybase.dev` public snapshot viewer |
+| `brand/` | Concept B vector master icons, platform icon generator (`scripts/build-icons.sh`), and visual mockups |
+
+---
+
+## Quickstart
+
+### 1. Run all verification checks (OpenAPI, Rust core, Go cloud)
+```bash
+task default
+```
+
+### 2. Build & Launch Native macOS App (`apple/dist/QryBase.app`)
+```bash
+./apple/Scripts/bundle-macos-app.sh
+open apple/dist/QryBase.app
+```
+
+### 3. Run the `qrybase` CLI & local MCP server
+```bash
+cargo run --release -p qb-cli -- --help
+cargo run --release -p qb-cli -- mcp ./local.db
+```
+
+### 4. Self-Host `qrybase-cloud` (Docker Compose + PostgreSQL 18)
+```bash
+cd cloud/deploy
+cp .env.example .env
+# Set SIGNING_ED25519_SEED_B64 and POSTGRES_PASSWORD in .env
+docker compose up -d --build --wait
+docker compose exec qrybase-cloud /qrybase-cloud bootstrap --email admin@example.com
+```
+
+---
+
+## License
+
+Apache License 2.0 — see [LICENSE](LICENSE) and [NOTICE](NOTICE).

@@ -1,0 +1,35 @@
+name: CI — Linux Native Shell (GTK 4 + libadwaita)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-linux-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux-gtk4-build:
+    name: Build Linux GTK 4 + libadwaita workbench
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install GTK 4 & libadwaita development libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-4-dev libadwaita-1-dev pkg-config
+
+      - name: Install pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            linux -> linux/target
+
+      - name: Check & build qrybase-linux
+        working-directory: linux
+        run: cargo build --release --manifest-path Cargo.toml

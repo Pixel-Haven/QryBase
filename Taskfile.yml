@@ -5,7 +5,7 @@ vars:
 
 tasks:
   default:
-    desc: Run all M0 verification checks (OpenAPI, Rust, Go)
+    desc: Run all core verification checks (OpenAPI, Rust 20 crates, Go cloud)
     cmds:
       - task: openapi:validate
       - task: rust:check
@@ -83,6 +83,28 @@ tasks:
     desc: Regenerate all platform icons from brand/icons/*.svg
     cmds:
       - ./scripts/build-icons.sh
+
+  apple:test:
+    desc: Build release libqb_ffi.a and run Swift 6 QryBaseKit FFI tests (macOS)
+    cmds:
+      - cargo build --release -p qb-ffi
+      - cd apple && swift test
+
+  apple:bundle:
+    desc: Build standalone apple/dist/QryBase.app bundle (macOS)
+    cmds:
+      - ./apple/Scripts/bundle-macos-app.sh
+
+  cli:build:
+    desc: Build release qrybase CLI binary
+    cmds:
+      - cargo build --release -p qb-cli
+
+  cloud:compose:up:
+    desc: Boot self-hosted qrybase-cloud + PostgreSQL 18 via Docker Compose
+    dir: cloud/deploy
+    cmds:
+      - docker compose up -d --build --wait
 
   lint:
     desc: Run all repository linters

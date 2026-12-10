@@ -15,6 +15,7 @@ members = [
     "core/crates/qb-sync",
     "core/crates/qb-ai",
     "core/crates/qb-mcp",
+    "core/crates/qb-plugin-abi",
     "core/crates/qb-cli",
     "core/crates/qb-ffi",
     "core/crates/drivers/sqlite",

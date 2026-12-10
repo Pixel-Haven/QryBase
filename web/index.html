@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>QryBase by PixelHaven — Query at native speed. Own the base.</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="index.html">
+      <svg width="24" height="24" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+        <path d="M32 8L54 20.5L32 33L10 20.5Z" stroke="#E5E5E5" stroke-width="4.5" stroke-linejoin="round"/>
+        <path d="M10 31.5L32 44L44.5 36.8" stroke="#E5E5E5" stroke-width="4.5" stroke-linecap="round"/>
+        <path d="M10 42.5L32 55L40.5 50.2" stroke="#E5E5E5" stroke-width="4.5" stroke-linecap="round"/>
+        <path d="M38 39L55 51" stroke="#22C55E" stroke-width="5.2" stroke-linecap="round"/>
+      </svg>
+      <span>QryBase</span>
+      <span class="badge">Apache-2.0</span>
+    </a>
+    <nav class="nav">
+      <a href="#platforms">Native Apps</a>
+      <a href="#selfhost">Self-Host</a>
+      <a href="#security">Suite qb1 E2EE</a>
+      <a href="share.html">Share Viewer</a>
+    </nav>
+  </header>
+
+  <main class="container">
+    <section class="hero">
+      <span class="badge">Open Source · by PixelHaven · qrybase.dev</span>
+      <h1>Query at native speed.<br>Own the base.</h1>
+      <p>
+        A clean-room, open-source native database workbench for macOS, iOS, iPadOS, Linux, and Windows.
+        Shared Rust engine, pure-neutral charcoal ergonomics, zero Electron, zero forced login, and a single-container Go + PostgreSQL 18 self-hostable E2EE sync server.
+      </p>
+      <div class="cta-row">
+        <a class="btn btn-primary" href="#selfhost">Self-Host in 2 Minutes</a>
+        <a class="btn" href="share.html">Open Share Snapshot Viewer</a>
+      </div>
+      <div class="code-box mono">
+        <span style="color:#22C55E;">●</span> qrybase query ./billing.sqlite "SELECT email, revenue FROM summary ORDER BY revenue DESC;" --safe-mode
+      </div>
+    </section>
+
+    <section id="platforms" style="margin-top:48px;">
+      <h2>100% Native Across All 5 Platforms — One Rust Core</h2>
+      <div class="grid">
+        <div class="card">
+          <h3>macOS (Swift 6 · AppKit/SwiftUI)</h3>
+          <p>6.6 MB standalone Apple Silicon &amp; Intel binary linked directly to <code>libqb_ffi.a</code> with TablePlus keybindings &amp; Touch ID Safe Mode.</p>
+        </div>
+        <div class="card">
+          <h3>Linux (Rust · GTK 4 + libadwaita)</h3>
+          <p>Direct Cargo crate linking to <code>qrybase-core</code>, Wayland-native, Secret Service vault, Flatpak packaging.</p>
+        </div>
+        <div class="card">
+          <h3>Windows (C# · WinUI 3 Native AOT)</h3>
+          <p>AOT-compiled WinUI 3 shell speaking zero-copy C ABI to <code>qb_ffi.dll</code> with Credential Manager &amp; Windows Hello.</p>
+        </div>
+        <div class="card">
+          <h3>iOS &amp; iPadOS (SwiftUI)</h3>
+          <p>Universal mobile workbench sharing <code>QryBaseKit</code> over the same Rust core with touch cards &amp; Face ID.</p>
+        </div>
+      </div>
+    </section>
+
+    <section id="security" style="margin-top:48px;">
+      <h2>Zero-Knowledge Suite <code class="mono">qb1</code> E2EE</h2>
+      <div class="grid">
+        <div class="card">
+          <h3>Destination-Bound Envelopes</h3>
+          <p>Passwords and SSH keys are sealed with AES-256-GCM + ISO 7816-4 bucket padding bound to exact host, port, TLS, and SSH route.</p>
+        </div>
+        <div class="card">
+          <h3>Non-Auto-Committing Diffs</h3>
+          <p>Grid edits stage locally (amber/crimson/emerald) until explicit SQL Preview (<code>👁</code>) and atomic <code>⌘S</code> commit with Safe Mode guardrails.</p>
+        </div>
+        <div class="card">
+          <h3>DPoP + Ed25519 Entitlements</h3>
+          <p>Every sync write is DPoP-bound to the device's hardware-protected signing key; self-hosted servers sign their own Ed25519 JWKS.</p>
+        </div>
+      </div>
+    </section>
+
+    <section id="selfhost" style="margin-top:48px;">
+      <h2>Self-Host <code class="mono">qrybase-cloud</code> (Air-Gappable)</h2>
+      <p style="color:var(--qb-muted);font-size:14px;">
+        Single distroless Go binary + PostgreSQL 18 container (`PROFILE=selfhosted`). Zero runtime calls to <code>*.qrybase.dev</code>.
+      </p>
+      <pre class="code-box mono">cd cloud/deploy
+cp .env.example .env
+docker compose up -d --wait
+docker compose exec qrybase-cloud /qrybase-cloud bootstrap</pre>
+    </section>
+  </main>
+
+  <footer class="footer">
+    QryBase · Apache-2.0 Open Source by PixelHaven (`qrybase.dev`)
+  </footer>
+</body>
+</html>

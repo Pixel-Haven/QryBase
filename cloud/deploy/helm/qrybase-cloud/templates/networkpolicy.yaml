@@ -1,0 +1,35 @@
+{{- if .Values.networkPolicy.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Release.Name }}-qrybase-cloud
+  labels:
+    app.kubernetes.io/name: qrybase-cloud
+    app.kubernetes.io/instance: {{ .Release.Name }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: qrybase-cloud
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - ports:
+        - protocol: TCP
+          port: 8080
+  egress:
+    # Always allow DNS resolution and in-cluster PostgreSQL 18 traffic.
+    - ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+        - protocol: TCP
+          port: 5432
+{{- if .Values.networkPolicy.allowExternalEgress }}
+    # Allow outbound HTTPS (e.g., external OIDC IdP / SaaS billing) only when explicitly enabled.
+    - ports:
+        - protocol: TCP
+          port: 443
+{{- end }}
+{{- end }}

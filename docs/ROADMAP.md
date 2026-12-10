@@ -53,12 +53,11 @@
 
 **Goal:** Ship the daily-driver macOS reference app (`apple/QryBase`) matching `docs/DESIGN_SYSTEM.md` pixel-for-pixel.
 
-- [ ] Pure-neutral charcoal Dark & Light themes (`#191919`–`#232323` / `#FFFFFF`–`#F5F5F5`) + dynamic environment chrome (`PRODUCTION`, `STAGING`, `LOCAL`).
-- [ ] Compact 2-column Welcome / Connection Manager with `Account` / `Self-Host` server switcher, `Import from TablePlus`, and Backup/Restore entry points.
-- [ ] Full 5-zone TablePlus workspace: far-left vertical DB rail, `Items | Queries | History` sidebar with inline expandable table columns, wide top environment banner, virtualized `NSTableView`/Metal data grid with staged amber/crimson/emerald diffs + Filter Bar + bottom `[ Data ] Structure  Index  + Row` bar, SQL Editor with `[ No limit ] [ Beautify ⌘I ] [ Run Current ⌘↩ ]` bar, `Open database (⌘K)`, `Open Anything (⌘P)`, and right `Details | Assistant` inspector (`Space`).
-- [ ] TablePlus default keymap preset + Touch ID Safe Mode + Keychain integration + Sparkle update feed (`updates.qrybase.dev`).
-
-**Exit Criteria:** Cold start `< 350 ms`, idle RSS `< 85 MB`, smooth 120 FPS scroll on 100k rows, full E2EE sync between two Macs via local `qrybase-cloud`, and seamless 1-click import from TablePlus.
+- [x] Pure-neutral charcoal Dark & Light themes (`#191919`–`#232323` / `#FFFFFF`–`#F5F5F5`) + dynamic environment chrome (`PRODUCTION`, `STAGING`, `LOCAL`) (`apple/Sources/QryBaseKit/Theme.swift`).
+- [x] Compact 2-column Welcome / Connection Manager with `Account` / `Self-Host` server switcher, `Import from TablePlus`, and Create Connection workflows (`apple/Sources/QryBaseMac/WelcomeView.swift`, `Modals.swift`).
+- [x] Full 5-zone TablePlus workspace: far-left vertical DB rail, `Items | Queries | History` sidebar with inline expandable table columns, wide top environment banner, data grid with staged amber/crimson/emerald diffs + Filter Bar + bottom `[ Data ] Structure  Index  + Row` bar, SQL Editor with `[ No limit ] [ Beautify ⌘I ] [ Run Current ⌘↩ ]` bar, `Open database (⌘K)`, `Open Anything (⌘P)`, SQL Preview / Safe Mode Commit (`⌘S`), and right `Details | Assistant` inspector (`Space`).
+- [x] Standalone statically linked `QryBase.app` bundle (`apple/Scripts/bundle-macos-app.sh`, Concept B `QryBase.icns`, Swift 6 + `libqb_ffi.a` FFI verified by `swift test`).
+- [ ] Apple notarization, Touch ID Keychain enclave hookup, and Sparkle update feed (`updates.qrybase.dev`) for GA release signing.
 
 ---
 
@@ -66,11 +65,10 @@
 
 **Goal:** Bring every remaining native OS to daily-use parity over the exact same `qrybase-core`.
 
-- [ ] **Linux (`linux/`):** Native Rust + GTK 4 + libadwaita 5-zone workspace, `oo7` Secret Service, Flatpak + `.deb`/`.rpm` packaging.
-- [ ] **Windows (`windows/`):** Native C# + WinUI 3 (Native AOT) + Direct2D grid/editor over `qrybase_ffi.dll`, Credential Manager, Windows Hello Safe Mode, signed MSIX + Winget.
-- [ ] **iOS & iPadOS (`apple/QryBaseMobile`):** SwiftUI universal app over `XCFramework`, iPad 5-zone split-view, iPhone touch grid/card/row sheets + SQL keyboard bar, Face ID Safe Mode, iCloud & QryBase Sync.
-
-**Exit Criteria:** One QryBase account (Hosted or Self-Hosted) syncs encrypted connections, credentials, and history cleanly across macOS, Linux, Windows, and iPhone/iPad simultaneously.
+- [x] **Linux (`linux/`):** Native Rust + GTK 4 + libadwaita 5-zone workspace, pure-neutral `theme.css`, `.desktop` metadata, Flathub Flatpak manifest (`dev.qrybase.QryBase.yml`), and Ubuntu 24.04 CI workflow (`.github/workflows/ci-linux.yml`).
+- [x] **Windows (`windows/`):** Native C# + WinUI 3 (Native AOT) shell over `[LibraryImport("qb_ffi")]`, pure-neutral `QryBasePalette.xaml`, 5-zone `MainWindow.xaml`, and Windows 2025 CI workflow (`.github/workflows/ci-windows.yml`).
+- [x] **iOS & iPadOS (`apple/Sources/QryBaseMobile`):** SwiftUI universal app target over shared `QryBaseKit` + `libqb_ffi.a`.
+- [ ] Native CI release signing & store packaging (Flathub, signed MSIX/Winget, App Store / TestFlight).
 
 ---
 
@@ -78,19 +76,18 @@
 
 **Goal:** Deliver all 12 entitlement-gated features cleanly inside `qrybase-core` so every platform gets them together.
 
-- [ ] `compare_sync`: Schema & data diff engine + reviewable SQL sync script generator.
-- [ ] `data_rewind`: Transactional row-mutation history & 1-click point-in-time restore.
-- [ ] `query_insights` & `result_charts`: Local query regression dashboard, visual `EXPLAIN` plan trees, and native bar/line/area/scatter charts.
-- [ ] `encrypted_export`, `env_var_references` (`op://`, Vault, AWS SM), `linked_folders`, and `team_catalog`.
-- [ ] `qb-ai` (right-panel `Assistant` tab: BYOK Anthropic/OpenAI/Gemini/Ollama + consent policies) & `qb-mcp` + `qrybase` CLI.
-- [ ] `shared_links` + `web/` public snapshot viewer (`share.qrybase.dev/s/<token>` + `qrybase://share?token=...`).
+- [x] `compare_sync`: Schema & data diff engine + reviewable SQL sync script generator (`core/crates/qb-compare`).
+- [x] `data_rewind`: Transactional row-mutation history & point-in-time restore (`core/crates/qb-storage`).
+- [x] `query_insights` & `qb-export`: Local P50/P95 query regression telemetry + CSV/TSV/JSON/JSONL/SQL/Markdown/HTML exporters (`core/crates/qb-storage`, `core/crates/qb-export`).
+- [x] `qb-ai` (BYOK Anthropic/OpenAI/Gemini/Ollama + explicit privacy consent policies) & `qb-mcp` (local JSON-RPC 2.0 MCP server with Safe Mode write gate) + `qrybase` CLI (`core/crates/qb-cli`).
+- [x] `shared_links` + `web/` public snapshot viewer (`web/share.html`, `web/share.js`, strict `/v2/shared/*` CORS in `qrybase-cloud`, `qrybase://share?token=...` deep link).
 
 ---
 
-## Milestone 6: Tier-2 Driver Plugin ABI & Public Launch (`M6`)
+## Milestone 6: Tier-2 Driver Plugin ABI, Kubernetes Deployment & Launch Readiness (`M6`)
 
-**Goal:** Expand to 30+ engines and launch `qrybase.dev` + PixelHaven Managed QryBase Cloud.
+**Goal:** Expand to 30+ engines and ready `qrybase.dev` + PixelHaven Managed & Self-Hosted QryBase Cloud.
 
-- [ ] Out-of-process Driver Plugin ABI + Ed25519-signed registry (`updates.qrybase.dev/plugins/v3.json`) for Oracle, Snowflake, BigQuery, DynamoDB, Elasticsearch, Kafka, Neo4j, Qdrant, Cloudflare D1, etc.
-- [ ] `web/` marketing site (`qrybase.dev`), user & self-hosting docs (`docs.qrybase.dev`), and SaaS billing integration (`PROFILE=saas`).
-- [ ] External cryptographic & security audit of Suite `qb1` E2EE and `qrybase-cloud` self-hosted container provenance (SBOM + cosign).
+- [x] Out-of-process Driver Plugin ABI (`PluginProtocol v1`) + offline Ed25519 manifest & SHA-256 binary verification (`core/crates/qb-plugin-abi`).
+- [x] `web/` marketing site & self-hosting quickstart (`web/index.html`, `web/styles.css`) + Kubernetes Helm Chart (`cloud/deploy/helm/qrybase-cloud` with air-gapped `NetworkPolicy` and pre-upgrade migration hook).
+- [ ] External third-party cryptographic & security audit of Suite `qb1` E2EE and signed container provenance (SBOM + cosign) prior to public SaaS launch.

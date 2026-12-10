@@ -1,0 +1,9 @@
+apiVersion: v2
+name: qrybase-cloud
+description: Open-source self-hostable QryBase Cloud backend (Go + PostgreSQL 18, air-gappable)
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+home: https://qrybase.dev
+sources:
+  - https://github.com/PixelHaven/QryBase
