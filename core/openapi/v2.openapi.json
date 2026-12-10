@@ -1,0 +1,1890 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "QryBase Cloud API",
+    "version": "2.0.0",
+    "description": "Canonical /v2 HTTP API contract for qrybase-cloud (PixelHaven managed QryBase Cloud and self-hosted deployments). All errors use RFC 9457 Problem Details; rate-limited 429 responses include Retry-After.",
+    "license": {
+      "name": "Apache-2.0",
+      "url": "https://www.apache.org/licenses/LICENSE-2.0"
+    }
+  },
+  "servers": [
+    {
+      "url": "https://api.qrybase.dev",
+      "description": "PixelHaven Managed QryBase Cloud (default)"
+    },
+    {
+      "url": "https://{host}",
+      "description": "Self-hosted qrybase-cloud instance",
+      "variables": {
+        "host": {
+          "default": "qrybase.internal",
+          "description": "Hostname (and optional port) of the self-hosted qrybase-cloud origin"
+        }
+      }
+    }
+  ],
+  "tags": [
+    { "name": "Health", "description": "Liveness and readiness probes" },
+    { "name": "OAuth", "description": "RFC 9728 / RFC 9207 discovery and OAuth2 PKCE endpoints" },
+    { "name": "Account", "description": "Authenticated caller profile and pricing capabilities" },
+    { "name": "Devices", "description": "Device registration, metadata updates, and revocation" },
+    { "name": "Entitlements", "description": "Ed25519 JWKS and short-lived qrybase-entitlement+jwt issuance" },
+    { "name": "Sync", "description": "Suite qb1 zero-knowledge E2EE sync scopes, deltas, and device verification" },
+    { "name": "Teams", "description": "Team workspaces, seats, RBAC members, and invitations" },
+    { "name": "Shares", "description": "Hosted SQL and result snapshot share links" }
+  ],
+  "paths": {
+    "/healthz": {
+      "get": {
+        "tags": ["Health"],
+        "summary": "Liveness probe",
+        "operationId": "getHealthz",
+        "responses": {
+          "200": {
+            "description": "Service process is alive",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HealthResponse" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/readyz": {
+      "get": {
+        "tags": ["Health"],
+        "summary": "Readiness probe (verifies PostgreSQL 18 connectivity)",
+        "operationId": "getReadyz",
+        "responses": {
+          "200": {
+            "description": "Service and database are ready",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ReadinessResponse" }
+              }
+            }
+          },
+          "503": { "$ref": "#/components/responses/ProblemError" }
+        }
+      }
+    },
+    "/.well-known/oauth-protected-resource": {
+      "get": {
+        "tags": ["OAuth"],
+        "summary": "RFC 9728 OAuth 2.0 Protected Resource Metadata",
+        "operationId": "getOAuthProtectedResource",
+        "responses": {
+          "200": {
+            "description": "Protected resource metadata",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/OAuthProtectedResourceMetadata" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/.well-known/openid-configuration": {
+      "get": {
+        "tags": ["OAuth"],
+        "summary": "OpenID Provider and OAuth 2.0 Authorization Server Metadata (with RFC 9207 iss)",
+        "operationId": "getOpenIdConfiguration",
+        "responses": {
+          "200": {
+            "description": "OIDC/OAuth discovery metadata",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/OpenIdConfiguration" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/oauth/authorize": {
+      "get": {
+        "tags": ["OAuth"],
+        "summary": "Start OAuth 2.0 Authorization Code + PKCE (S256) flow",
+        "operationId": "oauthAuthorize",
+        "parameters": [
+          {
+            "name": "response_type",
+            "in": "query",
+            "required": true,
+            "schema": { "type": "string", "enum": ["code"] }
+          },
+          {
+            "name": "client_id",
+            "in": "query",
+            "required": true,
+            "schema": { "type": "string", "minLength": 1 }
+          },
+          {
+            "name": "redirect_uri",
+            "in": "query",
+            "required": true,
+            "schema": { "type": "string", "format": "uri" }
+          },
+          {
+            "name": "scope",
+            "in": "query",
+            "required": true,
+            "schema": { "type": "string", "minLength": 1 }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "required": true,
+            "schema": { "type": "string", "minLength": 8 }
+          },
+          {
+            "name": "code_challenge",
+            "in": "query",
+            "required": true,
+            "schema": { "type": "string", "minLength": 43, "maxLength": 128 }
+          },
+          {
+            "name": "code_challenge_method",
+            "in": "query",
+            "required": true,
+            "schema": { "type": "string", "enum": ["S256"] }
+          },
+          {
+            "name": "max_age",
+            "in": "query",
+            "required": false,
+            "description": "Set to 0 to enforce fresh step-up authentication.",
+            "schema": { "type": "integer", "minimum": 0 }
+          }
+        ],
+        "responses": {
+          "302": {
+            "description": "Redirects to redirect_uri with code, state, and RFC 9207 iss parameter",
+            "headers": {
+              "Location": {
+                "description": "Callback redirect URI carrying code, state, and iss",
+                "schema": { "type": "string", "format": "uri" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/ProblemError" },
+          "429": { "$ref": "#/components/responses/RateLimitedError" }
+        }
+      }
+    },
+    "/oauth/token": {
+      "post": {
+        "tags": ["OAuth"],
+        "summary": "Exchange authorization code or rotate single-use refresh token",
+        "operationId": "oauthToken",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": { "$ref": "#/components/schemas/OAuthTokenRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Issued access and rotating refresh token pair",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/OAuthTokenResponse" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/ProblemError" },
+          "401": { "$ref": "#/components/responses/ProblemError" },
+          "429": { "$ref": "#/components/responses/RateLimitedError" }
+        }
+      }
+    },
+    "/oauth/revoke": {
+      "post": {
+        "tags": ["OAuth"],
+        "summary": "RFC 7009 token and refresh-token family revocation",
+        "operationId": "oauthRevoke",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": { "$ref": "#/components/schemas/OAuthRevokeRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Token (and associated refresh family) revoked"
+          },
+          "400": { "$ref": "#/components/responses/ProblemError" },
+          "429": { "$ref": "#/components/responses/RateLimitedError" }
+        }
+      }
+    },
+    "/v2/me": {
+      "get": {
+        "tags": ["Account"],
+        "summary": "Get signed-in account profile, server capabilities, and active teams",
+        "operationId": "getMe",
+        "security": [{ "bearerAuth": [] }],
+        "responses": {
+          "200": {
+            "description": "Signed-in profile and server capabilities",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/AccountProfile" }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/ProblemError" },
+          "429": { "$ref": "#/components/responses/RateLimitedError" }
+        }
+      }
+    },
+    "/v2/pricing": {
+      "get": {
+        "tags": ["Account"],
+        "summary": "Get plan-to-feature catalog (saas) or self-hosted capability catalog",
+        "operationId": "getPricing",
+        "responses": {
+          "200": {
+            "description": "Plan and feature capability catalog",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/PricingCatalog" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v2/devices": {
+      "get": {
+        "tags": ["Devices"],
+        "summary": "List registered devices for the signed-in account",
+        "operationId": "listDevices",
+        "security": [{ "bearerAuth": [] }],
+        "responses": {
+          "200": {
+            "description": "Registered devices",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/DeviceListResponse" }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/ProblemError" },
+          "429": { "$ref": "#/components/responses/RateLimitedError" }
+        }
+      },
+      "post": {
+        "tags": ["Devices"],
+        "summary": "Register a device for the signed-in account",
+        "operationId": "registerDevice",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/RegisterDeviceRequest" }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Device registered",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Device" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/ProblemError" },
+          "401": { "$ref": "#/components/responses/ProblemError" },
+          "403": { "$ref": "#/components/responses/ProblemError" },
+          "409": { "$ref": "#/components/responses/ProblemError" },
+          "429": { "$ref": "#/components/responses/RateLimitedError" }
+        }
+      }
+    },
+    "/v2/devices/{device_id}": {
+      "parameters": [
+        { "$ref": "#/components/parameters/DeviceIdParam" }
+      ],
+      "patch": {
+        "tags": ["Devices"],
+        "summary": "Rename or update device metadata and public keys",
+        "operationId": "updateDevice",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/UpdateDeviceRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Device updated",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Device" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/ProblemError" },
+          "401": { "$ref": "#/components/responses/ProblemError" },
+          "404": { "$ref": "#/components/responses/ProblemError" },
+          "429": { "$ref": "#/components/responses/RateLimitedError" }
+        }
+      },
+      "delete": {
+        "tags": ["Devices"],
+        "summary": "Revoke a registered device",
+        "operationId": "revokeDevice",
+        "security": [{ "bearerAuth": [] }],
+        "responses": {
+          "204": { "description": "Device revoked" },
+          "401": { "$ref": "#/components/responses/ProblemError" },
+          "404": { "$ref": "#/components/responses/ProblemError" },
+          "429": { "$ref": "#/components/responses/RateLimitedError" }
+        }
+      }
+    },
+    "/v2/devices/{device_id}/entitlement": {
+      "parameters": [
+        { "$ref": "#/components/parameters/DeviceIdParam" }
+      ],
+      "post": {
+        "tags": ["Entitlements"],
+        "summary": "Issue an Ed25519-signed qrybase-entitlement+jwt for a device",
+        "operationId": "issueDeviceEntitlement",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/IssueEntitlementRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Signed entitlement JWT and decoded summary",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/EntitlementResponse" }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/ProblemError" },
+          "403": { "$ref": "#/components/responses/ProblemError" },
+          "404": { "$ref": "#/components/responses/ProblemError" },
+          "429": { "$ref": "#/components/responses/RateLimitedError" }
+        }
+      }
+    },
+    "/v2/entitlement-keys": {
+      "get": {
+        "tags": ["Entitlements"],
+        "summary": "Fetch the server's Ed25519 entitlement signing JWKS (RFC 7517)",
+        "operationId": "getEntitlementKeys",
+        "responses": {
+          "200": {
+            "description": "Ed25519 JSON Web Key Set",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/JwkSet" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v2/sync/scopes": {
+      "get": {
+        "tags": ["Sync"],
+        "summary": "List readable E2EE sync scopes, horizons, limits, and server policies",
+        "operationId": "listSyncScopes",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [
+          {
+            "name": "If-None-Match",
+            "in": "header",
+            "required": false,
+            "description": "ETag from the previous /v2/sync/scopes response for idle 304 checks",
+            "schema": { "type": "string" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Sync scopes, limits, poll cadence, and install policies",
+            "headers": {
+              "ETag": {
+                "description": "Entity tag covering current scope horizons and policies",
+                "schema": { "type": "string" }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/SyncScopesResponse" }
+              }
+            }
+          },
+          "304": {
+            "description": "No scope revision or policy changes since ETag"
+          },
+          "401": { "$ref": "#/components/responses/ProblemError" },
+          "429": { "$ref": "#/components/responses/RateLimitedError" }
+        }
+      }
+    },
+    "/v2/sync/scopes/{scope}/changes": {
+      "parameters": [
+        { "$ref": "#/components/parameters/SyncScopeParam" }
+      ],
+      "get": {
+        "tags": ["Sync"],
+        "summary": "Pull paged initial snapshot (no cursor) or monotonic revision delta (with cursor)",
+        "operationId": "pullSyncChanges",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "description": "Opaque cursor returned by a previous pull; omit to start a consistent snapshot",
+            "schema": { "type": "string" }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Maximum records to return (default 200, max 500)",
+            "schema": { "type": "integer", "minimum": 1, "maximum": 500, "default": 200 }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Paged snapshot or revision delta including tombstones",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/SyncPullResponse" }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/ProblemError" },
+          "403": { "$ref": "#/components/responses/ProblemError" },
+          "404": { "$ref": "#/components/responses/ProblemError" },
+          "422": {
+            "description": "Cursor expired or epoch mismatch (code: cursor_expired) — client must restart snapshot",
+            "content": {
+              "application/problem+json": {
+                "schema": { "$ref": "#/components/schemas/ProblemDetails" }
+              },
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ProblemDetails" }
+              }
+            }
+          },
+          "429": { "$ref": "#/components/responses/RateLimitedError" }
+        }
+      },
+      "post": {
+        "tags": ["Sync"],
+        "summary": "Push batched OCC merge-patch mutations with Idempotency-Key and Ed25519 DPoP proof",
+        "operationId": "pushSyncChanges",
+        "security": [{ "bearerAuth": [], "dpopProof": [] }],
+        "parameters": [
+          { "$ref": "#/components/parameters/IdempotencyKeyParam" },
+          { "$ref": "#/components/parameters/DPoPParam" }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/SyncPushRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Per-item applied, conflict, or rejected outcomes",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/SyncPushResponse" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/ProblemError" },
+          "401": { "$ref": "#/components/responses/ProblemError" },
+          "403": { "$ref": "#/components/responses/ProblemError" },
+          "409": { "$ref": "#/components/responses/ProblemError" },
+          "413": { "$ref": "#/components/responses/ProblemError" },
+          "422": { "$ref": "#/components/responses/ProblemError" },
+          "429": { "$ref": "#/components/responses/RateLimitedError" }
+        }
+      }
+    },
+    "/v2/sync/scopes/{team_id}/stopped": {
+      "parameters": [
+        { "$ref": "#/components/parameters/TeamIdParam" }
+      ],
+      "put": {
+        "tags": ["Sync"],
+        "summary": "Report device key-verification stop state for a team scope",
+        "operationId": "setTeamScopeStopped",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/SetScopeStoppedRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Stop state recorded",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ScopeStoppedState" }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/ProblemError" },
+          "403": { "$ref": "#/components/responses/ProblemError" },
+          "404": { "$ref": "#/components/responses/ProblemError" }
+        }
+      },
+      "delete": {
+        "tags": ["Sync"],
+        "summary": "Clear device key-verification stop state for a team scope",
+        "operationId": "clearTeamScopeStopped",
+        "security": [{ "bearerAuth": [] }],
+        "responses": {
+          "204": { "description": "Stop state cleared" },
+          "401": { "$ref": "#/components/responses/ProblemError" },
+          "403": { "$ref": "#/components/responses/ProblemError" },
+          "404": { "$ref": "#/components/responses/ProblemError" }
+        }
+      }
+    },
+    "/v2/sync/key-device": {
+      "delete": {
+        "tags": ["Sync"],
+        "summary": "Revoke the caller's current E2EE key device on explicit Sign Out",
+        "operationId": "revokeCurrentKeyDevice",
+        "security": [{ "bearerAuth": [], "dpopProof": [] }],
+        "parameters": [
+          { "$ref": "#/components/parameters/DPoPParam" }
+        ],
+        "responses": {
+          "204": { "description": "Current key device revoked" },
+          "401": { "$ref": "#/components/responses/ProblemError" },
+          "429": { "$ref": "#/components/responses/RateLimitedError" }
+        }
+      }
+    },
+    "/v2/teams": {
+      "get": {
+        "tags": ["Teams"],
+        "summary": "List teams the signed-in account belongs to",
+        "operationId": "listTeams",
+        "security": [{ "bearerAuth": [] }],
+        "responses": {
+          "200": {
+            "description": "Caller's teams",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/TeamListResponse" }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/ProblemError" }
+        }
+      },
+      "post": {
+        "tags": ["Teams"],
+        "summary": "Create a new team workspace",
+        "operationId": "createTeam",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/CreateTeamRequest" }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Team created",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Team" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/ProblemError" },
+          "401": { "$ref": "#/components/responses/ProblemError" },
+          "409": { "$ref": "#/components/responses/ProblemError" }
+        }
+      }
+    },
+    "/v2/teams/{team_id}": {
+      "parameters": [
+        { "$ref": "#/components/parameters/TeamIdParam" }
+      ],
+      "get": {
+        "tags": ["Teams"],
+        "summary": "Get team details, members, and seat usage",
+        "operationId": "getTeam",
+        "security": [{ "bearerAuth": [] }],
+        "responses": {
+          "200": {
+            "description": "Team details",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/TeamDetail" }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/ProblemError" },
+          "403": { "$ref": "#/components/responses/ProblemError" },
+          "404": { "$ref": "#/components/responses/ProblemError" }
+        }
+      }
+    },
+    "/v2/teams/{team_id}/seats": {
+      "parameters": [
+        { "$ref": "#/components/parameters/TeamIdParam" }
+      ],
+      "get": {
+        "tags": ["Teams"],
+        "summary": "Get seat allocation and limits for a team",
+        "operationId": "getTeamSeats",
+        "security": [{ "bearerAuth": [] }],
+        "responses": {
+          "200": {
+            "description": "Seat summary",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/TeamSeatsResponse" }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/ProblemError" },
+          "403": { "$ref": "#/components/responses/ProblemError" },
+          "404": { "$ref": "#/components/responses/ProblemError" }
+        }
+      }
+    },
+    "/v2/teams/{team_id}/members/{member_id}": {
+      "parameters": [
+        { "$ref": "#/components/parameters/TeamIdParam" },
+        { "$ref": "#/components/parameters/MemberIdParam" }
+      ],
+      "get": {
+        "tags": ["Teams"],
+        "summary": "Get a single team member",
+        "operationId": "getTeamMember",
+        "security": [{ "bearerAuth": [] }],
+        "responses": {
+          "200": {
+            "description": "Team member",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/TeamMember" }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/ProblemError" },
+          "403": { "$ref": "#/components/responses/ProblemError" },
+          "404": { "$ref": "#/components/responses/ProblemError" }
+        }
+      },
+      "patch": {
+        "tags": ["Teams"],
+        "summary": "Update team member role or seat assignment (requires step-up auth)",
+        "operationId": "updateTeamMember",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/UpdateTeamMemberRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Updated team member",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/TeamMember" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/ProblemError" },
+          "401": { "$ref": "#/components/responses/ProblemError" },
+          "403": { "$ref": "#/components/responses/ProblemError" },
+          "404": { "$ref": "#/components/responses/ProblemError" },
+          "409": { "$ref": "#/components/responses/ProblemError" }
+        }
+      },
+      "delete": {
+        "tags": ["Teams"],
+        "summary": "Remove a team member (requires step-up auth)",
+        "operationId": "removeTeamMember",
+        "security": [{ "bearerAuth": [] }],
+        "responses": {
+          "204": { "description": "Member removed" },
+          "401": { "$ref": "#/components/responses/ProblemError" },
+          "403": { "$ref": "#/components/responses/ProblemError" },
+          "404": { "$ref": "#/components/responses/ProblemError" },
+          "409": { "$ref": "#/components/responses/ProblemError" }
+        }
+      }
+    },
+    "/v2/teams/{team_id}/invitations": {
+      "parameters": [
+        { "$ref": "#/components/parameters/TeamIdParam" }
+      ],
+      "get": {
+        "tags": ["Teams"],
+        "summary": "List pending invitations for a team",
+        "operationId": "listTeamInvitations",
+        "security": [{ "bearerAuth": [] }],
+        "responses": {
+          "200": {
+            "description": "Pending invitations",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/TeamInvitationListResponse" }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/ProblemError" },
+          "403": { "$ref": "#/components/responses/ProblemError" },
+          "404": { "$ref": "#/components/responses/ProblemError" }
+        }
+      },
+      "post": {
+        "tags": ["Teams"],
+        "summary": "Create a team invitation",
+        "operationId": "createTeamInvitation",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/CreateTeamInvitationRequest" }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Invitation created",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/TeamInvitation" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/ProblemError" },
+          "401": { "$ref": "#/components/responses/ProblemError" },
+          "403": { "$ref": "#/components/responses/ProblemError" },
+          "409": { "$ref": "#/components/responses/ProblemError" }
+        }
+      }
+    },
+    "/v2/teams/{team_id}/invitations/{invitation_id}": {
+      "parameters": [
+        { "$ref": "#/components/parameters/TeamIdParam" },
+        { "$ref": "#/components/parameters/InvitationIdParam" }
+      ],
+      "delete": {
+        "tags": ["Teams"],
+        "summary": "Revoke a pending team invitation",
+        "operationId": "revokeTeamInvitation",
+        "security": [{ "bearerAuth": [] }],
+        "responses": {
+          "204": { "description": "Invitation revoked" },
+          "401": { "$ref": "#/components/responses/ProblemError" },
+          "403": { "$ref": "#/components/responses/ProblemError" },
+          "404": { "$ref": "#/components/responses/ProblemError" }
+        }
+      }
+    },
+    "/v2/teams/{team_id}/invitations/{invitation_id}/resend": {
+      "parameters": [
+        { "$ref": "#/components/parameters/TeamIdParam" },
+        { "$ref": "#/components/parameters/InvitationIdParam" }
+      ],
+      "post": {
+        "tags": ["Teams"],
+        "summary": "Extend and resend a pending team invitation",
+        "operationId": "resendTeamInvitation",
+        "security": [{ "bearerAuth": [] }],
+        "responses": {
+          "200": {
+            "description": "Invitation resent",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/TeamInvitation" }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/ProblemError" },
+          "403": { "$ref": "#/components/responses/ProblemError" },
+          "404": { "$ref": "#/components/responses/ProblemError" },
+          "429": { "$ref": "#/components/responses/RateLimitedError" }
+        }
+      }
+    },
+    "/v2/share-limits": {
+      "get": {
+        "tags": ["Shares"],
+        "summary": "Get caller's active share link quota and snapshot limits",
+        "operationId": "getShareLimits",
+        "security": [{ "bearerAuth": [] }],
+        "responses": {
+          "200": {
+            "description": "Share link limits and active count",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ShareLimitsResponse" }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/ProblemError" }
+        }
+      }
+    },
+    "/v2/shares": {
+      "get": {
+        "tags": ["Shares"],
+        "summary": "List hosted share links owned by the caller",
+        "operationId": "listShares",
+        "security": [{ "bearerAuth": [] }],
+        "responses": {
+          "200": {
+            "description": "Caller's share links",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ShareListResponse" }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/ProblemError" }
+        }
+      },
+      "post": {
+        "tags": ["Shares"],
+        "summary": "Create a hosted SQL and result snapshot share link (up to 8 MiB, 100 columns)",
+        "operationId": "createShare",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/CreateShareRequest" }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Share link created (includes one-time raw token)",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ShareCreatedResponse" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/ProblemError" },
+          "401": { "$ref": "#/components/responses/ProblemError" },
+          "403": { "$ref": "#/components/responses/ProblemError" },
+          "413": { "$ref": "#/components/responses/ProblemError" },
+          "429": { "$ref": "#/components/responses/RateLimitedError" }
+        }
+      }
+    },
+    "/v2/shares/{share_id}": {
+      "parameters": [
+        { "$ref": "#/components/parameters/ShareIdParam" }
+      ],
+      "get": {
+        "tags": ["Shares"],
+        "summary": "Get share metadata and snapshot summary",
+        "operationId": "getShare",
+        "security": [{ "bearerAuth": [] }],
+        "responses": {
+          "200": {
+            "description": "Share detail",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ShareDetail" }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/ProblemError" },
+          "403": { "$ref": "#/components/responses/ProblemError" },
+          "404": { "$ref": "#/components/responses/ProblemError" }
+        }
+      },
+      "patch": {
+        "tags": ["Shares"],
+        "summary": "Update share title, password, download toggle, or expiration",
+        "operationId": "updateShare",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/UpdateShareRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Updated share detail",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ShareDetail" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/ProblemError" },
+          "401": { "$ref": "#/components/responses/ProblemError" },
+          "403": { "$ref": "#/components/responses/ProblemError" },
+          "404": { "$ref": "#/components/responses/ProblemError" }
+        }
+      },
+      "delete": {
+        "tags": ["Shares"],
+        "summary": "Revoke a share link immediately",
+        "operationId": "revokeShare",
+        "security": [{ "bearerAuth": [] }],
+        "responses": {
+          "204": { "description": "Share revoked" },
+          "401": { "$ref": "#/components/responses/ProblemError" },
+          "403": { "$ref": "#/components/responses/ProblemError" },
+          "404": { "$ref": "#/components/responses/ProblemError" }
+        }
+      }
+    },
+    "/v2/shared/{token}": {
+      "parameters": [
+        { "$ref": "#/components/parameters/ShareTokenParam" }
+      ],
+      "get": {
+        "tags": ["Shares"],
+        "summary": "Fetch a public hosted share snapshot by 43-char base62 token",
+        "operationId": "getPublicSharedSnapshot",
+        "parameters": [
+          {
+            "name": "X-Share-Password",
+            "in": "header",
+            "required": false,
+            "description": "Optional password required if the share is password-protected",
+            "schema": { "type": "string" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Public SQL and result snapshot",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/PublicShareResponse" }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/ProblemError" },
+          "403": { "$ref": "#/components/responses/ProblemError" },
+          "404": { "$ref": "#/components/responses/ProblemError" },
+          "410": { "$ref": "#/components/responses/ProblemError" },
+          "429": { "$ref": "#/components/responses/RateLimitedError" }
+        }
+      }
+    },
+    "/v2/shared/{token}/report": {
+      "parameters": [
+        { "$ref": "#/components/parameters/ShareTokenParam" }
+      ],
+      "post": {
+        "tags": ["Shares"],
+        "summary": "Report an abusive or accidentally leaked public share link",
+        "operationId": "reportPublicShare",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/ReportShareRequest" }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Abuse report accepted for review",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ShareReportAck" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/ProblemError" },
+          "404": { "$ref": "#/components/responses/ProblemError" },
+          "429": { "$ref": "#/components/responses/RateLimitedError" }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "JWT"
+      },
+      "dpopProof": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "DPoP",
+        "description": "Ed25519 DPoP proof signed by the device signing key (DSK)"
+      }
+    },
+    "parameters": {
+      "DeviceIdParam": {
+        "name": "device_id",
+        "in": "path",
+        "required": true,
+        "schema": { "type": "string", "format": "uuid" }
+      },
+      "TeamIdParam": {
+        "name": "team_id",
+        "in": "path",
+        "required": true,
+        "schema": { "type": "string", "format": "uuid" }
+      },
+      "MemberIdParam": {
+        "name": "member_id",
+        "in": "path",
+        "required": true,
+        "schema": { "type": "string", "format": "uuid" }
+      },
+      "InvitationIdParam": {
+        "name": "invitation_id",
+        "in": "path",
+        "required": true,
+        "schema": { "type": "string", "format": "uuid" }
+      },
+      "ShareIdParam": {
+        "name": "share_id",
+        "in": "path",
+        "required": true,
+        "schema": { "type": "string", "format": "uuid" }
+      },
+      "ShareTokenParam": {
+        "name": "token",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string",
+          "pattern": "^[0-9A-Za-z]{43}$",
+          "minLength": 43,
+          "maxLength": 43
+        }
+      },
+      "SyncScopeParam": {
+        "name": "scope",
+        "in": "path",
+        "required": true,
+        "description": "Sync scope identifier: personal, history, or team:<team_uuid>",
+        "schema": {
+          "type": "string",
+          "pattern": "^(personal|history|team:[0-9a-fA-F-]{36})$"
+        }
+      },
+      "IdempotencyKeyParam": {
+        "name": "Idempotency-Key",
+        "in": "header",
+        "required": true,
+        "description": "Client-generated idempotency key retained for 24 hours",
+        "schema": { "type": "string", "minLength": 8, "maxLength": 128 }
+      },
+      "DPoPParam": {
+        "name": "DPoP",
+        "in": "header",
+        "required": true,
+        "description": "Compact Ed25519 JWS DPoP proof bound to HTTP method, URL, and access token hash",
+        "schema": { "type": "string", "minLength": 16 }
+      }
+    },
+    "responses": {
+      "ProblemError": {
+        "description": "RFC 9457 Problem Details error response",
+        "content": {
+          "application/problem+json": {
+            "schema": { "$ref": "#/components/schemas/ProblemDetails" }
+          },
+          "application/json": {
+            "schema": { "$ref": "#/components/schemas/ProblemDetails" }
+          }
+        }
+      },
+      "RateLimitedError": {
+        "description": "Rate limit exceeded",
+        "headers": {
+          "Retry-After": {
+            "description": "Seconds until the caller may retry",
+            "schema": { "type": "integer", "minimum": 1 }
+          }
+        },
+        "content": {
+          "application/problem+json": {
+            "schema": { "$ref": "#/components/schemas/ProblemDetails" }
+          },
+          "application/json": {
+            "schema": { "$ref": "#/components/schemas/ProblemDetails" }
+          }
+        }
+      }
+    },
+    "schemas": {
+      "DeploymentProfile": {
+        "type": "string",
+        "enum": ["saas", "selfhosted"]
+      },
+      "Platform": {
+        "type": "string",
+        "enum": ["macos", "ios", "ipados", "linux", "windows"]
+      },
+      "FeatureCode": {
+        "type": "string",
+        "enum": [
+          "compare_sync",
+          "data_rewind",
+          "query_insights",
+          "result_charts",
+          "encrypted_export",
+          "env_var_references",
+          "linked_folders",
+          "team_catalog",
+          "icloud_sync",
+          "service_sync",
+          "team_library",
+          "shared_links"
+        ]
+      },
+      "TeamRole": {
+        "type": "string",
+        "enum": ["owner", "admin", "editor", "viewer"]
+      },
+      "ProblemDetails": {
+        "type": "object",
+        "required": ["type", "title", "status", "detail", "code"],
+        "properties": {
+          "type": { "type": "string", "format": "uri", "example": "https://qrybase.dev/errors/cursor_expired" },
+          "title": { "type": "string" },
+          "status": { "type": "integer" },
+          "detail": { "type": "string" },
+          "code": { "type": "string" },
+          "instance": { "type": "string", "nullable": true }
+        }
+      },
+      "HealthResponse": {
+        "type": "object",
+        "required": ["status", "profile", "version"],
+        "properties": {
+          "status": { "type": "string", "enum": ["ok"] },
+          "profile": { "$ref": "#/components/schemas/DeploymentProfile" },
+          "version": { "type": "string" }
+        }
+      },
+      "ReadinessResponse": {
+        "type": "object",
+        "required": ["status", "database"],
+        "properties": {
+          "status": { "type": "string", "enum": ["ready"] },
+          "database": { "type": "string", "enum": ["ok"] }
+        }
+      },
+      "OAuthProtectedResourceMetadata": {
+        "type": "object",
+        "required": ["resource", "authorization_servers", "scopes_supported", "bearer_methods_supported"],
+        "properties": {
+          "resource": { "type": "string", "format": "uri" },
+          "authorization_servers": {
+            "type": "array",
+            "items": { "type": "string", "format": "uri" }
+          },
+          "scopes_supported": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "bearer_methods_supported": {
+            "type": "array",
+            "items": { "type": "string" }
+          }
+        }
+      },
+      "OpenIdConfiguration": {
+        "type": "object",
+        "required": [
+          "issuer",
+          "authorization_endpoint",
+          "token_endpoint",
+          "revocation_endpoint",
+          "jwks_uri",
+          "response_types_supported",
+          "grant_types_supported",
+          "code_challenge_methods_supported",
+          "scopes_supported",
+          "authorization_response_iss_parameter_supported"
+        ],
+        "properties": {
+          "issuer": { "type": "string", "format": "uri" },
+          "authorization_endpoint": { "type": "string", "format": "uri" },
+          "token_endpoint": { "type": "string", "format": "uri" },
+          "revocation_endpoint": { "type": "string", "format": "uri" },
+          "jwks_uri": { "type": "string", "format": "uri" },
+          "response_types_supported": { "type": "array", "items": { "type": "string" } },
+          "grant_types_supported": { "type": "array", "items": { "type": "string" } },
+          "code_challenge_methods_supported": { "type": "array", "items": { "type": "string" } },
+          "scopes_supported": { "type": "array", "items": { "type": "string" } },
+          "authorization_response_iss_parameter_supported": { "type": "boolean" }
+        }
+      },
+      "OAuthTokenRequest": {
+        "type": "object",
+        "required": ["grant_type", "client_id"],
+        "properties": {
+          "grant_type": { "type": "string", "enum": ["authorization_code", "refresh_token"] },
+          "client_id": { "type": "string" },
+          "code": { "type": "string" },
+          "redirect_uri": { "type": "string", "format": "uri" },
+          "code_verifier": { "type": "string" },
+          "refresh_token": { "type": "string" }
+        }
+      },
+      "OAuthTokenResponse": {
+        "type": "object",
+        "required": ["access_token", "token_type", "expires_in", "scope"],
+        "properties": {
+          "access_token": { "type": "string" },
+          "token_type": { "type": "string", "enum": ["Bearer"] },
+          "expires_in": { "type": "integer", "minimum": 1 },
+          "refresh_token": { "type": "string", "nullable": true },
+          "scope": { "type": "string" },
+          "id_token": { "type": "string", "nullable": true }
+        }
+      },
+      "OAuthRevokeRequest": {
+        "type": "object",
+        "required": ["token"],
+        "properties": {
+          "token": { "type": "string" },
+          "token_type_hint": { "type": "string", "enum": ["refresh_token", "access_token"] },
+          "client_id": { "type": "string" }
+        }
+      },
+      "ServerCapabilities": {
+        "type": "object",
+        "required": ["profile", "billing_enabled", "shares_enabled", "password_sync", "history_sync", "max_devices_per_account"],
+        "properties": {
+          "profile": { "$ref": "#/components/schemas/DeploymentProfile" },
+          "billing_enabled": { "type": "boolean" },
+          "shares_enabled": { "type": "boolean" },
+          "password_sync": { "type": "boolean" },
+          "history_sync": { "type": "boolean" },
+          "max_devices_per_account": {
+            "type": "integer",
+            "nullable": true,
+            "description": "Null indicates unlimited devices (selfhosted default)"
+          }
+        }
+      },
+      "AccountProfile": {
+        "type": "object",
+        "required": ["account_id", "email", "display_name", "email_verified", "capabilities", "teams", "created_at"],
+        "properties": {
+          "account_id": { "type": "string", "format": "uuid" },
+          "email": { "type": "string", "format": "email" },
+          "display_name": { "type": "string" },
+          "email_verified": { "type": "boolean" },
+          "capabilities": { "$ref": "#/components/schemas/ServerCapabilities" },
+          "teams": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/TeamSummary" }
+          },
+          "created_at": { "type": "string", "format": "date-time" }
+        }
+      },
+      "PricingPlan": {
+        "type": "object",
+        "required": ["id", "name", "features", "max_devices"],
+        "properties": {
+          "id": { "type": "string" },
+          "name": { "type": "string" },
+          "features": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/FeatureCode" }
+          },
+          "max_devices": { "type": "integer", "nullable": true }
+        }
+      },
+      "PricingCatalog": {
+        "type": "object",
+        "required": ["profile", "plans"],
+        "properties": {
+          "profile": { "$ref": "#/components/schemas/DeploymentProfile" },
+          "plans": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/PricingPlan" }
+          }
+        }
+      },
+      "Device": {
+        "type": "object",
+        "required": ["device_id", "machine_id_hash", "install_id", "platform", "name", "app_version", "os_version", "created_at", "last_seen_at"],
+        "properties": {
+          "device_id": { "type": "string", "format": "uuid" },
+          "machine_id_hash": { "type": "string" },
+          "install_id": { "type": "string", "format": "uuid" },
+          "platform": { "$ref": "#/components/schemas/Platform" },
+          "name": { "type": "string" },
+          "app_version": { "type": "string" },
+          "os_version": { "type": "string" },
+          "key_device_id": { "type": "string", "format": "uuid", "nullable": true },
+          "dsk_public_key": { "type": "string", "nullable": true, "description": "Base64url-encoded Ed25519 public key" },
+          "dek_public_key": { "type": "string", "nullable": true, "description": "Base64url-encoded X25519 public key" },
+          "revoked_at": { "type": "string", "format": "date-time", "nullable": true },
+          "created_at": { "type": "string", "format": "date-time" },
+          "last_seen_at": { "type": "string", "format": "date-time" }
+        }
+      },
+      "DeviceListResponse": {
+        "type": "object",
+        "required": ["devices"],
+        "properties": {
+          "devices": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/Device" }
+          }
+        }
+      },
+      "RegisterDeviceRequest": {
+        "type": "object",
+        "required": ["machine_id_hash", "install_id", "platform", "name", "app_version", "os_version"],
+        "properties": {
+          "machine_id_hash": { "type": "string", "minLength": 16, "maxLength": 128 },
+          "install_id": { "type": "string", "format": "uuid" },
+          "platform": { "$ref": "#/components/schemas/Platform" },
+          "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+          "app_version": { "type": "string", "minLength": 1, "maxLength": 64 },
+          "os_version": { "type": "string", "minLength": 1, "maxLength": 64 },
+          "key_device_id": { "type": "string", "format": "uuid", "nullable": true },
+          "dsk_public_key": { "type": "string", "nullable": true },
+          "dek_public_key": { "type": "string", "nullable": true }
+        }
+      },
+      "UpdateDeviceRequest": {
+        "type": "object",
+        "properties": {
+          "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+          "app_version": { "type": "string", "minLength": 1, "maxLength": 64 },
+          "os_version": { "type": "string", "minLength": 1, "maxLength": 64 },
+          "key_device_id": { "type": "string", "format": "uuid", "nullable": true },
+          "dsk_public_key": { "type": "string", "nullable": true },
+          "dek_public_key": { "type": "string", "nullable": true }
+        }
+      },
+      "IssueEntitlementRequest": {
+        "type": "object",
+        "properties": {
+          "offline_requested": {
+            "type": "boolean",
+            "default": false,
+            "description": "When permitted by server policy, allows extended offline lease up to 366 days"
+          }
+        }
+      },
+      "EntitlementResponse": {
+        "type": "object",
+        "required": ["token", "kid", "issued_at", "expires_at", "features"],
+        "properties": {
+          "token": {
+            "type": "string",
+            "description": "Compact Ed25519 JWS with typ=qrybase-entitlement+jwt"
+          },
+          "kid": { "type": "string", "description": "RFC 7638 JWK thumbprint of signing key" },
+          "issued_at": { "type": "string", "format": "date-time" },
+          "expires_at": { "type": "string", "format": "date-time" },
+          "features": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/FeatureCode" }
+          }
+        }
+      },
+      "Ed25519Jwk": {
+        "type": "object",
+        "required": ["kty", "crv", "use", "alg", "kid", "x"],
+        "properties": {
+          "kty": { "type": "string", "enum": ["OKP"] },
+          "crv": { "type": "string", "enum": ["Ed25519"] },
+          "use": { "type": "string", "enum": ["sig"] },
+          "alg": { "type": "string", "enum": ["EdDSA"] },
+          "kid": { "type": "string" },
+          "x": { "type": "string" }
+        }
+      },
+      "JwkSet": {
+        "type": "object",
+        "required": ["keys"],
+        "properties": {
+          "keys": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/Ed25519Jwk" }
+          }
+        }
+      },
+      "SyncScopeType": {
+        "type": "string",
+        "enum": ["personal", "history", "team"]
+      },
+      "SyncScopeDescriptor": {
+        "type": "object",
+        "required": ["scope", "scope_type", "role", "epoch", "horizon", "stopped"],
+        "properties": {
+          "scope": { "type": "string" },
+          "scope_type": { "$ref": "#/components/schemas/SyncScopeType" },
+          "team_id": { "type": "string", "format": "uuid", "nullable": true },
+          "role": { "$ref": "#/components/schemas/TeamRole" },
+          "epoch": { "type": "integer", "format": "int64", "minimum": 1 },
+          "horizon": { "type": "integer", "format": "int64", "minimum": 0 },
+          "stopped": { "type": "boolean" }
+        }
+      },
+      "SyncLimits": {
+        "type": "object",
+        "required": ["max_changes_per_push", "max_record_bytes", "max_body_bytes"],
+        "properties": {
+          "max_changes_per_push": { "type": "integer", "example": 500 },
+          "max_record_bytes": { "type": "integer", "example": 262144 },
+          "max_body_bytes": { "type": "integer", "example": 4194304 }
+        }
+      },
+      "SyncPolicies": {
+        "type": "object",
+        "required": ["password_sync", "history_sync"],
+        "properties": {
+          "password_sync": { "type": "boolean" },
+          "history_sync": { "type": "boolean" }
+        }
+      },
+      "SyncScopesResponse": {
+        "type": "object",
+        "required": ["scopes", "limits", "poll_interval_seconds", "idempotency_retention_seconds", "policies"],
+        "properties": {
+          "scopes": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/SyncScopeDescriptor" }
+          },
+          "limits": { "$ref": "#/components/schemas/SyncLimits" },
+          "poll_interval_seconds": { "type": "integer", "example": 60 },
+          "idempotency_retention_seconds": { "type": "integer", "example": 86400 },
+          "policies": { "$ref": "#/components/schemas/SyncPolicies" }
+        }
+      },
+      "SyncRecord": {
+        "type": "object",
+        "required": ["kind", "record_id", "version", "revision", "fields", "deleted", "updated_at"],
+        "properties": {
+          "kind": { "type": "string", "minLength": 1, "maxLength": 64 },
+          "record_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+          "version": { "type": "integer", "format": "int64", "minimum": 1 },
+          "revision": { "type": "integer", "format": "int64", "minimum": 1 },
+          "fields": { "type": "object", "additionalProperties": true },
+          "deleted": { "type": "boolean" },
+          "deleted_at": { "type": "string", "format": "date-time", "nullable": true },
+          "updated_by": { "type": "string", "format": "uuid", "nullable": true },
+          "updated_device": { "type": "string", "format": "uuid", "nullable": true },
+          "updated_at": { "type": "string", "format": "date-time" }
+        }
+      },
+      "SyncPullResponse": {
+        "type": "object",
+        "required": ["scope", "epoch", "high_water_revision", "next_cursor", "has_more", "changes"],
+        "properties": {
+          "scope": { "type": "string" },
+          "epoch": { "type": "integer", "format": "int64", "minimum": 1 },
+          "high_water_revision": { "type": "integer", "format": "int64", "minimum": 0 },
+          "next_cursor": { "type": "string" },
+          "has_more": { "type": "boolean" },
+          "changes": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/SyncRecord" }
+          }
+        }
+      },
+      "SyncChangeOperation": {
+        "type": "string",
+        "enum": ["patch", "delete"]
+      },
+      "SyncChangeInput": {
+        "type": "object",
+        "required": ["kind", "record_id", "op", "base_version"],
+        "properties": {
+          "kind": { "type": "string", "minLength": 1, "maxLength": 64 },
+          "record_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+          "op": { "$ref": "#/components/schemas/SyncChangeOperation" },
+          "base_version": { "type": "integer", "format": "int64", "minimum": 0 },
+          "patch": {
+            "type": "object",
+            "additionalProperties": true,
+            "nullable": true,
+            "description": "RFC 7396 JSON Merge Patch body (required when op=patch)"
+          }
+        }
+      },
+      "SyncPushRequest": {
+        "type": "object",
+        "required": ["epoch", "changes"],
+        "properties": {
+          "epoch": { "type": "integer", "format": "int64", "minimum": 1 },
+          "changes": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 500,
+            "items": { "$ref": "#/components/schemas/SyncChangeInput" }
+          }
+        }
+      },
+      "SyncChangeStatus": {
+        "type": "string",
+        "enum": ["applied", "conflict", "rejected"]
+      },
+      "SyncRejectReason": {
+        "type": "string",
+        "enum": ["secret_key", "too_large", "bad_kind", "policy", "create_only"]
+      },
+      "SyncChangeResult": {
+        "type": "object",
+        "required": ["kind", "record_id", "status"],
+        "properties": {
+          "kind": { "type": "string" },
+          "record_id": { "type": "string" },
+          "status": { "$ref": "#/components/schemas/SyncChangeStatus" },
+          "version": { "type": "integer", "format": "int64", "nullable": true },
+          "revision": { "type": "integer", "format": "int64", "nullable": true },
+          "server_record": { "$ref": "#/components/schemas/SyncRecord" },
+          "reject_reason": { "$ref": "#/components/schemas/SyncRejectReason" },
+          "detail": { "type": "string", "nullable": true }
+        }
+      },
+      "SyncPushResponse": {
+        "type": "object",
+        "required": ["scope", "epoch", "horizon", "results"],
+        "properties": {
+          "scope": { "type": "string" },
+          "epoch": { "type": "integer", "format": "int64", "minimum": 1 },
+          "horizon": { "type": "integer", "format": "int64", "minimum": 0 },
+          "results": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/SyncChangeResult" }
+          }
+        }
+      },
+      "SetScopeStoppedRequest": {
+        "type": "object",
+        "required": ["reason"],
+        "properties": {
+          "reason": { "type": "string", "minLength": 1, "maxLength": 256 },
+          "key_device_id": { "type": "string", "format": "uuid", "nullable": true }
+        }
+      },
+      "ScopeStoppedState": {
+        "type": "object",
+        "required": ["team_id", "device_id", "stopped", "reason", "updated_at"],
+        "properties": {
+          "team_id": { "type": "string", "format": "uuid" },
+          "device_id": { "type": "string", "format": "uuid" },
+          "stopped": { "type": "boolean" },
+          "reason": { "type": "string" },
+          "updated_at": { "type": "string", "format": "date-time" }
+        }
+      },
+      "TeamSummary": {
+        "type": "object",
+        "required": ["team_id", "name", "slug", "role"],
+        "properties": {
+          "team_id": { "type": "string", "format": "uuid" },
+          "name": { "type": "string" },
+          "slug": { "type": "string" },
+          "role": { "$ref": "#/components/schemas/TeamRole" }
+        }
+      },
+      "Team": {
+        "type": "object",
+        "required": ["team_id", "name", "slug", "seat_limit", "password_sync_enabled", "created_at"],
+        "properties": {
+          "team_id": { "type": "string", "format": "uuid" },
+          "name": { "type": "string" },
+          "slug": { "type": "string" },
+          "seat_limit": { "type": "integer", "nullable": true },
+          "password_sync_enabled": { "type": "boolean" },
+          "created_at": { "type": "string", "format": "date-time" }
+        }
+      },
+      "TeamListResponse": {
+        "type": "object",
+        "required": ["teams"],
+        "properties": {
+          "teams": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/Team" }
+          }
+        }
+      },
+      "CreateTeamRequest": {
+        "type": "object",
+        "required": ["name", "slug"],
+        "properties": {
+          "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+          "slug": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$" }
+        }
+      },
+      "TeamMember": {
+        "type": "object",
+        "required": ["member_id", "team_id", "account_id", "email", "display_name", "role", "has_seat", "joined_at"],
+        "properties": {
+          "member_id": { "type": "string", "format": "uuid" },
+          "team_id": { "type": "string", "format": "uuid" },
+          "account_id": { "type": "string", "format": "uuid" },
+          "email": { "type": "string", "format": "email" },
+          "display_name": { "type": "string" },
+          "role": { "$ref": "#/components/schemas/TeamRole" },
+          "has_seat": { "type": "boolean" },
+          "invited_by": { "type": "string", "format": "uuid", "nullable": true },
+          "joined_at": { "type": "string", "format": "date-time" }
+        }
+      },
+      "UpdateTeamMemberRequest": {
+        "type": "object",
+        "properties": {
+          "role": { "$ref": "#/components/schemas/TeamRole" },
+          "has_seat": { "type": "boolean" }
+        }
+      },
+      "TeamSeatsResponse": {
+        "type": "object",
+        "required": ["team_id", "seats_used", "unlimited"],
+        "properties": {
+          "team_id": { "type": "string", "format": "uuid" },
+          "seat_limit": { "type": "integer", "nullable": true },
+          "seats_used": { "type": "integer", "minimum": 0 },
+          "seats_available": { "type": "integer", "nullable": true },
+          "unlimited": { "type": "boolean" }
+        }
+      },
+      "TeamDetail": {
+        "type": "object",
+        "required": ["team", "seats", "members"],
+        "properties": {
+          "team": { "$ref": "#/components/schemas/Team" },
+          "seats": { "$ref": "#/components/schemas/TeamSeatsResponse" },
+          "members": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/TeamMember" }
+          }
+        }
+      },
+      "TeamInvitation": {
+        "type": "object",
+        "required": ["invitation_id", "team_id", "email", "role", "expires_at", "created_at"],
+        "properties": {
+          "invitation_id": { "type": "string", "format": "uuid" },
+          "team_id": { "type": "string", "format": "uuid" },
+          "email": { "type": "string", "format": "email" },
+          "role": { "$ref": "#/components/schemas/TeamRole" },
+          "expires_at": { "type": "string", "format": "date-time" },
+          "accepted_at": { "type": "string", "format": "date-time", "nullable": true },
+          "created_at": { "type": "string", "format": "date-time" }
+        }
+      },
+      "TeamInvitationListResponse": {
+        "type": "object",
+        "required": ["invitations"],
+        "properties": {
+          "invitations": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/TeamInvitation" }
+          }
+        }
+      },
+      "CreateTeamInvitationRequest": {
+        "type": "object",
+        "required": ["email", "role"],
+        "properties": {
+          "email": { "type": "string", "format": "email" },
+          "role": { "$ref": "#/components/schemas/TeamRole" }
+        }
+      },
+      "ShareLimitsResponse": {
+        "type": "object",
+        "required": ["enabled", "active_links", "max_links", "max_rows", "max_snapshot_bytes", "max_columns"],
+        "properties": {
+          "enabled": { "type": "boolean" },
+          "active_links": { "type": "integer", "minimum": 0 },
+          "max_links": { "type": "integer", "nullable": true },
+          "max_rows": { "type": "integer", "minimum": 1 },
+          "max_snapshot_bytes": { "type": "integer", "example": 8388608 },
+          "max_columns": { "type": "integer", "example": 100 }
+        }
+      },
+      "ShareColumn": {
+        "type": "object",
+        "required": ["name", "type_name"],
+        "properties": {
+          "name": { "type": "string" },
+          "type_name": { "type": "string" },
+          "masked": { "type": "boolean", "default": false }
+        }
+      },
+      "ShareSnapshot": {
+        "type": "object",
+        "required": ["columns", "rows", "truncated"],
+        "properties": {
+          "engine": { "type": "string", "nullable": true },
+          "columns": {
+            "type": "array",
+            "maxItems": 100,
+            "items": { "$ref": "#/components/schemas/ShareColumn" }
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": {}
+            }
+          },
+          "row_count": { "type": "integer", "minimum": 0 },
+          "truncated": { "type": "boolean" }
+        }
+      },
+      "ShareSummary": {
+        "type": "object",
+        "required": ["share_id", "title", "password_protected", "allow_download", "created_at"],
+        "properties": {
+          "share_id": { "type": "string", "format": "uuid" },
+          "team_id": { "type": "string", "format": "uuid", "nullable": true },
+          "title": { "type": "string" },
+          "password_protected": { "type": "boolean" },
+          "allow_download": { "type": "boolean" },
+          "expires_at": { "type": "string", "format": "date-time", "nullable": true },
+          "revoked_at": { "type": "string", "format": "date-time", "nullable": true },
+          "created_at": { "type": "string", "format": "date-time" }
+        }
+      },
+      "ShareListResponse": {
+        "type": "object",
+        "required": ["shares"],
+        "properties": {
+          "shares": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/ShareSummary" }
+          }
+        }
+      },
+      "ShareDetail": {
+        "type": "object",
+        "required": ["share_id", "title", "sql_text", "snapshot", "password_protected", "allow_download", "created_at"],
+        "properties": {
+          "share_id": { "type": "string", "format": "uuid" },
+          "team_id": { "type": "string", "format": "uuid", "nullable": true },
+          "title": { "type": "string" },
+          "sql_text": { "type": "string" },
+          "snapshot": { "$ref": "#/components/schemas/ShareSnapshot" },
+          "password_protected": { "type": "boolean" },
+          "allow_download": { "type": "boolean" },
+          "expires_at": { "type": "string", "format": "date-time", "nullable": true },
+          "revoked_at": { "type": "string", "format": "date-time", "nullable": true },
+          "created_at": { "type": "string", "format": "date-time" }
+        }
+      },
+      "CreateShareRequest": {
+        "type": "object",
+        "required": ["title", "sql_text", "snapshot"],
+        "properties": {
+          "team_id": { "type": "string", "format": "uuid", "nullable": true },
+          "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+          "sql_text": { "type": "string" },
+          "snapshot": { "$ref": "#/components/schemas/ShareSnapshot" },
+          "password": { "type": "string", "minLength": 4, "maxLength": 128, "nullable": true },
+          "allow_download": { "type": "boolean", "default": true },
+          "expires_in_hours": { "type": "integer", "minimum": 1, "maximum": 8760, "nullable": true }
+        }
+      },
+      "ShareCreatedResponse": {
+        "type": "object",
+        "required": ["share", "token", "share_url", "deep_link"],
+        "properties": {
+          "share": { "$ref": "#/components/schemas/ShareSummary" },
+          "token": {
+            "type": "string",
+            "pattern": "^[0-9A-Za-z]{43}$"
+          },
+          "share_url": { "type": "string", "format": "uri" },
+          "deep_link": { "type": "string", "example": "qrybase://share?token=..." }
+        }
+      },
+      "UpdateShareRequest": {
+        "type": "object",
+        "properties": {
+          "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+          "password": { "type": "string", "minLength": 4, "maxLength": 128, "nullable": true },
+          "clear_password": { "type": "boolean" },
+          "allow_download": { "type": "boolean" },
+          "expires_at": { "type": "string", "format": "date-time", "nullable": true }
+        }
+      },
+      "PublicShareResponse": {
+        "type": "object",
+        "required": ["title", "sql_text", "snapshot", "allow_download", "created_at"],
+        "properties": {
+          "title": { "type": "string" },
+          "sql_text": { "type": "string" },
+          "snapshot": { "$ref": "#/components/schemas/ShareSnapshot" },
+          "allow_download": { "type": "boolean" },
+          "expires_at": { "type": "string", "format": "date-time", "nullable": true },
+          "created_at": { "type": "string", "format": "date-time" }
+        }
+      },
+      "ReportShareRequest": {
+        "type": "object",
+        "required": ["reason"],
+        "properties": {
+          "reason": {
+            "type": "string",
+            "enum": ["leaked_secret", "pii", "abuse", "other"]
+          },
+          "details": { "type": "string", "maxLength": 1000, "nullable": true }
+        }
+      },
+      "ShareReportAck": {
+        "type": "object",
+        "required": ["status"],
+        "properties": {
+          "status": { "type": "string", "enum": ["accepted"] }
+        }
+      }
+    }
+  }
+}
