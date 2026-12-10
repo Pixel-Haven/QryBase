@@ -1,0 +1,37 @@
+[workspace]
+resolver = "2"
+members = [
+    "core/crates/qb-core",
+    "core/crates/qb-keys",
+    "core/crates/qb-cloud-api",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "Apache-2.0"
+authors = ["PixelHaven <engineering@qrybase.dev>"]
+repository = "https://github.com/PixelHaven/QryBase"
+homepage = "https://qrybase.dev"
+
+[workspace.dependencies]
+qb-core = { path = "core/crates/qb-core" }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+zeroize = { version = "1.8", features = ["derive"] }
+secrecy = "0.10"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_debug_implementations = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "warn"
+unimplemented = "deny"
+dbg_macro = "deny"

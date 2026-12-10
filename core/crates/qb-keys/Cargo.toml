@@ -1,0 +1,18 @@
+[package]
+name = "qb-keys"
+description = "Zero-I/O Suite qb1 E2EE cryptographic primitives for QryBase."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[dependencies]
+qb-core.workspace = true
+secrecy.workspace = true
+zeroize.workspace = true
+
+[lints]
+workspace = true
