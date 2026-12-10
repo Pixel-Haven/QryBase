@@ -666,13 +666,13 @@ struct WorkspaceView: View {
             Rectangle().fill(t.border).frame(height: 1)
 
             // Exact Bottom Footer Bar (32px): [ Data ] Structure Index + Row - Row | status | Export Columns Filters < >
-            HStack(spacing: 6) {
+            HStack(spacing: 5) {
                 ForEach(BottomTableMode.allCases, id: \.self) { mode in
                     let active = state.bottomMode == mode
                     Button(mode.rawValue) { state.bottomMode = mode }
                         .font(.system(size: 11.5, weight: active ? .semibold : .regular))
                         .foregroundStyle(active ? .white : t.muted)
-                        .padding(.horizontal, 9)
+                        .padding(.horizontal, 8)
                         .frame(height: 22)
                         .background(active ? env.accent : Color.clear)
                         .cornerRadius(5)
@@ -693,14 +693,15 @@ struct WorkspaceView: View {
                 .buttonStyle(NeutralOutlineButtonStyle(theme: t))
                 .disabled(state.selectedRowIndex == nil || state.activeConnection?.engine == .redis)
 
-                Spacer()
+                Spacer(minLength: 4)
 
                 Text(footerCenterLabel)
                     .font(.system(size: 11, design: .monospaced).monospacedDigit())
                     .foregroundStyle(state.isErrorStatus ? Color(hex: 0xE5484D) : (state.pendingCount > 0 ? env.accent : t.muted))
                     .lineLimit(1)
+                    .layoutPriority(1)
 
-                Spacer()
+                Spacer(minLength: 4)
 
                 Menu("Export") {
                     Button("Export CSV…") { saveExport(format: "csv", ext: "csv") }
@@ -774,7 +775,7 @@ struct WorkspaceView: View {
             return state.statusMessage
         }
         if state.pendingCount > 0 {
-            return "\(state.pendingCount) pending change(s) · ⌘S to commit"
+            return "\(state.pendingCount) pending · ⌘S"
         }
         if state.currentRows.isEmpty {
             return "0 rows · \(state.lastExecutionMs) ms"

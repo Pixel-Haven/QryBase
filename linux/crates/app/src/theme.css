@@ -26,6 +26,70 @@ window,
 .qb-inspector {
   background-color: #222222;
   border-left: 1px solid #333333;
+  color: #E5E5E5;
+}
+
+list.qb-table-list {
+  background-color: #222222;
+  color: #E5E5E5;
+}
+
+list.qb-table-list row {
+  background-color: transparent;
+  color: #E5E5E5;
+  padding: 6px 10px;
+  border-radius: 5px;
+  margin: 1px 6px;
+}
+
+list.qb-table-list row:hover {
+  background-color: #2B2B2B;
+}
+
+list.qb-table-list row:selected {
+  background-color: #22C55E;
+  color: #FFFFFF;
+}
+
+textview.qb-editor,
+textview.qb-editor text {
+  background-color: #1E1E1E;
+  color: #E5E5E5;
+  font-family: monospace;
+  font-size: 13px;
+}
+
+textview.qb-results,
+textview.qb-results text {
+  background-color: #232323;
+  color: #E5E5E5;
+  font-family: monospace;
+  font-size: 12px;
+}
+
+entry,
+searchentry {
+  background-color: #1A1A1A;
+  color: #E5E5E5;
+  border: 1px solid #333333;
+  border-radius: 6px;
+}
+
+button {
+  background-color: #2B2B2B;
+  color: #E5E5E5;
+  border: 1px solid #3A3A3A;
+  border-radius: 6px;
+}
+
+button:hover {
+  background-color: #353535;
+}
+
+paned > separator {
+  background-color: #333333;
+  min-width: 1px;
+  min-height: 1px;
 }
 
 .qb-env-banner-prod {

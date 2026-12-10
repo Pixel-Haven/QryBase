@@ -1,3 +1,4 @@
+import AppKit
 import QryBaseKit
 import SwiftUI
 
@@ -15,6 +16,9 @@ struct QryBaseMacApp: App {
                 }
             }
             .preferredColorScheme(state.isDarkMode ? .dark : .light)
+            .onAppear {
+                maybeDumpSnapshotsIfRequested()
+            }
             .onOpenURL { url in
                 state.handleDeepLink(url)
             }
@@ -104,5 +108,93 @@ struct QryBaseMacApp: App {
                     .disabled(state.activeConnection == nil)
             }
         }
+    }
+
+    @MainActor
+    private func maybeDumpSnapshotsIfRequested() {
+        let args = CommandLine.arguments
+        guard let idx = args.firstIndex(of: "--render-snapshots"), idx + 1 < args.count else {
+            return
+        }
+        let outDir = URL(fileURLWithPath: args[idx + 1], isDirectory: true)
+        try? FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
+
+        // 1. WelcomeView (Dark)
+        let welcomeState = QryBaseAppState(persistToDisk: false)
+        renderSwiftUIView(
+            WelcomeView(state: welcomeState).preferredColorScheme(.dark),
+            size: CGSize(width: 780, height: 520),
+            to: outDir.appendingPathComponent("macos_welcome_dark.png")
+        )
+
+        // 2. WorkspaceView (PRODUCTION Data Grid with staged amber edit & emerald insert)
+        let prodState = QryBaseAppState(persistToDisk: false)
+        if let prod = prodState.connections.first {
+            prodState.openConnection(prod)
+            prodState.selectedRowIndex = 0
+            prodState.stageCellEdit(rowIndex: 2, colIndex: 2, newValue: "principal")
+            prodState.stageNewRow(values: [
+                "id": "019ae6e7-2c10",
+                "name": "Ari Patel",
+                "role": "member",
+                "email": "ari@pixelhaven.dev",
+                "verified_at": nil,
+                "status": "active",
+            ])
+        }
+        renderSwiftUIView(
+            WorkspaceView(state: prodState).preferredColorScheme(.dark),
+            size: CGSize(width: 1280, height: 760),
+            to: outDir.appendingPathComponent("macos_workspace_prod_dark.png")
+        )
+
+        // 3. WorkspaceView (SQL Editor + LOCAL emerald chrome)
+        let localState = QryBaseAppState(persistToDisk: false)
+        if let local = localState.connections.last {
+            localState.openConnection(local)
+            localState.openSqlTab()
+            localState.runCurrentSQL()
+        }
+        renderSwiftUIView(
+            WorkspaceView(state: localState).preferredColorScheme(.dark),
+            size: CGSize(width: 1280, height: 760),
+            to: outDir.appendingPathComponent("macos_workspace_sql_local_dark.png")
+        )
+
+        // 4. WorkspaceView (Pure-Neutral Light Mode)
+        prodState.isDarkMode = false
+        renderSwiftUIView(
+            WorkspaceView(state: prodState).preferredColorScheme(.light),
+            size: CGSize(width: 1280, height: 760),
+            to: outDir.appendingPathComponent("macos_workspace_light.png")
+        )
+
+        prodState.closeActiveSession()
+        localState.closeActiveSession()
+        NSApplication.shared.terminate(nil)
+    }
+
+    @MainActor
+    private func renderSwiftUIView<V: View>(_ view: V, size: CGSize, to url: URL) {
+        let hosting = NSHostingView(rootView: view.frame(width: size.width, height: size.height))
+        hosting.frame = CGRect(origin: .zero, size: size)
+        let win = NSWindow(
+            contentRect: CGRect(origin: CGPoint(x: -4000, y: -4000), size: size),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        win.contentView = hosting
+        win.orderFront(nil)
+        hosting.layoutSubtreeIfNeeded()
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.15))
+        hosting.layoutSubtreeIfNeeded()
+        if let rep = hosting.bitmapImageRepForCachingDisplay(in: hosting.bounds) {
+            hosting.cacheDisplay(in: hosting.bounds, to: rep)
+            if let data = rep.representation(using: .png, properties: [:]) {
+                try? data.write(to: url)
+            }
+        }
+        win.orderOut(nil)
     }
 }

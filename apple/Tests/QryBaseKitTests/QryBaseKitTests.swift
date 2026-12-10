@@ -150,4 +150,141 @@ final class QryBaseKitTests: XCTestCase {
         state.closeActiveSession()
         XCTAssertEqual(state.sessionHandle, 0)
     }
+
+    @MainActor
+    func testSQLiteFilePersistenceOnDisk() throws {
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("qrybase-swift-test-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        let dbPath = tmpDir.appendingPathComponent("persisted.sqlite").path
+
+        let conn = SavedConnectionItem(
+            name: "Disk SQLite",
+            engine: .sqlite,
+            environment: .local,
+            subtitle: dbPath,
+            database: "persisted.sqlite",
+            sqlitePath: dbPath,
+            safeMode: "off"
+        )
+
+        // Session 1: Create table, insert row, stage edit, commit, close
+        let s1 = QryBaseAppState(persistToDisk: false)
+        s1.openConnection(conn)
+        XCTAssertNotEqual(s1.sessionHandle, 0)
+        s1.sqlText = "CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT NOT NULL); INSERT INTO notes VALUES (1, 'hello');"
+        s1.runCurrentSQL()
+        s1.openTableTab("notes")
+        XCTAssertEqual(s1.currentRows.count, 1)
+        s1.stageCellEdit(rowIndex: 0, colIndex: 1, newValue: "persisted-world")
+        s1.confirmCommitStaged()
+        s1.closeActiveSession()
+
+        // Session 2: Reopen exact file from disk and verify committed edit survived
+        let s2 = QryBaseAppState(persistToDisk: false)
+        s2.openConnection(conn)
+        s2.openTableTab("notes")
+        XCTAssertEqual(s2.currentRows.count, 1)
+        XCTAssertEqual(s2.currentRows[0][1].text, "persisted-world")
+        s2.closeActiveSession()
+    }
+
+    @MainActor
+    func testLivePostgres18AndRedisThroughAppState() throws {
+        // 1. Live PostgreSQL 18 (when TEST_PG_PORT is provided)
+        if let pgPortStr = ProcessInfo.processInfo.environment["TEST_PG_PORT"],
+           let pgPort = UInt16(pgPortStr) {
+            let pgConn = SavedConnectionItem(
+                name: "Live PG 18",
+                engine: .postgres,
+                environment: .production,
+                subtitle: "127.0.0.1:\(pgPort) : qrybase_test",
+                host: "127.0.0.1",
+                port: pgPort,
+                username: "qrybase",
+                database: "qrybase_test",
+                sqlitePath: nil,
+                safeMode: "guarded"
+            )
+            let state = QryBaseAppState(persistToDisk: false)
+            state.openConnection(pgConn, password: "qrybase_test_password")
+            XCTAssertNotEqual(state.sessionHandle, 0, "Expected live PG 18 session: \(state.statusMessage)")
+            XCTAssertTrue(state.databases.contains("qrybase_test"))
+            XCTAssertTrue(state.databases.contains("postgres"))
+
+            // Create table with PG 18 uuidv7() (bypass safe mode for setup)
+            state.sqlText = """
+            DROP TABLE IF EXISTS mac_app_pg18_test;
+            CREATE TABLE mac_app_pg18_test (id UUID PRIMARY KEY DEFAULT uuidv7(), zip TEXT NOT NULL, score INT NOT NULL);
+            INSERT INTO mac_app_pg18_test (zip, score) VALUES ('02138', 100), ('94107', 200);
+            """
+            state.runCurrentSQL(bypassSafeMode: true)
+            XCTAssertFalse(state.isErrorStatus, state.statusMessage)
+
+            state.openTableTab("mac_app_pg18_test")
+            XCTAssertEqual(state.currentRows.count, 2)
+
+            // Filter Bar CONTAINS on INT column (must use ::text ILIKE on Postgres!)
+            state.showFilterBar = true
+            state.filterColumn = "score"
+            state.filterOp = .contains
+            state.filterValue = "20"
+            state.loadTableData("mac_app_pg18_test")
+            XCTAssertFalse(state.isErrorStatus, state.statusMessage)
+            XCTAssertEqual(state.currentRows.count, 1)
+            XCTAssertEqual(state.currentRows[0][1].text, "94107")
+
+            // Stage edit preserving leading zero on PG TEXT column + commit
+            state.stageCellEdit(rowIndex: 0, colIndex: 1, newValue: "00700")
+            XCTAssertEqual(state.pendingCount, 1)
+            state.confirmCommitStaged()
+            XCTAssertFalse(state.isErrorStatus, state.statusMessage)
+            XCTAssertEqual(state.currentRows[0][1].text, "00700")
+
+            // Safe Mode MUST intercept DROP TABLE on guarded PG 18 connection!
+            state.sqlText = "DROP TABLE mac_app_pg18_test;"
+            state.runCurrentSQL()
+            XCTAssertTrue(state.showRawSQLSafeModeModal)
+
+            // Real database switch on PostgreSQL!
+            state.switchDatabase("postgres")
+            XCTAssertEqual(state.activeDatabase, "postgres")
+            XCTAssertNotEqual(state.sessionHandle, 0)
+            state.closeActiveSession()
+        }
+
+        // 2. Live Redis 7 (when TEST_REDIS_PORT is provided)
+        if let redisPortStr = ProcessInfo.processInfo.environment["TEST_REDIS_PORT"],
+           let redisPort = UInt16(redisPortStr) {
+            let rdConn = SavedConnectionItem(
+                name: "Live Redis 7",
+                engine: .redis,
+                environment: .local,
+                subtitle: "127.0.0.1:\(redisPort) (Redis)",
+                host: "127.0.0.1",
+                port: redisPort,
+                username: "",
+                database: "db0",
+                sqlitePath: nil,
+                safeMode: "off"
+            )
+            let state = QryBaseAppState(persistToDisk: false)
+            state.openConnection(rdConn)
+            XCTAssertNotEqual(state.sessionHandle, 0, "Expected live Redis session: \(state.statusMessage)")
+            XCTAssertEqual(state.databases.count, 16)
+
+            state.sqlText = "SET qrybase:live_test hello_redis"
+            state.runCurrentSQL(bypassSafeMode: true)
+            XCTAssertFalse(state.isErrorStatus, state.statusMessage)
+
+            state.sqlText = "GET qrybase:live_test"
+            state.runCurrentSQL(bypassSafeMode: true)
+            XCTAssertEqual(state.currentRows.first?.first?.text, "hello_redis")
+
+            // Scan keys table
+            state.openTableTab("keys")
+            XCTAssertTrue(state.currentRows.contains { $0.first?.text == "qrybase:live_test" })
+            state.closeActiveSession()
+        }
+    }
 }

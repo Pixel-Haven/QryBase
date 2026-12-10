@@ -69,10 +69,13 @@ public struct MobileRootView: View {
                     }
                 }
             }
+            .scrollContentBackground(.hidden)
+            .background(t.panel)
             .navigationTitle("QryBase")
             .toolbar {
                 ToolbarItem {
                     Button {
+                        customOrigin = state.cloudOrigin
                         showServerSheet = true
                     } label: {
                         Image(systemName: "cloud")
@@ -112,19 +115,23 @@ public struct MobileRootView: View {
                                     .font(.system(size: 11, weight: .semibold, design: .monospaced))
                                     .foregroundStyle(t.muted)
                                 ForEach(Array(state.currentColumns.enumerated()), id: \.offset) { cIdx, col in
+                                    let cell = cIdx < row.count ? row[cIdx] : nil
+                                    let isNull = cell?.null ?? true
                                     HStack {
                                         Text(col.name)
                                             .font(.system(size: 11.5, design: .monospaced))
                                             .foregroundStyle(t.muted)
                                         Spacer()
-                                        Text(cIdx < row.count ? row[cIdx].text : "NULL")
+                                        Text(isNull ? "NULL" : (cell?.text ?? ""))
                                             .font(.system(size: 12, design: .monospaced))
-                                            .foregroundStyle(t.text)
+                                            .foregroundStyle(isNull ? t.nullText : t.text)
                                     }
                                 }
                             }
                             .listRowBackground(t.canvas)
                         }
+                        .scrollContentBackground(.hidden)
+                        .background(t.canvas)
                     case .structure:
                         let cols = state.schema?.tables.first(where: { $0.name == state.activeTable })?.columns ?? []
                         List(cols) { col in
@@ -138,11 +145,15 @@ public struct MobileRootView: View {
                             }
                             .listRowBackground(t.canvas)
                         }
+                        .scrollContentBackground(.hidden)
+                        .background(t.canvas)
                     case .sql:
                         VStack(spacing: 8) {
                             TextEditor(text: $state.sqlText)
                                 .font(.system(size: 13, design: .monospaced))
+                                .scrollContentBackground(.hidden)
                                 .padding(8)
+                                .frame(minHeight: 120, maxHeight: 200)
                                 .background(t.panel)
                                 .cornerRadius(8)
                             HStack {
@@ -156,6 +167,34 @@ public struct MobileRootView: View {
                                 Text(state.statusMessage)
                                     .font(.system(size: 11, design: .monospaced))
                                     .foregroundStyle(state.isErrorStatus ? Color(hex: 0xE5484D) : t.muted)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                            if !state.currentRows.isEmpty {
+                                List(Array(state.currentRows.prefix(100).enumerated()), id: \.offset) { idx, row in
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text("Result #\(idx + 1)")
+                                            .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                                            .foregroundStyle(t.muted)
+                                        ForEach(Array(state.currentColumns.enumerated()), id: \.offset) { cIdx, col in
+                                            let cell = cIdx < row.count ? row[cIdx] : nil
+                                            let isNull = cell?.null ?? true
+                                            HStack {
+                                                Text(col.name)
+                                                    .font(.system(size: 11, design: .monospaced))
+                                                    .foregroundStyle(t.muted)
+                                                Spacer()
+                                                Text(isNull ? "NULL" : (cell?.text ?? ""))
+                                                    .font(.system(size: 11.5, design: .monospaced))
+                                                    .foregroundStyle(isNull ? t.nullText : t.text)
+                                            }
+                                        }
+                                    }
+                                    .listRowBackground(t.panel)
+                                }
+                                .scrollContentBackground(.hidden)
+                                .background(t.canvas)
+                            } else {
+                                Spacer()
                             }
                         }
                         .padding(12)
@@ -170,6 +209,17 @@ public struct MobileRootView: View {
             }
         }
         .preferredColorScheme(state.isDarkMode ? .dark : .light)
+        .alert("Safe Mode Confirmation", isPresented: $state.showRawSQLSafeModeModal) {
+            Button("Cancel", role: .cancel) {
+                state.pendingRawSQL = ""
+                state.pendingRawSafeMode = nil
+            }
+            Button("Execute Anyway", role: .destructive) {
+                state.confirmPendingRawSQL()
+            }
+        } message: {
+            Text(state.pendingRawSafeMode?.reason ?? "Safe Mode requires confirmation before running this statement.")
+        }
         .sheet(isPresented: $showServerSheet) {
             VStack(alignment: .leading, spacing: 12) {
                 Text("QryBase Cloud / Self-Host").font(.headline)

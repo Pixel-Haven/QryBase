@@ -9,12 +9,13 @@ use gtk4::{
     SearchEntry, TextView,
 };
 use libadwaita as adw;
-use libadwaita::prelude::*;
 use qb_core::{CellValue, SafeModeLevel, SchemaInfo};
 use qb_driver_sqlite::SqliteDriver;
 use qb_export::{ExportFormat, export_result_set};
 use qb_session::{CommitTarget, PendingChangeLedger};
-use qb_sql::{SqlDialect, StatementSafetyClass, beautify_sql, evaluate_safe_mode, split_statements};
+use qb_sql::{
+    SqlDialect, StatementSafetyClass, beautify_sql, evaluate_safe_mode, split_statements,
+};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -35,6 +36,7 @@ fn main() -> gtk4::glib::ExitCode {
     let app = adw::Application::builder().application_id(APP_ID).build();
 
     app.connect_startup(|_| {
+        adw::StyleManager::default().set_color_scheme(adw::ColorScheme::ForceDark);
         let provider = CssProvider::new();
         provider.load_from_string(THEME_CSS);
         if let Some(display) = gtk4::gdk::Display::default() {
@@ -107,39 +109,56 @@ fn build_workspace_window(app: &adw::Application) {
     let rail = GtkBox::new(Orientation::Vertical, 10);
     rail.add_css_class("qb-rail");
     rail.set_width_request(46);
+    rail.set_margin_top(8);
     rail.append(&Label::new(Some("main")));
     body.append(&rail);
 
     // ZONE 3: Left Object Sidebar (Items | Queries | History)
     let sidebar = GtkBox::new(Orientation::Vertical, 6);
     sidebar.add_css_class("qb-panel");
-    sidebar.set_width_request(215);
+    sidebar.set_width_request(220);
     let search = SearchEntry::new();
     search.set_placeholder_text(Some("Search for item..."));
+    search.set_margin_start(8);
+    search.set_margin_end(8);
+    search.set_margin_top(8);
     sidebar.append(&search);
 
     let tables_list = ListBox::new();
+    tables_list.add_css_class("qb-table-list");
+    tables_list.set_vexpand(true);
     let table_names: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
     sidebar.append(&tables_list);
 
     // ZONE 4: Center SQL Editor + Tabular Result Canvas
     let center_box = GtkBox::new(Orientation::Vertical, 0);
+    center_box.add_css_class("qb-canvas");
     center_box.set_hexpand(true);
     center_box.set_vexpand(true);
 
     let sql_view = TextView::new();
+    sql_view.add_css_class("qb-editor");
     sql_view
         .buffer()
         .set_text("SELECT id, name, role, email, status FROM users ORDER BY id;");
     sql_view.set_monospace(true);
+    sql_view.set_left_margin(12);
+    sql_view.set_right_margin(12);
+    sql_view.set_top_margin(10);
+    sql_view.set_bottom_margin(10);
     let sql_scroll = ScrolledWindow::builder()
         .child(&sql_view)
-        .min_content_height(150)
+        .min_content_height(140)
         .build();
 
     let result_view = TextView::new();
+    result_view.add_css_class("qb-results");
     result_view.set_editable(false);
     result_view.set_monospace(true);
+    result_view.set_left_margin(12);
+    result_view.set_right_margin(12);
+    result_view.set_top_margin(10);
+    result_view.set_bottom_margin(10);
     result_view.set_vexpand(true);
     let result_scroll = ScrolledWindow::builder()
         .child(&result_view)
@@ -149,6 +168,8 @@ fn build_workspace_window(app: &adw::Application) {
     let vertical_split = Paned::new(Orientation::Vertical);
     vertical_split.set_start_child(Some(&sql_scroll));
     vertical_split.set_end_child(Some(&result_scroll));
+    vertical_split.set_position(190);
+    vertical_split.set_resize_start_child(false);
     vertical_split.set_vexpand(true);
     center_box.append(&vertical_split);
 
@@ -156,9 +177,9 @@ fn build_workspace_window(app: &adw::Application) {
     let inspector = GtkBox::new(Orientation::Vertical, 8);
     inspector.add_css_class("qb-inspector");
     inspector.set_width_request(215);
-    inspector.set_margin_start(8);
-    inspector.set_margin_end(8);
-    inspector.set_margin_top(8);
+    inspector.set_margin_start(10);
+    inspector.set_margin_end(10);
+    inspector.set_margin_top(10);
     let inspector_title = Label::new(Some("Details | Assistant"));
     inspector_title.set_xalign(0.0);
     let inspector_stats = Label::new(Some("Loading table stats..."));
@@ -170,6 +191,9 @@ fn build_workspace_window(app: &adw::Application) {
     let center_paned = Paned::new(Orientation::Horizontal);
     center_paned.set_start_child(Some(&sidebar));
     center_paned.set_end_child(Some(&center_box));
+    center_paned.set_position(225);
+    center_paned.set_resize_start_child(false);
+    center_paned.set_shrink_start_child(false);
     center_paned.set_hexpand(true);
 
     body.append(&center_paned);
@@ -211,12 +235,17 @@ fn build_workspace_window(app: &adw::Application) {
             let filter_low = filter.to_ascii_lowercase();
             if let Some(schema) = &state.borrow().schema {
                 for tbl in &schema.tables {
-                    if !filter_low.is_empty() && !tbl.name.to_ascii_lowercase().contains(&filter_low)
+                    if !filter_low.is_empty()
+                        && !tbl.name.to_ascii_lowercase().contains(&filter_low)
                     {
                         continue;
                     }
                     names.push(tbl.name.clone());
-                    let lbl = Label::new(Some(&format!("▸ {} ({} cols)", tbl.name, tbl.columns.len())));
+                    let lbl = Label::new(Some(&format!(
+                        "▸ {} ({} cols)",
+                        tbl.name,
+                        tbl.columns.len()
+                    )));
                     lbl.set_xalign(0.0);
                     tables_list.append(&lbl);
                 }
@@ -234,20 +263,38 @@ fn build_workspace_window(app: &adw::Application) {
         move |table_name: &str| {
             let mut st = state.borrow_mut();
             st.active_table = table_name.to_owned();
-            banner.set_text(&format!("LOCAL | SQLite : QryBase Linux : main : {table_name}"));
+            banner.set_text(&format!(
+                "LOCAL | SQLite : QryBase Linux : main : {table_name}"
+            ));
             let esc = table_name.replace('"', "\"\"");
-            match st.driver.execute_query(&format!("SELECT * FROM \"{esc}\" LIMIT 500;"), Some(500)) {
+            match st
+                .driver
+                .execute_query(&format!("SELECT * FROM \"{esc}\" LIMIT 500;"), Some(500))
+            {
                 Ok(rs) => {
                     let mut out = Vec::new();
-                    let _ = export_result_set(&rs, ExportFormat::Markdown, table_name, SqlDialect::Sqlite, &mut out);
+                    let _ = export_result_set(
+                        &rs,
+                        ExportFormat::Markdown,
+                        table_name,
+                        SqlDialect::Sqlite,
+                        &mut out,
+                    );
                     result_buf.set_text(&String::from_utf8_lossy(&out));
-                    footer_status.set_text(&format!("{} rows in {} ms", rs.row_count, rs.execution_time_ms));
+                    footer_status.set_text(&format!(
+                        "{} rows in {} ms",
+                        rs.row_count, rs.execution_time_ms
+                    ));
                 }
                 Err(e) => {
                     result_buf.set_text(&format!("Error: {e}"));
                 }
             }
-            if let Some(tbl) = st.schema.as_ref().and_then(|s| s.tables.iter().find(|t| t.name == table_name)) {
+            if let Some(tbl) = st
+                .schema
+                .as_ref()
+                .and_then(|s| s.tables.iter().find(|t| t.name == table_name))
+            {
                 let stats_text = match &tbl.stats {
                     Some(s) => format!(
                         "table: {}\ncolumns: {}\nestimated_rows: {}\ndata_size: {} B\nindex_size: {} B\ntotal_size: {} B",
@@ -379,7 +426,11 @@ fn build_workspace_window(app: &adw::Application) {
         let res_buf = result_view.buffer();
         struct_mode_btn.connect_clicked(move |_| {
             let st = state.borrow();
-            if let Some(tbl) = st.schema.as_ref().and_then(|s| s.tables.iter().find(|t| t.name == st.active_table)) {
+            if let Some(tbl) = st
+                .schema
+                .as_ref()
+                .and_then(|s| s.tables.iter().find(|t| t.name == st.active_table))
+            {
                 let lines: Vec<String> = tbl
                     .columns
                     .iter()
@@ -402,14 +453,25 @@ fn build_workspace_window(app: &adw::Application) {
         let res_buf = result_view.buffer();
         index_mode_btn.connect_clicked(move |_| {
             let st = state.borrow();
-            if let Some(tbl) = st.schema.as_ref().and_then(|s| s.tables.iter().find(|t| t.name == st.active_table)) {
+            if let Some(tbl) = st
+                .schema
+                .as_ref()
+                .and_then(|s| s.tables.iter().find(|t| t.name == st.active_table))
+            {
                 if tbl.indexes.is_empty() {
                     res_buf.set_text("(no explicit secondary indexes)");
                 } else {
                     let lines: Vec<String> = tbl
                         .indexes
                         .iter()
-                        .map(|i| format!("{:<24} ({}) {}", i.name, i.columns.join(", "), if i.is_unique { "UNIQUE" } else { "" }))
+                        .map(|i| {
+                            format!(
+                                "{:<24} ({}) {}",
+                                i.name,
+                                i.columns.join(", "),
+                                if i.is_unique { "UNIQUE" } else { "" }
+                            )
+                        })
                         .collect();
                     res_buf.set_text(&lines.join("\n"));
                 }
@@ -428,10 +490,19 @@ fn build_workspace_window(app: &adw::Application) {
             st.next_insert_id += 1;
             let mut row = BTreeMap::new();
             if st.active_table == "users" {
-                row.insert("id".to_owned(), CellValue::Text(format!("linux-staged-{seq}")));
-                row.insert("name".to_owned(), CellValue::Text(format!("New User {seq}")));
+                row.insert(
+                    "id".to_owned(),
+                    CellValue::Text(format!("linux-staged-{seq}")),
+                );
+                row.insert(
+                    "name".to_owned(),
+                    CellValue::Text(format!("New User {seq}")),
+                );
                 row.insert("role".to_owned(), CellValue::Text("member".to_owned()));
-                row.insert("email".to_owned(), CellValue::Text(format!("user{seq}@pixelhaven.dev")));
+                row.insert(
+                    "email".to_owned(),
+                    CellValue::Text(format!("user{seq}@pixelhaven.dev")),
+                );
                 row.insert("status".to_owned(), CellValue::Text("pending".to_owned()));
             } else {
                 row.insert("id".to_owned(), CellValue::Int64(100 + seq as i64));
@@ -454,7 +525,7 @@ fn build_workspace_window(app: &adw::Application) {
     }
     {
         let state = Rc::clone(&state);
-        let commit_btn = commit_btn.clone();
+        let commit_btn_cb = commit_btn.clone();
         let footer_status = footer_status.clone();
         let load_table = load_table_into_view.clone();
         commit_btn.connect_clicked(move |_| {
@@ -479,7 +550,7 @@ fn build_workspace_window(app: &adw::Application) {
                     Ok(affected) => {
                         st.ledger.discard_all();
                         st.schema = st.driver.introspect_schema().ok();
-                        commit_btn.set_label("Commit (0)");
+                        commit_btn_cb.set_label("Commit (0)");
                         footer_status.set_text(&format!("Committed ({affected} row(s) affected)"));
                         Some(tbl_name)
                     }

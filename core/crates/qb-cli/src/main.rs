@@ -1,13 +1,15 @@
 //! `qrybase` CLI — headless database querying (SQLite & PostgreSQL), schema introspection,
 //! SQL formatting, TablePlus import, and MCP stdio server.
 
-use qb_core::SafeModeLevel;
+use qb_core::{ColumnarResultSet, SafeModeLevel};
 use qb_driver_postgres::PostgresDriver;
 use qb_driver_sqlite::SqliteDriver;
 use qb_export::{ExportFormat, export_result_set};
 use qb_foreign_import::{import_connection_url, import_tableplus_plist_xml};
 use qb_mcp::{JsonRpcError, JsonRpcRequest, JsonRpcResponse, handle_mcp_message};
-use qb_sql::{SqlDialect, StatementSafetyClass, beautify_sql, evaluate_safe_mode};
+use qb_sql::{
+    SqlDialect, StatementSafetyClass, beautify_sql, evaluate_safe_mode, split_statements,
+};
 use serde_json::Value;
 use std::io::{self, BufRead, Read, Write};
 use std::path::Path;
@@ -232,6 +234,7 @@ fn run_query(args: &[String]) -> ExitCode {
         }
     }
 
+    let stmts = split_statements(sql, dialect);
     let rs = if is_pg {
         let Ok(cfg) = import_connection_url(target, None) else {
             eprintln!("invalid PostgreSQL connection URL");
@@ -251,7 +254,24 @@ fn run_query(args: &[String]) -> ExitCode {
                 cfg.database.as_deref().unwrap_or("postgres"),
             )
             .await?;
-            drv.execute_query(sql, Some(1000)).await
+            if stmts.len() <= 1 {
+                drv.execute_query(sql, Some(1000)).await
+            } else {
+                let mut last_rs = ColumnarResultSet::new(Vec::new());
+                let mut total_affected = 0u64;
+                let mut total_ms = 0u64;
+                for stmt in &stmts {
+                    let r = drv.execute_query(&stmt.text, Some(1000)).await?;
+                    total_affected += r.affected_rows.unwrap_or(0);
+                    total_ms += r.execution_time_ms;
+                    last_rs = r;
+                }
+                last_rs.execution_time_ms = total_ms;
+                if last_rs.columns.is_empty() {
+                    last_rs.affected_rows = Some(total_affected);
+                }
+                Ok(last_rs)
+            }
         }) {
             Ok(r) => r,
             Err(e) => {
@@ -267,7 +287,37 @@ fn run_query(args: &[String]) -> ExitCode {
                 return ExitCode::FAILURE;
             }
         };
-        match drv.execute_query(sql, Some(1000)) {
+        let res = if stmts.len() <= 1 {
+            drv.execute_query(sql, Some(1000))
+        } else {
+            let mut last_rs = ColumnarResultSet::new(Vec::new());
+            let mut total_affected = 0u64;
+            let mut total_ms = 0u64;
+            let mut err_out = None;
+            for stmt in &stmts {
+                match drv.execute_query(&stmt.text, Some(1000)) {
+                    Ok(r) => {
+                        total_affected += r.affected_rows.unwrap_or(0);
+                        total_ms += r.execution_time_ms;
+                        last_rs = r;
+                    }
+                    Err(e) => {
+                        err_out = Some(e);
+                        break;
+                    }
+                }
+            }
+            if let Some(e) = err_out {
+                Err(e)
+            } else {
+                last_rs.execution_time_ms = total_ms;
+                if last_rs.columns.is_empty() {
+                    last_rs.affected_rows = Some(total_affected);
+                }
+                Ok(last_rs)
+            }
+        };
+        match res {
             Ok(r) => r,
             Err(e) => {
                 eprintln!("query error: {e}");
