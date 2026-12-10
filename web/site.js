@@ -217,7 +217,7 @@
 cp .env.example .env
 # Set SIGNING_ED25519_SEED_B64 and POSTGRES_PASSWORD in .env
 docker compose up -d --build --wait
-docker compose exec qrybase-cloud /qrybase-cloud bootstrap --email admin@acme.internal`,
+docker compose exec qrybase-cloud /qrybase-cloud bootstrap`,
     helm: `helm upgrade --install qrybase cloud/deploy/helm/qrybase-cloud \\
   --namespace qrybase --create-namespace \\
   --set config.profile=selfhosted \\

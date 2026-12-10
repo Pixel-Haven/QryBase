@@ -344,6 +344,19 @@ func TestEndToEndSelfHostedFlow(t *testing.T) {
 	keyDevID := uuid.New()
 	installID := uuid.New()
 
+	// Invalid platform or blank name must return 400 Bad Request, never 500.
+	badDevRes := env.doJSON(http.MethodPost, "/v2/devices", bearer, nil, api.RegisterDeviceRequest{
+		MachineIdHash: "hmac-machine-invalid",
+		InstallId:     uuid.New(),
+		Platform:      api.Platform("atari"),
+		Name:          "Bad Device",
+		AppVersion:    "1.0.0",
+		OsVersion:     "TOS",
+	})
+	if badDevRes.Status != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid device platform, got %d %s", badDevRes.Status, string(badDevRes.Body))
+	}
+
 	res = env.doJSON(http.MethodPost, "/v2/devices", bearer, nil, api.RegisterDeviceRequest{
 		MachineIdHash: "hmac-machine-macbook-pro-16-abcdef",
 		InstallId:     installID,

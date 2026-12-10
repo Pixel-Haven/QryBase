@@ -31,6 +31,7 @@ pub fn beautify_sql(src: &str, dialect: SqlDialect) -> String {
     let mut out = String::with_capacity(src.len() + 32);
     let mut paren_depth: usize = 0;
     let mut prev_was_join_prefix = false;
+    let mut prev_was_keyword = false;
     let mut need_space = false;
 
     for tok in &tokens {
@@ -47,12 +48,13 @@ pub fn beautify_sql(src: &str, dialect: SqlDialect) -> String {
                 out.push_str(tok.slice(src));
                 out.push('\n');
                 need_space = false;
+                prev_was_keyword = false;
             }
             SqlTokenKind::Keyword => {
                 let upper = tok.slice(src).to_ascii_uppercase();
                 let starts_clause = paren_depth == 0
                     && NEWLINE_CLAUSES.contains(&upper.as_str())
-                    && !(upper == "JOIN" && prev_was_join_prefix);
+                    && !((upper == "JOIN" || upper == "OUTER") && prev_was_join_prefix);
 
                 if starts_clause && !out.is_empty() {
                     if !out.ends_with('\n') {
@@ -67,6 +69,7 @@ pub fn beautify_sql(src: &str, dialect: SqlDialect) -> String {
                     upper.as_str(),
                     "LEFT" | "RIGHT" | "INNER" | "OUTER" | "FULL" | "CROSS"
                 );
+                prev_was_keyword = true;
                 need_space = true;
             }
             SqlTokenKind::Punctuation => {
@@ -74,8 +77,10 @@ pub fn beautify_sql(src: &str, dialect: SqlDialect) -> String {
                 match s {
                     "(" => {
                         if need_space && !out.is_empty() && !out.ends_with('\n') {
-                            // Keep function calls like count(id) tight.
-                            if !out.ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_') {
+                            // Keep function calls like count(id) tight while preserving space after keywords like IN (, VALUES (, AND (.
+                            if prev_was_keyword
+                                || !out.ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+                            {
                                 out.push(' ');
                             }
                         }
@@ -107,6 +112,7 @@ pub fn beautify_sql(src: &str, dialect: SqlDialect) -> String {
                     }
                 }
                 prev_was_join_prefix = false;
+                prev_was_keyword = false;
             }
             _ => {
                 if need_space
@@ -120,6 +126,7 @@ pub fn beautify_sql(src: &str, dialect: SqlDialect) -> String {
                 out.push_str(tok.slice(src));
                 need_space = true;
                 prev_was_join_prefix = false;
+                prev_was_keyword = false;
             }
         }
     }
@@ -143,5 +150,15 @@ mod tests {
         assert!(formatted.contains("\nWHERE o.status = 'paid'"));
         assert!(formatted.contains("\nGROUP BY u.email"));
         assert!(formatted.contains("\nORDER BY orders DESC;"));
+    }
+
+    #[test]
+    fn preserves_left_outer_join_and_keyword_paren_spacing() {
+        let formatted = beautify_sql(
+            "select * from users u left outer join orders o on (o.user_id = u.id) where u.id in (1, 2, 3);",
+            SqlDialect::Postgres,
+        );
+        assert!(formatted.contains("\nLEFT OUTER JOIN orders o ON (o.user_id = u.id)"));
+        assert!(formatted.contains("\nWHERE u.id IN (1, 2, 3);"));
     }
 }

@@ -29,6 +29,15 @@ struct WorkspaceView: View {
         state.currentColumns.indices.filter { !state.hiddenColumns.contains(state.currentColumns[$0].name) }
     }
 
+    /// Only allow inline grid cell editing and row staging on writable SQL tables (never ad-hoc SQL results, SQL views, or Redis).
+    private var isEditableTableGrid: Bool {
+        guard state.activeConnection?.engine != .redis,
+              case .tableData(let tbl) = activeTab?.kind else {
+            return false
+        }
+        return state.schema?.tables.contains(where: { $0.name == tbl }) == true
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             // ZONE 1: Top Single-Row Toolbar (40px, full-width env banner)
@@ -60,6 +69,9 @@ struct WorkspaceView: View {
         }
         .background(t.canvas)
         .frame(minWidth: 1120, minHeight: 680)
+        .onChange(of: state.activeTable) { editingCell = nil }
+        .onChange(of: state.activeTabID) { editingCell = nil }
+        .onChange(of: state.pageOffset) { editingCell = nil }
     }
 
     // MARK: - Zone 1: Top Toolbar
@@ -861,8 +873,10 @@ struct WorkspaceView: View {
         }
         .background(rowBg)
         .contextMenu {
-            Button("Stage Delete Row", role: .destructive) {
-                state.stageDeleteRow(rowIndex: rowIdx)
+            if isEditableTableGrid {
+                Button("Stage Delete Row", role: .destructive) {
+                    state.stageDeleteRow(rowIndex: rowIdx)
+                }
             }
             if state.pendingCount > 0 {
                 Button("Preview Staged SQL (⌘S)") { state.openCommitPreview() }
@@ -879,7 +893,7 @@ struct WorkspaceView: View {
         let cellBg = (!isDeleted && stagedVal != nil) ? QryBasePalette.diffEditBg : Color.clear
 
         Group {
-            if editingCell == key {
+            if isEditableTableGrid && editingCell == key {
                 TextField("", text: $editDraft, onCommit: {
                     state.stageCellEdit(rowIndex: rowIdx, colIndex: colIdx, newValue: editDraft)
                     editingCell = nil
@@ -887,6 +901,7 @@ struct WorkspaceView: View {
                 .textFieldStyle(.plain)
                 .font(.system(size: 12, design: .monospaced))
                 .foregroundStyle(t.text)
+                .onExitCommand { editingCell = nil }
             } else {
                 Text(stagedVal ?? cell.text)
                     .font(.system(size: 12, design: .monospaced).monospacedDigit())
@@ -900,7 +915,7 @@ struct WorkspaceView: View {
         .background(cellBg)
         .contentShape(Rectangle())
         .onTapGesture(count: 2) {
-            guard !isDeleted else { return }
+            guard isEditableTableGrid, !isDeleted else { return }
             editDraft = stagedVal ?? (cell.null ? "NULL" : cell.text)
             editingCell = key
         }
@@ -1202,7 +1217,14 @@ struct WorkspaceView: View {
         let panel = NSSavePanel()
         panel.title = "Export Result as \(format.uppercased())"
         panel.nameFieldStringValue = "\(state.activeTable ?? "query_result").\(ext)"
-        panel.allowedContentTypes = [.plainText]
+        switch format {
+        case "csv":
+            panel.allowedContentTypes = [.commaSeparatedText]
+        case "json":
+            panel.allowedContentTypes = [.json]
+        default:
+            panel.allowedContentTypes = [UTType(filenameExtension: ext) ?? .plainText]
+        }
         if panel.runModal() == .OK, let url = panel.url {
             do {
                 try output.write(to: url, atomically: true, encoding: .utf8)

@@ -972,18 +972,34 @@ public final class QryBaseAppState: ObservableObject {
         ]
         for tbl in sch.tables {
             let escaped = tbl.name.replacingOccurrences(of: "\"", with: "\"\"")
-            let colDefs = tbl.columns.map { col -> String in
+            let qualified: String = {
+                if conn.engine == .postgres && !tbl.schema.isEmpty && tbl.schema != "public" {
+                    let schEsc = tbl.schema.replacingOccurrences(of: "\"", with: "\"\"")
+                    return "\"\(schEsc)\".\"\(escaped)\""
+                }
+                return "\"\(escaped)\""
+            }()
+            let pkCols = tbl.columns.filter(\.is_primary_key)
+            let inlinePK = pkCols.count == 1
+            var defs = tbl.columns.map { col -> String in
                 let colEsc = col.name.replacingOccurrences(of: "\"", with: "\"\"")
                 var parts = ["\"\(colEsc)\"", col.data_type]
-                if col.is_primary_key { parts.append("PRIMARY KEY") }
-                if !col.nullable && !col.is_primary_key { parts.append("NOT NULL") }
+                if inlinePK && col.is_primary_key { parts.append("PRIMARY KEY") }
+                if !col.nullable && !(inlinePK && col.is_primary_key) { parts.append("NOT NULL") }
                 return parts.joined(separator: " ")
-            }.joined(separator: ", ")
+            }
+            if pkCols.count > 1 {
+                let pkList = pkCols
+                    .map { "\"\($0.name.replacingOccurrences(of: "\"", with: "\"\""))\"" }
+                    .joined(separator: ", ")
+                defs.append("PRIMARY KEY (\(pkList))")
+            }
+            let colDefs = defs.joined(separator: ", ")
             lines.append("-- Table: \(tbl.name)")
             if !colDefs.isEmpty {
-                lines.append("CREATE TABLE IF NOT EXISTS \"\(escaped)\" (\(colDefs));")
+                lines.append("CREATE TABLE IF NOT EXISTS \(qualified) (\(colDefs));")
             }
-            let res = try QryBaseCore.executeQuery(handle: handle, sql: "SELECT * FROM \"\(escaped)\";", maxRows: 0)
+            let res = try QryBaseCore.executeQuery(handle: handle, sql: "SELECT * FROM \(qualified);", maxRows: 0)
             defer { QryBaseCore.freeCursor(res.result_handle) }
             let sqlInserts = QryBaseCore.exportResult(
                 resultHandle: res.result_handle,
@@ -1057,18 +1073,22 @@ public final class QryBaseAppState: ObservableObject {
             return
         }
 
+        let quoteIdent: (String) -> String = { raw in
+            "\"\(raw.replacingOccurrences(of: "\"", with: "\"\""))\""
+        }
         let cols = tbl.columns.map(\.name)
-        let colList = cols.prefix(6).joined(separator: ", ")
+        let colList = cols.isEmpty ? "*" : cols.prefix(6).map(quoteIdent).joined(separator: ", ")
+        let qTable = quoteIdent(tbl.name)
         let generated: String
         if lower.contains("count") || lower.contains("group") {
-            let groupCol = tbl.columns.first(where: { !$0.is_primary_key })?.name ?? cols.first ?? "id"
-            generated = "SELECT \(groupCol), COUNT(*) AS total\nFROM \(tbl.name)\nGROUP BY \(groupCol)\nORDER BY total DESC\nLIMIT 50;"
+            let groupCol = quoteIdent(tbl.columns.first(where: { !$0.is_primary_key })?.name ?? cols.first ?? "id")
+            generated = "SELECT \(groupCol), COUNT(*) AS total\nFROM \(qTable)\nGROUP BY \(groupCol)\nORDER BY total DESC\nLIMIT 50;"
         } else if lower.contains("null") || lower.contains("missing") {
-            let nullableCol = tbl.columns.first(where: \.nullable)?.name ?? cols.last ?? "id"
-            generated = "SELECT \(colList)\nFROM \(tbl.name)\nWHERE \(nullableCol) IS NULL\nLIMIT 100;"
+            let nullableCol = quoteIdent(tbl.columns.first(where: \.nullable)?.name ?? cols.last ?? "id")
+            generated = "SELECT \(colList)\nFROM \(qTable)\nWHERE \(nullableCol) IS NULL\nLIMIT 100;"
         } else {
-            let orderCol = tbl.columns.first(where: \.is_primary_key)?.name ?? cols.first ?? "id"
-            generated = "SELECT \(colList)\nFROM \(tbl.name)\nORDER BY \(orderCol) DESC\nLIMIT 100;"
+            let orderCol = quoteIdent(tbl.columns.first(where: \.is_primary_key)?.name ?? cols.first ?? "id")
+            generated = "SELECT \(colList)\nFROM \(qTable)\nORDER BY \(orderCol) DESC\nLIMIT 100;"
         }
         aiResponse = QryBaseCore.beautifySQL(generated, dialect: activeConnection?.dialect ?? "postgres")
     }

@@ -70,7 +70,7 @@ cd cloud/deploy
 cp .env.example .env
 # Set SIGNING_ED25519_SEED_B64 and POSTGRES_PASSWORD in .env
 docker compose up -d --build --wait
-docker compose exec qrybase-cloud /qrybase-cloud bootstrap --email admin@example.com
+docker compose exec qrybase-cloud /qrybase-cloud bootstrap
 ```
 
 ---

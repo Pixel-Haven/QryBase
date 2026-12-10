@@ -143,8 +143,8 @@
       let s = v === null || v === undefined
         ? ""
         : (typeof v === "object" ? JSON.stringify(v) : String(v));
-      // Guard against CSV formula injection in spreadsheet tools
-      if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
+      // Guard against CSV formula injection in spreadsheet tools while preserving finite negative numbers
+      if (/^[=+\-@\t\r]/.test(s) && !/^-\d+(\.\d+)?$/.test(s)) s = `'${s}`;
       return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
     };
     const lines = [lastSnapshot.snapshot.columns.map((c) => esc(c.name)).join(",")];

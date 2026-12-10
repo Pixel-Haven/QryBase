@@ -85,6 +85,17 @@ func TestPKCEArgon2AndBase62(t *testing.T) {
 	if qbcrypto.VerifyPassword("wrong-pass", hash) {
 		t.Fatal("expected wrong password to fail")
 	}
+	// Malformed Argon2id parameters must return false safely without panicking or OOMing.
+	for _, bad := range []string{
+		"$argon2id$v=19$m=32768,t=2,p=0$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+		"$argon2id$v=19$m=32768,t=0,p=2$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+		"$argon2id$v=19$m=999999999,t=2,p=2$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+		"$argon2id$v=19$m=32768,t=2,p=2$AA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+	} {
+		if qbcrypto.VerifyPassword("any", bad) {
+			t.Fatalf("expected malformed Argon2id hash to be rejected: %s", bad)
+		}
+	}
 
 	token, err := qbcrypto.RandomBase62(43)
 	if err != nil {

@@ -203,6 +203,18 @@ pub fn verify_entitlement_jwt(
             "entitlement JWT issuer, audience, or machine ID mismatch",
         ));
     }
+    if claims.exp <= claims.iat {
+        return Err(QbError::new(
+            ErrorCode::AuthenticationFailed,
+            "entitlement JWT has invalid validity window",
+        ));
+    }
+    if claims.iat > now_unix + 300 {
+        return Err(QbError::new(
+            ErrorCode::AuthenticationFailed,
+            "entitlement JWT iat is too far in the future",
+        ));
+    }
     if now_unix >= claims.exp {
         return Err(QbError::new(
             ErrorCode::AuthenticationFailed,
@@ -236,6 +248,70 @@ mod tests {
         assert_eq!(
             jwk_thumbprint(&pub_arr),
             "9ZP03Nu8GrXPAUkbKNxHOKBzxPX83SShgFkRNK-f2lw"
+        );
+    }
+
+    #[test]
+    fn rejects_future_dated_or_inverted_entitlement_jwt() {
+        let seed = [7u8; 32];
+        let kp = Ed25519KeyPair::from_seed_unchecked(&seed).unwrap();
+        let pub_arr: [u8; 32] = kp.public_key().as_ref().try_into().unwrap();
+        let kid = jwk_thumbprint(&pub_arr);
+        let jwk = Ed25519Jwk {
+            kty: "OKP".to_owned(),
+            crv: "Ed25519".to_owned(),
+            r#use: Some("sig".to_owned()),
+            alg: Some("EdDSA".to_owned()),
+            kid: Some(kid.clone()),
+            x: URL_SAFE_NO_PAD.encode(pub_arr),
+        };
+        let sign_claims = |iat: i64, exp: i64| -> String {
+            let hdr = JwsHeader {
+                alg: "EdDSA".to_owned(),
+                typ: "qrybase-entitlement+jwt".to_owned(),
+                kid: Some(kid.clone()),
+                jwk: None,
+            };
+            let claims = EntitlementClaims {
+                iss: "https://api.qrybase.dev".to_owned(),
+                aud: "qrybase-app".to_owned(),
+                sub: "acct-1".to_owned(),
+                did: "dev-1".to_owned(),
+                mid: "mid-1".to_owned(),
+                profile: "selfhosted".to_owned(),
+                iat,
+                exp,
+                features: vec![],
+            };
+            let h = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&hdr).unwrap());
+            let p = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&claims).unwrap());
+            let input = format!("{h}.{p}");
+            let sig = kp.sign(input.as_bytes());
+            format!("{input}.{}", URL_SAFE_NO_PAD.encode(sig.as_ref()))
+        };
+
+        let future_tok = sign_claims(1_700_000_600, 1_700_086_400);
+        assert!(
+            verify_entitlement_jwt(
+                &future_tok,
+                std::slice::from_ref(&jwk),
+                "https://api.qrybase.dev",
+                "mid-1",
+                1_700_000_000
+            )
+            .is_err()
+        );
+
+        let inverted_tok = sign_claims(1_700_000_000, 1_700_000_000);
+        assert!(
+            verify_entitlement_jwt(
+                &inverted_tok,
+                &[jwk],
+                "https://api.qrybase.dev",
+                "mid-1",
+                1_699_999_999
+            )
+            .is_err()
         );
     }
 }

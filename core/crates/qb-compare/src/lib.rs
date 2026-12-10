@@ -58,14 +58,24 @@ pub fn diff_schemas(
                 items.push(SchemaDiffItem::CreateTable {
                     table: (*name).to_owned(),
                 });
-                let cols: Vec<String> = src_tbl
+                let pk_cols: Vec<String> = src_tbl
                     .columns
                     .iter()
-                    .map(|c| format_column_def(c, dialect))
+                    .filter(|c| c.is_primary_key)
+                    .map(|c| quote_identifier(&c.name, dialect))
                     .collect();
+                let inline_pk = pk_cols.len() == 1;
+                let mut defs: Vec<String> = src_tbl
+                    .columns
+                    .iter()
+                    .map(|c| format_column_def(c, dialect, inline_pk))
+                    .collect();
+                if pk_cols.len() > 1 {
+                    defs.push(format!("PRIMARY KEY ({})", pk_cols.join(", ")));
+                }
                 migration_sql.push(format!(
                     "CREATE TABLE {q_tbl} (\n  {}\n);",
-                    cols.join(",\n  ")
+                    defs.join(",\n  ")
                 ));
             }
             Some(dst_tbl) => {
@@ -89,7 +99,7 @@ pub fn diff_schemas(
                             });
                             migration_sql.push(format!(
                                 "ALTER TABLE {q_tbl} ADD COLUMN {};",
-                                format_column_def(col, dialect)
+                                format_column_def(col, dialect, true)
                             ));
                         }
                         Some(existing)
@@ -107,6 +117,18 @@ pub fn diff_schemas(
                                     format!(
                                         "ALTER TABLE {q_tbl} MODIFY COLUMN {q_col} {};",
                                         col.data_type
+                                    )
+                                }
+                                SqlDialect::Mssql => {
+                                    format!(
+                                        "ALTER TABLE {q_tbl} ALTER COLUMN {q_col} {};",
+                                        col.data_type
+                                    )
+                                }
+                                SqlDialect::Sqlite => {
+                                    format!(
+                                        "-- SQLite requires table rebuild to alter {q_tbl}.{q_col} from {} to {}",
+                                        existing.data_type, col.data_type
                                     )
                                 }
                                 _ => format!(
@@ -149,7 +171,7 @@ pub fn diff_schemas(
     }
 }
 
-fn format_column_def(col: &ColumnInfo, dialect: SqlDialect) -> String {
+fn format_column_def(col: &ColumnInfo, dialect: SqlDialect, inline_pk: bool) -> String {
     let mut s = format!("{} {}", quote_identifier(&col.name, dialect), col.data_type);
     if !col.nullable {
         s.push_str(" NOT NULL");
@@ -158,7 +180,7 @@ fn format_column_def(col: &ColumnInfo, dialect: SqlDialect) -> String {
         s.push_str(" DEFAULT ");
         s.push_str(def);
     }
-    if col.is_primary_key {
+    if inline_pk && col.is_primary_key {
         s.push_str(" PRIMARY KEY");
     }
     s
@@ -228,5 +250,83 @@ mod tests {
                 .iter()
                 .any(|s| s.contains("ALTER COLUMN \"id\" TYPE uuid"))
         );
+    }
+
+    #[test]
+    fn emits_table_level_composite_pk_and_dialect_alter_column_sql() {
+        let composite_source = vec![TableInfo {
+            schema: "public".to_owned(),
+            name: "memberships".to_owned(),
+            estimated_rows: None,
+            columns: vec![
+                ColumnInfo {
+                    name: "team_id".to_owned(),
+                    data_type: "uuid".to_owned(),
+                    nullable: false,
+                    default_expr: None,
+                    is_primary_key: true,
+                    extra: None,
+                    comment: None,
+                },
+                ColumnInfo {
+                    name: "account_id".to_owned(),
+                    data_type: "uuid".to_owned(),
+                    nullable: false,
+                    default_expr: None,
+                    is_primary_key: true,
+                    extra: None,
+                    comment: None,
+                },
+            ],
+            indexes: vec![],
+            foreign_keys: vec![],
+            stats: None,
+        }];
+        let plan = diff_schemas(&composite_source, &[], SqlDialect::Postgres);
+        let create_sql = &plan.migration_sql[0];
+        assert!(create_sql.contains("PRIMARY KEY (\"team_id\", \"account_id\")"));
+        assert_eq!(create_sql.matches("PRIMARY KEY").count(), 1);
+
+        let dst_mssql = vec![TableInfo {
+            schema: "dbo".to_owned(),
+            name: "users".to_owned(),
+            estimated_rows: None,
+            columns: vec![ColumnInfo {
+                name: "score".to_owned(),
+                data_type: "int".to_owned(),
+                nullable: true,
+                default_expr: None,
+                is_primary_key: false,
+                extra: None,
+                comment: None,
+            }],
+            indexes: vec![],
+            foreign_keys: vec![],
+            stats: None,
+        }];
+        let src_mssql = vec![TableInfo {
+            schema: "dbo".to_owned(),
+            name: "users".to_owned(),
+            estimated_rows: None,
+            columns: vec![ColumnInfo {
+                name: "score".to_owned(),
+                data_type: "bigint".to_owned(),
+                nullable: true,
+                default_expr: None,
+                is_primary_key: false,
+                extra: None,
+                comment: None,
+            }],
+            indexes: vec![],
+            foreign_keys: vec![],
+            stats: None,
+        }];
+        let mssql_plan = diff_schemas(&src_mssql, &dst_mssql, SqlDialect::Mssql);
+        assert_eq!(
+            mssql_plan.migration_sql,
+            vec!["ALTER TABLE [users] ALTER COLUMN [score] bigint;"]
+        );
+        let sqlite_plan = diff_schemas(&src_mssql, &dst_mssql, SqlDialect::Sqlite);
+        assert!(sqlite_plan.migration_sql[0].starts_with("-- SQLite requires table rebuild"));
     }
 }

@@ -164,12 +164,16 @@ impl PendingChangeLedger {
     }
 
     /// Stage a row deletion (rendered crimson in the data grid).
+    /// Idempotent when the same primary key is already staged for deletion.
     pub fn stage_delete(
         &mut self,
         pk: PrimaryKeyRef,
         pk_values: Vec<(String, CellValue)>,
         original_row: BTreeMap<String, CellValue>,
     ) {
+        if self.deleted.contains_key(&pk) {
+            return;
+        }
         self.deleted
             .insert(pk.clone(), (pk_values.clone(), original_row.clone()));
         self.undo_stack.push(LedgerAction::DeleteRow {
@@ -302,9 +306,15 @@ impl PendingChangeLedger {
     }
 
     /// Total count of pending row/cell mutations shown in the toolbar commit badge & footer.
+    /// Edits on rows also staged for deletion are excluded to match `build_commit_plan()`.
     #[must_use]
     pub fn pending_count(&self) -> usize {
-        let edits: usize = self.modified.values().map(|(_, m)| m.len()).sum();
+        let edits: usize = self
+            .modified
+            .iter()
+            .filter(|(pk, _)| !self.deleted.contains_key(*pk))
+            .map(|(_, (_, m))| m.len())
+            .sum();
         edits + self.deleted.len() + self.inserted.len()
     }
 
@@ -324,6 +334,7 @@ impl PendingChangeLedger {
         let edits = self
             .modified
             .iter()
+            .filter(|(pk, _)| !self.deleted.contains_key(*pk))
             .flat_map(|(pk, (_, cols))| {
                 cols.iter().map(move |(col, e)| StagedEditEntry {
                     pk_key: pk
@@ -639,11 +650,17 @@ pub fn build_table_browse_query(params: &TableBrowseQuery<'_>) -> String {
                 FilterOp::Lt => format!("{col} < {lit}"),
                 FilterOp::Lte => format!("{col} <= {lit}"),
                 FilterOp::Contains => {
-                    let pat = quote_literal(&CellValue::Text(format!("%{}%", rule.value)), dialect);
+                    let escaped = rule
+                        .value
+                        .replace('\\', "\\\\")
+                        .replace('%', "\\%")
+                        .replace('_', "\\_");
+                    let pat = quote_literal(&CellValue::Text(format!("%{escaped}%")), dialect);
+                    let esc_lit = quote_literal(&CellValue::Text("\\".to_owned()), dialect);
                     if dialect == SqlDialect::Postgres {
-                        format!("{col}::text ILIKE {pat}")
+                        format!("{col}::text ILIKE {pat} ESCAPE {esc_lit}")
                     } else {
-                        format!("{col} LIKE {pat}")
+                        format!("{col} LIKE {pat} ESCAPE {esc_lit}")
                     }
                 }
                 FilterOp::IsNull => format!("{col} IS NULL"),
@@ -811,7 +828,76 @@ mod tests {
         });
         assert_eq!(
             sql,
-            r#"SELECT * FROM "public"."users" WHERE "email"::text ILIKE '%pixelhaven%' ORDER BY "id" ASC LIMIT 100 OFFSET 0"#
+            r#"SELECT * FROM "public"."users" WHERE "email"::text ILIKE '%pixelhaven%' ESCAPE '\' ORDER BY "id" ASC LIMIT 100 OFFSET 0"#
         );
+
+        let wildcard_filters = [FilterRule {
+            column: "code".to_owned(),
+            op: FilterOp::Contains,
+            value: r"50%_off\x".to_owned(),
+            join_or: false,
+        }];
+        let pg_wild = build_table_browse_query(&TableBrowseQuery {
+            schema: None,
+            table: "coupons",
+            filters: &wildcard_filters,
+            raw_where: None,
+            order_by: None,
+            limit: 50,
+            offset: 0,
+            dialect: SqlDialect::Postgres,
+        });
+        assert_eq!(
+            pg_wild,
+            r#"SELECT * FROM "coupons" WHERE "code"::text ILIKE '%50\%\_off\\x%' ESCAPE '\' LIMIT 50 OFFSET 0"#
+        );
+
+        let mysql_wild = build_table_browse_query(&TableBrowseQuery {
+            schema: None,
+            table: "coupons",
+            filters: &wildcard_filters,
+            raw_where: None,
+            order_by: None,
+            limit: 50,
+            offset: 0,
+            dialect: SqlDialect::Mysql,
+        });
+        assert_eq!(
+            mysql_wild,
+            r"SELECT * FROM `coupons` WHERE `code` LIKE '%50\\%\\_off\\\\x%' ESCAPE '\\' LIMIT 50 OFFSET 0"
+        );
+    }
+
+    #[test]
+    fn deleted_row_suppresses_superseded_edits_and_is_idempotent() {
+        let mut ledger = PendingChangeLedger::new();
+        let pk = PrimaryKeyRef::single("id", &CellValue::Int64(7));
+        let pk_vals = vec![("id".to_owned(), CellValue::Int64(7))];
+        ledger.stage_edit(
+            pk.clone(),
+            pk_vals.clone(),
+            "role",
+            CellValue::Text("viewer".to_owned()),
+            CellValue::Text("admin".to_owned()),
+        );
+        assert_eq!(ledger.pending_count(), 1);
+
+        let mut orig = BTreeMap::new();
+        orig.insert("id".to_owned(), CellValue::Int64(7));
+        orig.insert("role".to_owned(), CellValue::Text("viewer".to_owned()));
+        ledger.stage_delete(pk.clone(), pk_vals.clone(), orig.clone());
+        // Calling stage_delete twice must not corrupt undo_stack.
+        ledger.stage_delete(pk, pk_vals, orig);
+
+        assert_eq!(ledger.pending_count(), 1);
+        let snap = ledger.staged_snapshot();
+        assert!(snap.edits.is_empty());
+        assert_eq!(snap.deleted_pks.len(), 1);
+
+        // Single undo restores the prior staged edit cleanly.
+        assert!(ledger.undo());
+        assert_eq!(ledger.pending_count(), 1);
+        assert_eq!(ledger.staged_snapshot().edits.len(), 1);
+        assert!(ledger.staged_snapshot().deleted_pks.is_empty());
     }
 }

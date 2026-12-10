@@ -24,13 +24,19 @@ pub fn quote_literal(val: &CellValue, dialect: SqlDialect) -> String {
                 "NULL".to_owned()
             }
         }
-        CellValue::Decimal(d) => d.clone(),
+        CellValue::Decimal(d) => {
+            if is_plain_decimal(d) {
+                d.clone()
+            } else {
+                quote_string_literal(d, dialect)
+            }
+        }
         CellValue::Bool(b) => match dialect {
             SqlDialect::Sqlite | SqlDialect::Mssql => if *b { "1" } else { "0" }.to_owned(),
             _ => if *b { "TRUE" } else { "FALSE" }.to_owned(),
         },
         CellValue::Text(s) | CellValue::Timestamp(s) | CellValue::Json(s) => {
-            format!("'{}'", s.replace('\'', "''"))
+            quote_string_literal(s, dialect)
         }
         CellValue::Binary(bytes) => {
             let mut hex = String::with_capacity(bytes.len() * 2);
@@ -44,5 +50,76 @@ pub fn quote_literal(val: &CellValue, dialect: SqlDialect) -> String {
                 _ => format!("0x{hex}"),
             }
         }
+    }
+}
+
+fn quote_string_literal(s: &str, dialect: SqlDialect) -> String {
+    if dialect == SqlDialect::Mysql {
+        format!("'{}'", s.replace('\\', "\\\\").replace('\'', "''"))
+    } else {
+        format!("'{}'", s.replace('\'', "''"))
+    }
+}
+
+fn is_plain_decimal(s: &str) -> bool {
+    let body = s
+        .strip_prefix('+')
+        .or_else(|| s.strip_prefix('-'))
+        .unwrap_or(s);
+    if body.is_empty() {
+        return false;
+    }
+    let mut seen_dot = false;
+    let mut digits = 0usize;
+    for ch in body.chars() {
+        if ch.is_ascii_digit() {
+            digits += 1;
+        } else if ch == '.' && !seen_dot {
+            seen_dot = true;
+        } else {
+            return false;
+        }
+    }
+    digits > 0 && !body.starts_with('.') && !body.ends_with('.')
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quotes_non_numeric_decimals_and_mysql_backslashes() {
+        assert_eq!(
+            quote_literal(
+                &CellValue::Decimal("-123.45".to_owned()),
+                SqlDialect::Postgres
+            ),
+            "-123.45"
+        );
+        assert_eq!(
+            quote_literal(&CellValue::Decimal("NaN".to_owned()), SqlDialect::Postgres),
+            "'NaN'"
+        );
+        assert_eq!(
+            quote_literal(
+                &CellValue::Decimal("Infinity".to_owned()),
+                SqlDialect::Postgres
+            ),
+            "'Infinity'"
+        );
+        assert_eq!(
+            quote_literal(
+                &CellValue::Text(r"C:\tmp\it's".to_owned()),
+                SqlDialect::Mysql
+            ),
+            r"'C:\\tmp\\it''s'"
+        );
+        assert_eq!(
+            quote_literal(
+                &CellValue::Text(r"C:\tmp\it's".to_owned()),
+                SqlDialect::Postgres
+            ),
+            r"'C:\tmp\it''s'"
+        );
     }
 }

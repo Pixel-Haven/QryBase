@@ -10,6 +10,7 @@ spec:
   podSelector:
     matchLabels:
       app.kubernetes.io/name: qrybase-cloud
+      app.kubernetes.io/instance: {{ .Release.Name }}
   policyTypes:
     - Ingress
     - Egress

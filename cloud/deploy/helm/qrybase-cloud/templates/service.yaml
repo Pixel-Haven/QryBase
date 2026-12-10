@@ -14,3 +14,4 @@ spec:
       name: http
   selector:
     app.kubernetes.io/name: qrybase-cloud
+    app.kubernetes.io/instance: {{ .Release.Name }}

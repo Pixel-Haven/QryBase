@@ -271,8 +271,13 @@ impl LocalStore {
     }
 
     pub fn record_history(&self, entry: &QueryHistoryEntry) -> QbResult<()> {
+        let map_err = |e: rusqlite::Error| QbError::new(ErrorCode::StorageFailed, e.to_string());
         self.conn
-            .execute(
+            .execute_batch("BEGIN IMMEDIATE;")
+            .map_err(map_err)?;
+
+        let result = (|| -> Result<(), rusqlite::Error> {
+            self.conn.execute(
                 "INSERT INTO query_history (id, connection_id, database_name, sql_text, duration_ms, row_count, succeeded, executed_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                 params![
@@ -285,19 +290,15 @@ impl LocalStore {
                     i32::from(entry.succeeded),
                     entry.executed_at
                 ],
-            )
-            .map_err(|e| QbError::new(ErrorCode::StorageFailed, e.to_string()))?;
-        self.conn
-            .execute(
+            )?;
+            self.conn.execute(
                 "INSERT INTO query_history_fts (id, sql_text, database_name) VALUES (?1, ?2, ?3)",
                 params![entry.id, entry.sql_text, entry.database_name],
-            )
-            .map_err(|e| QbError::new(ErrorCode::StorageFailed, e.to_string()))?;
+            )?;
 
-        // Also record normalized latency telemetry for Query Insights.
-        let fp = normalize_sql_fingerprint(&entry.sql_text);
-        self.conn
-            .execute(
+            // Also record normalized latency telemetry for Query Insights.
+            let fp = normalize_sql_fingerprint(&entry.sql_text);
+            self.conn.execute(
                 "INSERT INTO query_telemetry (id, connection_id, fingerprint, sample_sql, duration_ms, executed_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                 params![
@@ -308,15 +309,27 @@ impl LocalStore {
                     entry.duration_ms,
                     entry.executed_at
                 ],
-            )
-            .map_err(|e| QbError::new(ErrorCode::StorageFailed, e.to_string()))?;
-        Ok(())
+            )?;
+            Ok(())
+        })();
+
+        match result {
+            Ok(()) => {
+                self.conn.execute_batch("COMMIT;").map_err(map_err)?;
+                Ok(())
+            }
+            Err(e) => {
+                let _ = self.conn.execute_batch("ROLLBACK;");
+                Err(map_err(e))
+            }
+        }
     }
 
     /// Full-text search across Query History using SQLite FTS5.
     pub fn search_history(&self, query: &str, limit: usize) -> QbResult<Vec<QueryHistoryEntry>> {
         let mut out = Vec::new();
-        if query.trim().is_empty() {
+        let trimmed = query.trim();
+        if trimmed.is_empty() {
             let mut stmt = self
                 .conn
                 .prepare(
@@ -331,6 +344,7 @@ impl LocalStore {
                 out.push(r.map_err(|e| QbError::new(ErrorCode::StorageFailed, e.to_string()))?);
             }
         } else {
+            let fts_query = sanitize_fts5_query(trimmed);
             let mut stmt = self
                 .conn
                 .prepare(
@@ -343,7 +357,7 @@ impl LocalStore {
                 )
                 .map_err(|e| QbError::new(ErrorCode::StorageFailed, e.to_string()))?;
             let rows = stmt
-                .query_map(params![query, limit as i64], map_history_row)
+                .query_map(params![fts_query, limit as i64], map_history_row)
                 .map_err(|e| QbError::new(ErrorCode::StorageFailed, e.to_string()))?;
             for r in rows {
                 out.push(r.map_err(|e| QbError::new(ErrorCode::StorageFailed, e.to_string()))?);
@@ -557,6 +571,15 @@ fn normalize_sql_fingerprint(sql: &str) -> String {
     out
 }
 
+/// Quote whitespace-separated terms for SQLite FTS5 MATCH so punctuation (`@`, `-`, `*`, `:`, `"`)
+/// is treated as literal search text rather than FTS5 operator syntax.
+fn sanitize_fts5_query(raw: &str) -> String {
+    raw.split_whitespace()
+        .map(|term| format!("\"{}\"", term.replace('"', "\"\"")))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -620,9 +643,43 @@ mod tests {
         let hits = store.search_history("invoices", 10).unwrap();
         assert_eq!(hits.len(), 3);
 
+        // Special FTS5 characters (@, -, *, quotes) must never fail with FTS5 syntax errors.
+        store
+            .record_history(&QueryHistoryEntry {
+                id: "h-special".to_owned(),
+                connection_id: "conn-1".to_owned(),
+                database_name: "billing".to_owned(),
+                sql_text: "SELECT * FROM users WHERE email = 'maya@pixelhaven.dev' AND id = '019ae6e1-d1af';"
+                    .to_owned(),
+                duration_ms: 5,
+                row_count: 1,
+                succeeded: true,
+                executed_at: 1_700_000_100,
+            })
+            .unwrap();
+        assert_eq!(
+            store
+                .search_history("maya@pixelhaven.dev", 10)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(store.search_history("019ae6e1-d1af", 10).unwrap().len(), 1);
+        assert_eq!(
+            store
+                .search_history("SELECT * \"users\"", 10)
+                .unwrap()
+                .len(),
+            1
+        );
+
         let insights = store.query_insights("conn-1").unwrap();
-        assert_eq!(insights.len(), 1);
-        assert_eq!(insights[0].run_count, 3);
-        assert_eq!(insights[0].p95_ms, 95);
+        assert_eq!(insights.len(), 2);
+        let inv = insights
+            .iter()
+            .find(|i| i.sample_sql.contains("invoices"))
+            .unwrap();
+        assert_eq!(inv.run_count, 3);
+        assert_eq!(inv.p95_ms, 95);
     }
 }

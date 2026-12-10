@@ -362,6 +362,8 @@ func (s *Server) RegisterDevice(w http.ResponseWriter, r *http.Request) {
 			WriteProblem(w, http.StatusForbidden, "device_limit_reached", "Forbidden", err.Error())
 		case errors.Is(err, devices.ErrInvalidKey):
 			WriteProblem(w, http.StatusBadRequest, "invalid_key", "Bad Request", err.Error())
+		case errors.Is(err, devices.ErrInvalidInput):
+			WriteProblem(w, http.StatusBadRequest, "invalid_request", "Bad Request", err.Error())
 		default:
 			WriteProblem(w, http.StatusInternalServerError, "internal_error", "Internal Server Error", "failed to register device")
 		}
@@ -386,6 +388,8 @@ func (s *Server) UpdateDevice(w http.ResponseWriter, r *http.Request, deviceId a
 			WriteProblem(w, http.StatusNotFound, "device_not_found", "Not Found", err.Error())
 		case errors.Is(err, devices.ErrInvalidKey):
 			WriteProblem(w, http.StatusBadRequest, "invalid_key", "Bad Request", err.Error())
+		case errors.Is(err, devices.ErrInvalidInput):
+			WriteProblem(w, http.StatusBadRequest, "invalid_request", "Bad Request", err.Error())
 		default:
 			WriteProblem(w, http.StatusInternalServerError, "internal_error", "Internal Server Error", "failed to update device")
 		}

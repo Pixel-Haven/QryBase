@@ -312,8 +312,11 @@ func VerifyPassword(password, encoded string) bool {
 	if _, err := fmt.Sscanf(parts[3], "m=%d,t=%d,p=%d", &memoryKiB, &timeCost, &threads); err != nil {
 		return false
 	}
+	if threads < 1 || threads > 16 || timeCost < 1 || timeCost > 32 || memoryKiB < 1024 || memoryKiB > 512*1024 {
+		return false
+	}
 	salt, err := base64.RawStdEncoding.DecodeString(parts[4])
-	if err != nil {
+	if err != nil || len(salt) < 8 || len(salt) > 64 {
 		return false
 	}
 	expected, err := base64.RawStdEncoding.DecodeString(parts[5])

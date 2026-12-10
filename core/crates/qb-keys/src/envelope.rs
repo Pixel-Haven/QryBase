@@ -106,30 +106,60 @@ pub fn seal_secret_envelope(
     secret: &str,
     dest: &SecretDestination,
 ) -> QbResult<SealedSecretEnvelope> {
-    let payload = SecretEnvelopePlaintext {
+    let mut payload = SecretEnvelopePlaintext {
         v: 1,
         secret: secret.to_owned(),
         dest: dest.clone(),
     };
-    let mut plain_json = serde_json::to_vec(&payload)
+    let json_res = serde_json::to_vec(&payload);
+    payload.secret.zeroize();
+    let mut plain_json = json_res
         .map_err(|_| QbError::new(ErrorCode::CryptoFailed, "failed to encode envelope payload"))?;
-    let mut padded = pad_iso7816_bucket(&plain_json)?;
+    let pad_res = pad_iso7816_bucket(&plain_json);
     plain_json.zeroize();
+    let mut padded = pad_res?;
 
     let mut nonce_bytes = [0u8; 12];
-    aws_lc_rs::rand::fill(&mut nonce_bytes)
-        .map_err(|_| QbError::new(ErrorCode::CryptoFailed, "CSPRNG failure generating nonce"))?;
-    let aad = ctx.to_aad_bytes()?;
+    if aws_lc_rs::rand::fill(&mut nonce_bytes).is_err() {
+        padded.zeroize();
+        return Err(QbError::new(
+            ErrorCode::CryptoFailed,
+            "CSPRNG failure generating nonce",
+        ));
+    }
+    let aad = match ctx.to_aad_bytes() {
+        Ok(a) => a,
+        Err(e) => {
+            padded.zeroize();
+            return Err(e);
+        }
+    };
 
-    let unbound = UnboundKey::new(&AES_256_GCM, scope_key.expose())
-        .map_err(|_| QbError::new(ErrorCode::CryptoFailed, "AES-256-GCM key init failed"))?;
+    let unbound = match UnboundKey::new(&AES_256_GCM, scope_key.expose()) {
+        Ok(k) => k,
+        Err(_) => {
+            padded.zeroize();
+            return Err(QbError::new(
+                ErrorCode::CryptoFailed,
+                "AES-256-GCM key init failed",
+            ));
+        }
+    };
     let key = LessSafeKey::new(unbound);
-    key.seal_in_place_append_tag(
-        Nonce::assume_unique_for_key(nonce_bytes),
-        Aad::from(&aad),
-        &mut padded,
-    )
-    .map_err(|_| QbError::new(ErrorCode::CryptoFailed, "envelope AES-256-GCM seal failed"))?;
+    if key
+        .seal_in_place_append_tag(
+            Nonce::assume_unique_for_key(nonce_bytes),
+            Aad::from(&aad),
+            &mut padded,
+        )
+        .is_err()
+    {
+        padded.zeroize();
+        return Err(QbError::new(
+            ErrorCode::CryptoFailed,
+            "envelope AES-256-GCM seal failed",
+        ));
+    }
 
     Ok(SealedSecretEnvelope {
         suite: crate::SUITE_ID.to_owned(),
@@ -180,18 +210,23 @@ pub fn open_secret_envelope(
         )
         .map_err(|_| QbError::new(ErrorCode::CryptoFailed, "envelope authentication failed"))?;
 
-    let mut unpadded = unpad_iso7816_bucket(decrypted)?;
-    let parsed: SecretEnvelopePlaintext = serde_json::from_slice(&unpadded)
-        .map_err(|_| QbError::new(ErrorCode::CryptoFailed, "malformed envelope plaintext"))?;
+    let unpadded_res = unpad_iso7816_bucket(decrypted);
+    ct.zeroize();
+    let mut unpadded = unpadded_res?;
+    let parsed_res: Result<SecretEnvelopePlaintext, _> = serde_json::from_slice(&unpadded);
     unpadded.zeroize();
+    let mut parsed = parsed_res
+        .map_err(|_| QbError::new(ErrorCode::CryptoFailed, "malformed envelope plaintext"))?;
 
     if parsed.v != 1 {
+        parsed.secret.zeroize();
         return Err(QbError::new(
             ErrorCode::CryptoFailed,
             "unsupported envelope plaintext version",
         ));
     }
     if &parsed.dest != expected_dest {
+        parsed.secret.zeroize();
         return Err(QbError::new(
             ErrorCode::CryptoFailed,
             "destination mismatch: secret blocked from releasing to altered target",
@@ -256,17 +291,24 @@ pub fn unwrap_key_ring_link(
     let key = LessSafeKey::new(unbound);
 
     let mut buf = wrapped.to_vec();
-    let plain = key
-        .open_in_place(
-            Nonce::assume_unique_for_key(nonce_bytes),
-            Aad::from(&aad),
-            &mut buf,
-        )
-        .map_err(|_| QbError::new(ErrorCode::CryptoFailed, "key ring authentication failed"))?;
-    let raw: [u8; 32] = plain
-        .try_into()
-        .map_err(|_| QbError::new(ErrorCode::CryptoFailed, "invalid unwrapped key length"))?;
+    let plain = match key.open_in_place(
+        Nonce::assume_unique_for_key(nonce_bytes),
+        Aad::from(&aad),
+        &mut buf,
+    ) {
+        Ok(p) => p,
+        Err(_) => {
+            buf.zeroize();
+            return Err(QbError::new(
+                ErrorCode::CryptoFailed,
+                "key ring authentication failed",
+            ));
+        }
+    };
+    let raw_res: Result<[u8; 32], _> = plain.try_into();
     buf.zeroize();
+    let raw = raw_res
+        .map_err(|_| QbError::new(ErrorCode::CryptoFailed, "invalid unwrapped key length"))?;
     Ok(KeyBytes32::new(raw))
 }
 

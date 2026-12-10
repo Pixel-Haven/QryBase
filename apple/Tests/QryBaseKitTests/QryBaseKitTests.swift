@@ -148,7 +148,7 @@ final class QryBaseKitTests: XCTestCase {
         state.aiPrivacy = .schemaOnly
         state.generateAssistantResponse()
         XCTAssertTrue(state.aiResponse.contains("SELECT"))
-        XCTAssertTrue(state.aiResponse.contains("FROM users"))
+        XCTAssertTrue(state.aiResponse.contains("FROM \"users\""))
 
         // Import from URL + TablePlus plist
         try state.importURLString("postgres://alice@127.0.0.1:5432/analytics", name: "Imported PG")
@@ -221,6 +221,36 @@ final class QryBaseKitTests: XCTestCase {
         s2.openTableTab("notes")
         XCTAssertEqual(s2.currentRows.count, 1)
         XCTAssertEqual(s2.currentRows[0][1].text, "persisted-world")
+
+        // Composite primary key SQL backup round-trip must emit a single table-level PRIMARY KEY clause.
+        s2.sqlText = "CREATE TABLE memberships (team_id TEXT NOT NULL, user_id TEXT NOT NULL, role TEXT, PRIMARY KEY (team_id, user_id)); INSERT INTO memberships VALUES ('t1', 'u1', 'editor');"
+        s2.runCurrentSQL()
+        let dump = try s2.generateSQLBackup(for: conn)
+        XCTAssertTrue(dump.contains("PRIMARY KEY (\"team_id\", \"user_id\")"), "Expected table-level composite PK in backup dump:\n\(dump)")
+        let restoredPath = tmpDir.appendingPathComponent("restored.sqlite").path
+        let restoreConn = SavedConnectionItem(
+            name: "Restored SQLite",
+            engine: .sqlite,
+            environment: .local,
+            subtitle: restoredPath,
+            database: "restored.sqlite",
+            sqlitePath: restoredPath,
+            safeMode: "off"
+        )
+        let s3 = QryBaseAppState(persistToDisk: false)
+        s3.openConnection(restoreConn)
+        s3.sqlText = dump
+        s3.runCurrentSQL()
+        XCTAssertFalse(s3.isErrorStatus, "Restoring composite-PK backup failed: \(s3.statusMessage)")
+        s3.openTableTab("memberships")
+        XCTAssertEqual(s3.currentRows.count, 1)
+        s3.closeActiveSession()
+
+        // Assistant must quote identifiers safely.
+        s2.aiPrivacy = .schemaOnly
+        s2.aiPrompt = "count memberships"
+        s2.generateAssistantResponse()
+        XCTAssertTrue(s2.aiResponse.contains("\"memberships\""), "Expected quoted table identifier in assistant SQL: \(s2.aiResponse)")
         s2.closeActiveSession()
     }
 

@@ -97,7 +97,7 @@ docker compose up -d --build --wait</pre>
 
       <h2 id="bootstrap">6. Bootstrap Owner Claim</h2>
       <p>Generate a one-time server owner bootstrap token in your self-hosted container, then redeem it in the <a href="portal.html">Account Portal</a>:</p>
-      <pre class="code-box mono">docker compose exec qrybase-cloud /qrybase-cloud bootstrap --email admin@acme.internal</pre>
+      <pre class="code-box mono">docker compose exec qrybase-cloud /qrybase-cloud bootstrap</pre>
 
       <h2 id="e2ee">7. Zero-Knowledge Suite <code>qb1</code> E2EE</h2>
       <p>Implemented cleanly in <code>core/crates/qb-keys</code> over <code>aws-lc-rs</code> (zero OpenSSL):</p>

@@ -4,15 +4,18 @@ metadata:
   name: {{ .Release.Name }}-qrybase-cloud
   labels:
     app.kubernetes.io/name: qrybase-cloud
+    app.kubernetes.io/instance: {{ .Release.Name }}
 spec:
   replicas: {{ .Values.replicaCount }}
   selector:
     matchLabels:
       app.kubernetes.io/name: qrybase-cloud
+      app.kubernetes.io/instance: {{ .Release.Name }}
   template:
     metadata:
       labels:
         app.kubernetes.io/name: qrybase-cloud
+        app.kubernetes.io/instance: {{ .Release.Name }}
     spec:
       securityContext:
         runAsNonRoot: true

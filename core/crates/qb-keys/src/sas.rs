@@ -401,4 +401,10 @@ mod tests {
         assert_eq!(acct, "acct-42");
         assert_eq!(pub_key, [9u8; 32]);
     }
+
+    #[test]
+    fn sas_wordlist_has_256_unique_entries() {
+        let unique: std::collections::HashSet<&str> = WORDLIST.iter().copied().collect();
+        assert_eq!(unique.len(), 256);
+    }
 }

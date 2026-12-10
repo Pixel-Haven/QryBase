@@ -25,7 +25,17 @@ var (
 	ErrNotFound           = errors.New("device not found")
 	ErrDeviceLimitReached = errors.New("account device limit reached")
 	ErrInvalidKey         = errors.New("invalid base64url 32-byte public key")
+	ErrInvalidInput       = errors.New("invalid device fields")
 )
+
+func isValidPlatform(p api.Platform) bool {
+	switch p {
+	case api.Macos, api.Ios, api.Ipados, api.Linux, api.Windows:
+		return true
+	default:
+		return false
+	}
+}
 
 // Service manages device registration, updates, and revocation.
 type Service struct {
@@ -66,6 +76,17 @@ func (s *Service) List(ctx context.Context, accountID uuid.UUID) ([]api.Device, 
 
 // Register creates or reactivates a device for accountID, enforcing plan device limits in saas mode.
 func (s *Service) Register(ctx context.Context, accountID uuid.UUID, req api.RegisterDeviceRequest, ip *netip.Addr) (api.Device, error) {
+	if !isValidPlatform(req.Platform) {
+		return api.Device{}, fmt.Errorf("%w: unsupported platform %q", ErrInvalidInput, req.Platform)
+	}
+	name := strings.TrimSpace(req.Name)
+	if len(name) == 0 || len(name) > 120 {
+		return api.Device{}, fmt.Errorf("%w: name must be 1..120 characters", ErrInvalidInput)
+	}
+	machineIDHash := strings.TrimSpace(req.MachineIdHash)
+	if len(machineIDHash) == 0 || len(machineIDHash) > 128 {
+		return api.Device{}, fmt.Errorf("%w: machine_id_hash must be 1..128 characters", ErrInvalidInput)
+	}
 	if err := validateOptionalKey32(req.DskPublicKey); err != nil {
 		return api.Device{}, err
 	}
@@ -129,8 +150,8 @@ func (s *Service) Register(ctx context.Context, accountID uuid.UUID, req api.Reg
 		    last_seen_at    = NOW()
 		RETURNING id, machine_id_hash, install_id, platform, name, app_version, os_version,
 		          key_device_id, dsk_public_key, dek_public_key, revoked_at, created_at, last_seen_at
-	`, accountID, strings.TrimSpace(req.MachineIdHash), req.InstallId, string(req.Platform),
-		strings.TrimSpace(req.Name), strings.TrimSpace(req.AppVersion), strings.TrimSpace(req.OsVersion),
+	`, accountID, machineIDHash, req.InstallId, string(req.Platform),
+		name, strings.TrimSpace(req.AppVersion), strings.TrimSpace(req.OsVersion),
 		req.KeyDeviceId, req.DskPublicKey, req.DekPublicKey)
 
 	dev, err := scanDevice(row)
@@ -155,6 +176,14 @@ func (s *Service) Register(ctx context.Context, accountID uuid.UUID, req api.Reg
 
 // Update updates mutable metadata or Suite qb1 device public keys.
 func (s *Service) Update(ctx context.Context, accountID, deviceID uuid.UUID, req api.UpdateDeviceRequest) (api.Device, error) {
+	var trimmedName *string
+	if req.Name != nil {
+		n := strings.TrimSpace(*req.Name)
+		if len(n) == 0 || len(n) > 120 {
+			return api.Device{}, fmt.Errorf("%w: name must be 1..120 characters", ErrInvalidInput)
+		}
+		trimmedName = &n
+	}
 	if err := validateOptionalKey32(req.DskPublicKey); err != nil {
 		return api.Device{}, err
 	}
@@ -174,7 +203,7 @@ func (s *Service) Update(ctx context.Context, accountID, deviceID uuid.UUID, req
 		WHERE id = $1 AND account_id = $2 AND revoked_at IS NULL
 		RETURNING id, machine_id_hash, install_id, platform, name, app_version, os_version,
 		          key_device_id, dsk_public_key, dek_public_key, revoked_at, created_at, last_seen_at
-	`, deviceID, accountID, req.Name, req.AppVersion, req.OsVersion,
+	`, deviceID, accountID, trimmedName, req.AppVersion, req.OsVersion,
 		req.KeyDeviceId, req.DskPublicKey, req.DekPublicKey)
 
 	dev, err := scanDevice(row)
@@ -187,9 +216,15 @@ func (s *Service) Update(ctx context.Context, accountID, deviceID uuid.UUID, req
 	return dev, nil
 }
 
-// Revoke revokes an active device belonging to accountID.
+// Revoke revokes an active device belonging to accountID and cleans up any stop-state records.
 func (s *Service) Revoke(ctx context.Context, accountID, deviceID uuid.UUID, ip *netip.Addr) error {
-	tag, err := s.pool.Exec(ctx, `
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	tag, err := tx.Exec(ctx, `
 		UPDATE devices
 		SET revoked_at = NOW(), key_device_id = NULL, dsk_public_key = NULL, dek_public_key = NULL
 		WHERE id = $1 AND account_id = $2 AND revoked_at IS NULL
@@ -199,6 +234,12 @@ func (s *Service) Revoke(ctx context.Context, accountID, deviceID uuid.UUID, ip 
 	}
 	if tag.RowsAffected() == 0 {
 		return ErrNotFound
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM sync_stopped_devices WHERE device_id = $1`, deviceID); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return err
 	}
 	_ = s.audit.Record(ctx, audit.Event{
 		ActorAccountID: &accountID,
