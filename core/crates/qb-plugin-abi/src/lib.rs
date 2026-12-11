@@ -58,7 +58,10 @@ fn validate_safe_token(value: &str, field: &str) -> QbResult<()> {
             format!("plugin manifest field '{field}' must be 1..=128 characters"),
         ));
     }
-    if value.contains("..")
+    if value == "."
+        || value.starts_with(['.', '-'])
+        || value.ends_with('.')
+        || value.contains("..")
         || !value
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
@@ -89,7 +92,7 @@ fn validate_manifest(manifest: &PluginRegistryManifest) -> QbResult<()> {
             "plugin manifest published_at is empty or invalid",
         ));
     }
-    let mut seen: HashSet<(&str, &str)> = HashSet::with_capacity(manifest.plugins.len());
+    let mut seen: HashSet<(String, String)> = HashSet::with_capacity(manifest.plugins.len());
     for entry in &manifest.plugins {
         validate_safe_token(&entry.id, "id")?;
         validate_safe_token(&entry.version, "version")?;
@@ -104,8 +107,17 @@ fn validate_manifest(manifest: &PluginRegistryManifest) -> QbResult<()> {
                 "plugin manifest display_name is invalid",
             ));
         }
-        if !entry.download_url.starts_with("https://")
-            || entry.download_url.len() <= "https://".len()
+        let Some(after_scheme) = entry.download_url.strip_prefix("https://") else {
+            return Err(QbError::new(
+                ErrorCode::InvalidArgument,
+                format!("plugin '{}' download_url must use https://", entry.id),
+            ));
+        };
+        let authority = after_scheme.split(['/', '?', '#']).next().unwrap_or("");
+        let host = authority.split(':').next().unwrap_or("");
+        if host.is_empty()
+            || authority.contains('@')
+            || entry.download_url.contains('\\')
             || entry
                 .download_url
                 .chars()
@@ -113,7 +125,10 @@ fn validate_manifest(manifest: &PluginRegistryManifest) -> QbResult<()> {
         {
             return Err(QbError::new(
                 ErrorCode::InvalidArgument,
-                format!("plugin '{}' download_url must use https://", entry.id),
+                format!(
+                    "plugin '{}' download_url must have a valid https:// host",
+                    entry.id
+                ),
             ));
         }
         let hex = entry.sha256_hex.trim();
@@ -123,7 +138,10 @@ fn validate_manifest(manifest: &PluginRegistryManifest) -> QbResult<()> {
                 format!("plugin '{}' has invalid sha256_hex", entry.id),
             ));
         }
-        if !seen.insert((entry.id.as_str(), entry.target_triple.as_str())) {
+        if !seen.insert((
+            entry.id.to_ascii_lowercase(),
+            entry.target_triple.to_ascii_lowercase(),
+        )) {
             return Err(QbError::new(
                 ErrorCode::InvalidArgument,
                 format!(

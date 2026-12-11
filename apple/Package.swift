@@ -1,5 +1,13 @@
 // swift-tools-version: 6.0
+import Foundation
 import PackageDescription
+
+let repoRoot = URL(fileURLWithPath: #filePath)
+    .deletingLastPathComponent()
+    .deletingLastPathComponent()
+let ffiArchivePath = repoRoot
+    .appendingPathComponent("target/release/libqb_ffi.a")
+    .path
 
 let package = Package(
     name: "QryBaseApple",
@@ -17,7 +25,7 @@ let package = Package(
             name: "CQryBaseFFI",
             publicHeadersPath: "include",
             linkerSettings: [
-                .unsafeFlags(["../target/release/libqb_ffi.a"]),
+                .unsafeFlags([ffiArchivePath]),
                 .linkedLibrary("z"),
                 .linkedFramework("Security"),
                 .linkedFramework("SystemConfiguration"),

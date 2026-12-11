@@ -1,3 +1,4 @@
+import LocalAuthentication
 import QryBaseKit
 import SwiftUI
 
@@ -5,11 +6,14 @@ import SwiftUI
 /// (`PRD.md` §4 & `DESIGN_SYSTEM.md` §2.4).
 public struct MobileRootView: View {
     @StateObject private var state = QryBaseAppState()
+    @State private var preferredColumn: NavigationSplitViewColumn = .sidebar
     @State private var activeSection: MobileDetailMode = .data
     @State private var showServerSheet: Bool = false
     @State private var customOrigin: String = ""
     @State private var originError: String = ""
     @State private var mobilePassword: String = ""
+    @State private var authContext: LAContext? = nil
+    @State private var authAttemptID: UUID? = nil
 
     private enum MobileDetailMode: String, CaseIterable {
         case data = "Data"
@@ -22,12 +26,15 @@ public struct MobileRootView: View {
     public init() {}
 
     public var body: some View {
-        NavigationSplitView {
+        NavigationSplitView(preferredCompactColumn: $preferredColumn) {
             List {
                 Section("Connections") {
                     ForEach(state.connections) { conn in
                         Button {
                             state.openConnection(conn)
+                            if state.activeConnection?.id == conn.id && !state.isErrorStatus {
+                                preferredColumn = .detail
+                            }
                         } label: {
                             HStack(spacing: 12) {
                                 RoundedRectangle(cornerRadius: 2)
@@ -47,7 +54,7 @@ public struct MobileRootView: View {
                     }
                 }
 
-                if !state.statusMessage.isEmpty && state.activeConnection == nil {
+                if !state.statusMessage.isEmpty && (state.activeConnection == nil || state.isErrorStatus) {
                     Section {
                         Text(state.statusMessage)
                             .font(.system(size: 11.5, design: .monospaced))
@@ -60,12 +67,18 @@ public struct MobileRootView: View {
                     Section("Tables (\(tables.count))") {
                         ForEach(tables) { tbl in
                             Button {
-                                state.openTableTab(tbl.name)
+                                state.openTableTab(tbl.name, schema: tbl.schema)
                                 activeSection = .data
+                                preferredColumn = .detail
                             } label: {
                                 HStack {
                                     Image(systemName: "tablecells")
-                                        .foregroundStyle(state.activeTable == tbl.name ? QryBasePalette.brandEmerald : t.muted)
+                                        .foregroundStyle(
+                                            state.activeTable == tbl.name
+                                                && (state.activeConnection?.engine != .postgres || state.activeTableSchema == tbl.schema)
+                                                ? QryBasePalette.brandEmerald
+                                                : t.muted
+                                        )
                                     Text(tbl.name)
                                         .font(.system(size: 13, design: .monospaced))
                                         .foregroundStyle(t.text)
@@ -153,7 +166,7 @@ public struct MobileRootView: View {
                         .scrollContentBackground(.hidden)
                         .background(t.canvas)
                     case .structure:
-                        let cols = state.schema?.tables.first(where: { $0.name == state.activeTable })?.columns ?? []
+                        let cols = state.tableInfo(named: state.activeTable)?.columns ?? []
                         List(cols) { col in
                             HStack {
                                 Text(col.name).font(.system(size: 12, design: .monospaced)).foregroundStyle(t.text)
@@ -190,13 +203,13 @@ public struct MobileRootView: View {
                                     .foregroundStyle(state.isErrorStatus ? Color(hex: 0xE5484D) : t.muted)
                                     .frame(maxWidth: .infinity, alignment: .leading)
                             }
-                            if !state.currentRows.isEmpty {
-                                List(Array(state.currentRows.prefix(100).enumerated()), id: \.offset) { idx, row in
+                            if !state.sqlRows.isEmpty {
+                                List(Array(state.sqlRows.prefix(100).enumerated()), id: \.offset) { idx, row in
                                     VStack(alignment: .leading, spacing: 3) {
                                         Text("Result #\(idx + 1)")
                                             .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
                                             .foregroundStyle(t.muted)
-                                        ForEach(Array(state.currentColumns.enumerated()), id: \.offset) { cIdx, col in
+                                        ForEach(Array(state.sqlColumns.enumerated()), id: \.offset) { cIdx, col in
                                             let cell = cIdx < row.count ? row[cIdx] : nil
                                             let isNull = cell?.null ?? true
                                             HStack {
@@ -246,11 +259,51 @@ public struct MobileRootView: View {
         }
         .alert("Safe Mode Confirmation", isPresented: $state.showRawSQLSafeModeModal) {
             Button("Cancel", role: .cancel) {
+                authContext?.invalidate()
+                authContext = nil
+                authAttemptID = nil
                 state.pendingRawSQL = ""
                 state.pendingRawSafeMode = nil
             }
             Button("Execute Anyway", role: .destructive) {
-                state.confirmPendingRawSQL()
+                if state.pendingRawSafeMode?.action == "require_biometric" {
+                    let targetSession = state.sessionHandle
+                    let targetSQL = state.pendingRawSQL
+                    let attemptID = UUID()
+                    authContext?.invalidate()
+                    let ctx = LAContext()
+                    authContext = ctx
+                    authAttemptID = attemptID
+                    var authErr: NSError?
+                    if ctx.canEvaluatePolicy(.deviceOwnerAuthentication, error: &authErr) {
+                        ctx.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "Authorize QryBase Guarded Safe Mode SQL execution") { ok, err in
+                            let errMsg = err?.localizedDescription
+                            Task { @MainActor in
+                                guard authAttemptID == attemptID else { return }
+                                authContext = nil
+                                authAttemptID = nil
+                                guard state.sessionHandle == targetSession,
+                                      state.pendingRawSQL == targetSQL,
+                                      !targetSQL.isEmpty else { return }
+                                if ok {
+                                    state.confirmPendingRawSQL(biometricVerified: true)
+                                } else {
+                                    state.pendingRawSQL = ""
+                                    state.pendingRawSafeMode = nil
+                                    state.setError(errMsg ?? "Authentication cancelled.")
+                                }
+                            }
+                        }
+                    } else {
+                        authContext = nil
+                        authAttemptID = nil
+                        state.pendingRawSQL = ""
+                        state.pendingRawSafeMode = nil
+                        state.setError(authErr?.localizedDescription ?? "Device authentication unavailable; guarded execution blocked.")
+                    }
+                } else {
+                    state.confirmPendingRawSQL(biometricVerified: false)
+                }
             }
         } message: {
             let reason = state.pendingRawSafeMode?.reason ?? "Safe Mode requires confirmation."
@@ -321,6 +374,9 @@ public struct MobileRootView: View {
                         state.showPasswordPromptModal = false
                         state.passwordPromptConnection = nil
                         state.openConnection(target, password: pw)
+                        if state.activeConnection?.id == target.id && !state.isErrorStatus {
+                            preferredColumn = .detail
+                        }
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(conn?.environment.accent ?? t.emerald)
@@ -332,6 +388,11 @@ public struct MobileRootView: View {
             .onDisappear {
                 mobilePassword = ""
             }
+        }
+        .onDisappear {
+            authContext?.invalidate()
+            authContext = nil
+            authAttemptID = nil
         }
     }
 }

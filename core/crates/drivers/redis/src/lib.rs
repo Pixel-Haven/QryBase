@@ -93,13 +93,66 @@ pub struct RedisDriver {
     poisoned: bool,
 }
 
-fn build_redis_tls_config(ca_path: Option<&Path>) -> QbResult<Arc<rustls::ClientConfig>> {
-    let mut roots = rustls::RootCertStore::empty();
-    let native = rustls_native_certs::load_native_certs();
-    for cert in native.certs {
-        let _ = roots.add(cert);
+#[derive(Debug)]
+struct VerifyCaVerifier {
+    inner: Arc<rustls::client::WebPkiServerVerifier>,
+}
+
+impl rustls::client::danger::ServerCertVerifier for VerifyCaVerifier {
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        intermediates: &[CertificateDer<'_>],
+        server_name: &ServerName<'_>,
+        ocsp_response: &[u8],
+        now: rustls_pki_types::UnixTime,
+    ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+        match self.inner.verify_server_cert(
+            end_entity,
+            intermediates,
+            server_name,
+            ocsp_response,
+            now,
+        ) {
+            Ok(v) => Ok(v),
+            Err(rustls::Error::InvalidCertificate(
+                rustls::CertificateError::NotValidForName
+                | rustls::CertificateError::NotValidForNameContext { .. },
+            )) => Ok(rustls::client::danger::ServerCertVerified::assertion()),
+            Err(e) => Err(e),
+        }
     }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        self.inner.verify_tls12_signature(message, cert, dss)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        self.inner.verify_tls13_signature(message, cert, dss)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        self.inner.supported_verify_schemes()
+    }
+}
+
+fn build_redis_tls_config(
+    ca_path: Option<&Path>,
+    verify_hostname: bool,
+) -> QbResult<Arc<rustls::ClientConfig>> {
+    let mut roots = rustls::RootCertStore::empty();
     if let Some(path) = ca_path {
+        // Custom CA pinning: do NOT also trust OS root CAs when an explicit CA bundle is supplied.
         let pem = std::fs::read(path).map_err(|e| {
             QbError::new(
                 ErrorCode::TlsVerificationFailed,
@@ -128,13 +181,33 @@ fn build_redis_tls_config(ca_path: Option<&Path>) -> QbResult<Arc<rustls::Client
                 "TLS CA PEM file contains no certificates",
             ));
         }
+    } else {
+        let native = rustls_native_certs::load_native_certs();
+        for cert in native.certs {
+            let _ = roots.add(cert);
+        }
     }
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-    let cfg = rustls::ClientConfig::builder_with_provider(provider)
+    let builder = rustls::ClientConfig::builder_with_provider(Arc::clone(&provider))
         .with_safe_default_protocol_versions()
-        .map_err(|e| QbError::new(ErrorCode::TlsVerificationFailed, format!("tls config: {e}")))?
-        .with_root_certificates(roots)
-        .with_no_client_auth();
+        .map_err(|e| QbError::new(ErrorCode::TlsVerificationFailed, format!("tls config: {e}")))?;
+    let cfg = if verify_hostname {
+        builder.with_root_certificates(roots).with_no_client_auth()
+    } else {
+        let inner =
+            rustls::client::WebPkiServerVerifier::builder_with_provider(Arc::new(roots), provider)
+                .build()
+                .map_err(|e| {
+                    QbError::new(
+                        ErrorCode::TlsVerificationFailed,
+                        format!("tls verify-ca verifier: {e}"),
+                    )
+                })?;
+        builder
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(VerifyCaVerifier { inner }))
+            .with_no_client_auth()
+    };
     Ok(Arc::new(cfg))
 }
 
@@ -178,9 +251,63 @@ impl RedisDriver {
         })?;
 
         let stream = match tls_mode {
-            TlsMode::Disable | TlsMode::Prefer => RedisStream::Plain(tcp),
+            TlsMode::Disable => RedisStream::Plain(tcp),
+            TlsMode::Prefer => {
+                // Attempt TLS first so credentials are never leaked in cleartext to TLS-enabled
+                // endpoints. NEVER downgrade on certificate verification errors, TLS alerts,
+                // handshake timeouts, or when a custom CA is pinned; only fall back to plaintext
+                // if the peer immediately rejects TLS as a non-TLS endpoint.
+                let tls_cfg = build_redis_tls_config(tls_ca_path, true)?;
+                let server_name = ServerName::try_from(host.to_owned()).map_err(|e| {
+                    QbError::new(
+                        ErrorCode::TlsVerificationFailed,
+                        format!("invalid Redis TLS host: {e}"),
+                    )
+                })?;
+                let connector = tokio_rustls::TlsConnector::from(tls_cfg);
+                match tokio::time::timeout(
+                    std::time::Duration::from_secs(5),
+                    connector.connect(server_name, tcp),
+                )
+                .await
+                {
+                    Ok(Ok(tls_stream)) => RedisStream::Tls(Box::new(tls_stream)),
+                    Ok(Err(io_err)) if tls_ca_path.is_none() && is_non_tls_peer_error(&io_err) => {
+                        let plain_tcp = tokio::time::timeout(
+                            std::time::Duration::from_secs(10),
+                            TcpStream::connect((host, port)),
+                        )
+                        .await
+                        .map_err(|_| {
+                            QbError::new(ErrorCode::TransportFailed, "redis connect timed out")
+                        })?
+                        .map_err(|e| {
+                            QbError::new(
+                                ErrorCode::TransportFailed,
+                                format!("redis connect failed: {e}"),
+                            )
+                        })?;
+                        RedisStream::Plain(plain_tcp)
+                    }
+                    Ok(Err(io_err)) => {
+                        return Err(QbError::new(
+                            ErrorCode::TlsVerificationFailed,
+                            format!(
+                                "redis TLS handshake failed (refusing plaintext downgrade): {io_err}"
+                            ),
+                        ));
+                    }
+                    Err(_) => {
+                        return Err(QbError::new(
+                            ErrorCode::TlsVerificationFailed,
+                            "redis TLS handshake timed out (set tls_mode=disable for plaintext Redis)",
+                        ));
+                    }
+                }
+            }
             TlsMode::Require | TlsMode::VerifyCa | TlsMode::VerifyFull => {
-                let tls_cfg = build_redis_tls_config(tls_ca_path)?;
+                let verify_hostname = tls_mode != TlsMode::VerifyCa;
+                let tls_cfg = build_redis_tls_config(tls_ca_path, verify_hostname)?;
                 let server_name = ServerName::try_from(host.to_owned()).map_err(|e| {
                     QbError::new(
                         ErrorCode::TlsVerificationFailed,
@@ -254,7 +381,8 @@ impl RedisDriver {
                 .flush()
                 .await
                 .map_err(|e| QbError::new(ErrorCode::TransportFailed, e.to_string()))?;
-            read_resp_value(&mut self.reader, 0).await
+            let mut budget = RespBudget::new();
+            read_resp_value(&mut self.reader, 0, &mut budget).await
         })
         .await
         .map_err(|_| QbError::new(ErrorCode::TransportFailed, "redis command timed out"))?;
@@ -305,8 +433,10 @@ impl RedisDriver {
             let parts = match resp {
                 RespValue::Array(p) => p,
                 RespValue::Error(msg) => {
-                    let code = if msg.starts_with("NOAUTH") || msg.starts_with("NOPERM") {
+                    let code = if msg.starts_with("NOAUTH") {
                         ErrorCode::AuthenticationFailed
+                    } else if msg.starts_with("NOPERM") {
+                        ErrorCode::PermissionDenied
                     } else {
                         ErrorCode::InvalidArgument
                     };
@@ -388,6 +518,65 @@ const MAX_RESP_BULK_BYTES: usize = 64 * 1024 * 1024;
 const MAX_RESP_ARRAY_ITEMS: usize = 1_000_000;
 const MAX_RESP_DEPTH: usize = 16;
 
+/// Returns `true` only when a TLS handshake failure indicates the peer does not speak TLS at all
+/// (plaintext Redis returning `-ERR` / closing TCP), never for certificate or protocol-security errors.
+fn is_non_tls_peer_error(err: &io::Error) -> bool {
+    use io::ErrorKind;
+    if matches!(
+        err.kind(),
+        ErrorKind::UnexpectedEof | ErrorKind::ConnectionReset | ErrorKind::BrokenPipe
+    ) {
+        return true;
+    }
+    if let Some(rustls_err) = err
+        .get_ref()
+        .and_then(|inner| inner.downcast_ref::<rustls::Error>())
+    {
+        return matches!(
+            rustls_err,
+            rustls::Error::InvalidMessage(rustls::InvalidMessage::InvalidContentType)
+        );
+    }
+    false
+}
+
+/// Cumulative resource budget across an entire RESP response tree (prevents nested array / bulk amplification).
+struct RespBudget {
+    remaining_bytes: usize,
+    remaining_items: usize,
+}
+
+impl RespBudget {
+    const fn new() -> Self {
+        Self {
+            remaining_bytes: MAX_RESP_BULK_BYTES,
+            remaining_items: MAX_RESP_ARRAY_ITEMS,
+        }
+    }
+
+    fn charge_bytes(&mut self, n: usize) -> QbResult<()> {
+        if n > self.remaining_bytes {
+            return Err(QbError::new(
+                ErrorCode::TransportFailed,
+                "RESP response exceeds cumulative 64 MiB memory budget",
+            ));
+        }
+        self.remaining_bytes -= n;
+        Ok(())
+    }
+
+    fn charge_items(&mut self, n: usize) -> QbResult<()> {
+        if n > self.remaining_items {
+            return Err(QbError::new(
+                ErrorCode::TransportFailed,
+                "RESP response exceeds cumulative element budget",
+            ));
+        }
+        self.remaining_items -= n;
+        Ok(())
+    }
+}
+
 /// Read a single CRLF-terminated RESP header line with a hard `MAX_RESP_LINE_BYTES` bound
 /// (preventing OOM DoS on streams without `\n` and enforcing exact `\r\n`).
 async fn read_bounded_crlf_line<R: AsyncRead + Unpin>(
@@ -440,6 +629,7 @@ async fn read_bounded_crlf_line<R: AsyncRead + Unpin>(
 async fn read_bulk_payload<R: AsyncRead + Unpin>(
     reader: &mut BufReader<R>,
     rest: &str,
+    budget: &mut RespBudget,
 ) -> QbResult<Option<Vec<u8>>> {
     let len = rest
         .parse::<isize>()
@@ -454,17 +644,26 @@ async fn read_bulk_payload<R: AsyncRead + Unpin>(
         ));
     }
     let byte_len = len as usize;
-    if byte_len > MAX_RESP_BULK_BYTES {
-        return Err(QbError::new(
-            ErrorCode::TransportFailed,
-            "RESP bulk string exceeds 64 MiB limit",
-        ));
+    budget.charge_bytes(byte_len)?;
+    // Grow incrementally in bounded chunks so an 11-byte `$67108864\r\n` header cannot pre-allocate 64 MiB.
+    let mut buf = Vec::with_capacity(byte_len.min(64 * 1024));
+    let mut remaining = byte_len;
+    let mut chunk = [0u8; 16 * 1024];
+    while remaining > 0 {
+        let to_read = remaining.min(chunk.len());
+        let n = reader
+            .read(&mut chunk[..to_read])
+            .await
+            .map_err(|e| QbError::new(ErrorCode::TransportFailed, e.to_string()))?;
+        if n == 0 {
+            return Err(QbError::new(
+                ErrorCode::TransportFailed,
+                "redis connection closed mid-bulk payload",
+            ));
+        }
+        buf.extend_from_slice(&chunk[..n]);
+        remaining -= n;
     }
-    let mut buf = vec![0u8; byte_len];
-    reader
-        .read_exact(&mut buf)
-        .await
-        .map_err(|e| QbError::new(ErrorCode::TransportFailed, e.to_string()))?;
     let mut crlf = [0u8; 2];
     reader
         .read_exact(&mut crlf)
@@ -479,10 +678,35 @@ async fn read_bulk_payload<R: AsyncRead + Unpin>(
     Ok(Some(buf))
 }
 
-fn read_resp_value<'a>(
+enum RespWireFrame {
+    Value(RespValue),
+    Push,
+}
+
+async fn read_resp_value(
+    reader: &mut BufReader<RedisStream>,
+    depth: usize,
+    budget: &mut RespBudget,
+) -> QbResult<RespValue> {
+    // Discard out-of-band RESP3 push frames (`>`) arriving before the command reply so the stream
+    // never desynchronizes (capped so a malicious peer cannot spin forever).
+    for _ in 0..256 {
+        match read_resp_wire_frame(reader, depth, budget).await? {
+            RespWireFrame::Value(v) => return Ok(v),
+            RespWireFrame::Push => continue,
+        }
+    }
+    Err(QbError::new(
+        ErrorCode::TransportFailed,
+        "too many consecutive RESP3 push frames before reply",
+    ))
+}
+
+fn read_resp_wire_frame<'a>(
     reader: &'a mut BufReader<RedisStream>,
     depth: usize,
-) -> std::pin::Pin<Box<dyn std::future::Future<Output = QbResult<RespValue>> + Send + 'a>> {
+    budget: &'a mut RespBudget,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = QbResult<RespWireFrame>> + Send + 'a>> {
     Box::pin(async move {
         if depth > MAX_RESP_DEPTH {
             return Err(QbError::new(
@@ -490,7 +714,9 @@ fn read_resp_value<'a>(
                 "RESP nesting depth limit exceeded",
             ));
         }
+        budget.charge_items(1)?;
         let line = read_bounded_crlf_line(reader).await?;
+        budget.charge_bytes(line.len())?;
         let prefix = line
             .first()
             .copied()
@@ -498,23 +724,27 @@ fn read_resp_value<'a>(
         let rest_bytes = line.get(1..).unwrap_or(&[]);
         let rest_lossy = String::from_utf8_lossy(rest_bytes);
         match prefix {
-            b'+' => Ok(RespValue::Simple(rest_lossy.into_owned())),
-            b'-' => Ok(RespValue::Error(rest_lossy.into_owned())),
+            b'+' => Ok(RespWireFrame::Value(RespValue::Simple(
+                rest_lossy.into_owned(),
+            ))),
+            b'-' => Ok(RespWireFrame::Value(RespValue::Error(
+                rest_lossy.into_owned(),
+            ))),
             b':' => {
                 let v = rest_lossy.parse::<i64>().map_err(|_| {
                     QbError::new(ErrorCode::TransportFailed, "invalid RESP integer")
                 })?;
-                Ok(RespValue::Integer(v))
+                Ok(RespWireFrame::Value(RespValue::Integer(v)))
             }
-            b'$' => Ok(RespValue::Bulk(
-                read_bulk_payload(reader, &rest_lossy).await?,
-            )),
-            b'*' | b'~' | b'>' => {
+            b'$' => Ok(RespWireFrame::Value(RespValue::Bulk(
+                read_bulk_payload(reader, &rest_lossy, budget).await?,
+            ))),
+            b'*' | b'~' => {
                 let count = rest_lossy.parse::<isize>().map_err(|_| {
                     QbError::new(ErrorCode::TransportFailed, "invalid RESP array length")
                 })?;
                 if count == -1 {
-                    return Ok(RespValue::NullArray);
+                    return Ok(RespWireFrame::Value(RespValue::NullArray));
                 }
                 if count < -1 {
                     return Err(QbError::new(
@@ -523,7 +753,7 @@ fn read_resp_value<'a>(
                     ));
                 }
                 let item_count = count as usize;
-                if item_count > MAX_RESP_ARRAY_ITEMS {
+                if item_count > budget.remaining_items {
                     return Err(QbError::new(
                         ErrorCode::TransportFailed,
                         "RESP array exceeds element limit",
@@ -531,38 +761,73 @@ fn read_resp_value<'a>(
                 }
                 let mut items = Vec::with_capacity(item_count.min(4096));
                 for _ in 0..item_count {
-                    items.push(read_resp_value(reader, depth + 1).await?);
+                    items.push(read_resp_value(reader, depth + 1, budget).await?);
                 }
-                Ok(RespValue::Array(items))
+                Ok(RespWireFrame::Value(RespValue::Array(items)))
             }
-            // RESP3 frames
-            b'_' => Ok(RespValue::Bulk(None)),
+            // RESP3 out-of-band push frame (`>`): consume elements and signal caller to continue reading
+            b'>' => {
+                let count = rest_lossy.parse::<usize>().map_err(|_| {
+                    QbError::new(ErrorCode::TransportFailed, "invalid RESP3 push length")
+                })?;
+                if count > budget.remaining_items {
+                    return Err(QbError::new(
+                        ErrorCode::TransportFailed,
+                        "RESP3 push exceeds element limit",
+                    ));
+                }
+                for _ in 0..count {
+                    let _ = read_resp_value(reader, depth + 1, budget).await?;
+                }
+                Ok(RespWireFrame::Push)
+            }
+            // RESP3 attribute frame (`|`): consume metadata pairs, then read the actual reply frame
+            b'|' => {
+                let pairs = rest_lossy.parse::<usize>().map_err(|_| {
+                    QbError::new(ErrorCode::TransportFailed, "invalid RESP3 attribute length")
+                })?;
+                if pairs.saturating_mul(2) > budget.remaining_items {
+                    return Err(QbError::new(
+                        ErrorCode::TransportFailed,
+                        "RESP3 attribute exceeds element limit",
+                    ));
+                }
+                for _ in 0..pairs {
+                    let _ = read_resp_value(reader, depth + 1, budget).await?;
+                    let _ = read_resp_value(reader, depth + 1, budget).await?;
+                }
+                read_resp_wire_frame(reader, depth + 1, budget).await
+            }
+            // RESP3 scalar & map frames
+            b'_' => Ok(RespWireFrame::Value(RespValue::Bulk(None))),
             b'#' => match rest_lossy.as_ref() {
-                "t" => Ok(RespValue::Bool(true)),
-                "f" => Ok(RespValue::Bool(false)),
+                "t" => Ok(RespWireFrame::Value(RespValue::Bool(true))),
+                "f" => Ok(RespWireFrame::Value(RespValue::Bool(false))),
                 _ => Err(QbError::new(
                     ErrorCode::TransportFailed,
                     "invalid RESP3 boolean",
                 )),
             },
-            b',' | b'(' => Ok(RespValue::Double(rest_lossy.into_owned())),
+            b',' | b'(' => Ok(RespWireFrame::Value(RespValue::Double(
+                rest_lossy.into_owned(),
+            ))),
             b'!' => {
-                let payload = read_bulk_payload(reader, &rest_lossy)
+                let payload = read_bulk_payload(reader, &rest_lossy, budget)
                     .await?
                     .unwrap_or_default();
-                Ok(RespValue::Error(
+                Ok(RespWireFrame::Value(RespValue::Error(
                     String::from_utf8_lossy(&payload).into_owned(),
-                ))
+                )))
             }
             b'=' => {
-                let payload = read_bulk_payload(reader, &rest_lossy).await?;
-                Ok(RespValue::Bulk(payload))
+                let payload = read_bulk_payload(reader, &rest_lossy, budget).await?;
+                Ok(RespWireFrame::Value(RespValue::Bulk(payload)))
             }
             b'%' => {
                 let pairs = rest_lossy.parse::<usize>().map_err(|_| {
                     QbError::new(ErrorCode::TransportFailed, "invalid RESP3 map length")
                 })?;
-                if pairs.saturating_mul(2) > MAX_RESP_ARRAY_ITEMS {
+                if pairs.saturating_mul(2) > budget.remaining_items {
                     return Err(QbError::new(
                         ErrorCode::TransportFailed,
                         "RESP3 map exceeds element limit",
@@ -570,10 +835,10 @@ fn read_resp_value<'a>(
                 }
                 let mut items = Vec::with_capacity((pairs * 2).min(4096));
                 for _ in 0..pairs {
-                    items.push(read_resp_value(reader, depth + 1).await?);
-                    items.push(read_resp_value(reader, depth + 1).await?);
+                    items.push(read_resp_value(reader, depth + 1, budget).await?);
+                    items.push(read_resp_value(reader, depth + 1, budget).await?);
                 }
-                Ok(RespValue::Array(items))
+                Ok(RespWireFrame::Value(RespValue::Array(items)))
             }
             _ => Err(QbError::new(
                 ErrorCode::TransportFailed,

@@ -9,6 +9,10 @@ echo "1/4 Building release Rust libqb_ffi.a..."
 (cd "${ROOT_DIR}" && MACOSX_DEPLOYMENT_TARGET=14.0 cargo build --release -p qb-ffi)
 
 echo "2/4 Building native Swift macOS app (QryBaseMac)..."
+# Force relink against freshly compiled Rust libqb_ffi.a even when Swift sources did not change.
+rm -f "${ROOT_DIR}/apple/.build/release/QryBaseMac" \
+      "${ROOT_DIR}/apple/.build/arm64-apple-macosx/release/QryBaseMac" \
+      "${ROOT_DIR}/apple/.build/x86_64-apple-macosx/release/QryBaseMac"
 (cd "${ROOT_DIR}/apple" && MACOSX_DEPLOYMENT_TARGET=14.0 swift build -c release --product QryBaseMac)
 
 echo "3/4 Packaging ${APP_BUNDLE} with Concept B QryBase.icns..."

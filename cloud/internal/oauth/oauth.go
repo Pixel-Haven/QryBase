@@ -5,6 +5,7 @@ package oauth
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -12,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -95,6 +97,30 @@ var allowedScopes = map[string]bool{
 	"app":            true,
 }
 
+func canonicalizeScope(raw string) (string, error) {
+	if raw == "" || len(raw) > 256 {
+		return "", fmt.Errorf("%w: scope must be 1..256 ASCII space-delimited characters", ErrInvalidRequest)
+	}
+	seen := make(map[string]bool, len(allowedScopes))
+	canonical := make([]string, 0, len(allowedScopes))
+	for _, tok := range strings.Split(raw, " ") {
+		if tok == "" {
+			continue
+		}
+		if !allowedScopes[tok] {
+			return "", fmt.Errorf("%w: unsupported OAuth scope %q", ErrInvalidRequest, tok)
+		}
+		if !seen[tok] {
+			seen[tok] = true
+			canonical = append(canonical, tok)
+		}
+	}
+	if len(canonical) == 0 {
+		return "", fmt.Errorf("%w: scope is required", ErrInvalidRequest)
+	}
+	return strings.Join(canonical, " "), nil
+}
+
 // ValidateAuthorizeParams verifies client_id, redirect_uri, PKCE S256 challenge, and state.
 func (s *Service) ValidateAuthorizeParams(clientID, redirectURI, scope, state, codeChallenge, method string) error {
 	if !slices.Contains(PublicClients, clientID) {
@@ -103,17 +129,18 @@ func (s *Service) ValidateAuthorizeParams(clientID, redirectURI, scope, state, c
 	if !isAllowedRedirectURI(clientID, redirectURI, s.cfg.PublicAccountOrigin, s.cfg.AllowDevAuth) {
 		return ErrInvalidRedirectURI
 	}
-	scopeTokens := strings.Fields(scope)
-	if len(scopeTokens) == 0 || len(state) < 8 {
-		return fmt.Errorf("%w: scope and state (>=8 chars) are required", ErrInvalidRequest)
+	if _, err := canonicalizeScope(scope); err != nil {
+		return err
 	}
-	for _, tok := range scopeTokens {
-		if !allowedScopes[tok] {
-			return fmt.Errorf("%w: unsupported OAuth scope %q", ErrInvalidRequest, tok)
-		}
+	if len(state) < 8 {
+		return fmt.Errorf("%w: state (>=8 chars) is required", ErrInvalidRequest)
 	}
-	if method != "S256" || len(codeChallenge) < 43 || len(codeChallenge) > 128 {
+	if method != "S256" || len(codeChallenge) != 43 {
 		return fmt.Errorf("%w: PKCE S256 code_challenge is required", ErrInvalidRequest)
+	}
+	decodedChallenge, err := base64.RawURLEncoding.Strict().DecodeString(codeChallenge)
+	if err != nil || len(decodedChallenge) != 32 {
+		return fmt.Errorf("%w: PKCE S256 code_challenge must be a 43-char base64url SHA-256 digest", ErrInvalidRequest)
 	}
 	return nil
 }
@@ -128,8 +155,12 @@ func (s *Service) IssueAuthorizationCode(
 	if err := s.ValidateAuthorizeParams(clientID, redirectURI, scope, state, codeChallenge, "S256"); err != nil {
 		return "", "", err
 	}
+	canonicalScope, err := canonicalizeScope(scope)
+	if err != nil {
+		return "", "", err
+	}
 	var lockedAt *time.Time
-	err := s.pool.QueryRow(ctx, `SELECT locked_at FROM accounts WHERE id = $1`, accountID).Scan(&lockedAt)
+	err = s.pool.QueryRow(ctx, `SELECT locked_at FROM accounts WHERE id = $1`, accountID).Scan(&lockedAt)
 	if errors.Is(err, pgx.ErrNoRows) || lockedAt != nil {
 		return "", "", ErrInvalidGrant
 	}
@@ -148,7 +179,7 @@ func (s *Service) IssueAuthorizationCode(
 			code_hash, account_id, client_id, redirect_uri, scope,
 			code_challenge, code_challenge_method, auth_time, expires_at
 		) VALUES ($1, $2, $3, $4, $5, $6, 'S256', $7, $8)
-	`, codeHash, accountID, clientID, redirectURI, scope, codeChallenge, authTime.UTC(), expiresAt)
+	`, codeHash, accountID, clientID, redirectURI, canonicalScope, codeChallenge, authTime.UTC(), expiresAt)
 	if err != nil {
 		return "", "", fmt.Errorf("store authorization code: %w", err)
 	}
@@ -217,18 +248,25 @@ func (s *Service) ExchangeCode(
 	// RFC 6749 §4.1.2: replay of an already-consumed authorization code revokes its token family!
 	if consumedAt != nil {
 		if codeFamilyID != nil {
-			if _, err := tx.Exec(ctx, `SELECT id FROM oauth_refresh_families WHERE id = $1 FOR UPDATE`, *codeFamilyID); err == nil {
-				_, _ = tx.Exec(ctx, `UPDATE oauth_refresh_families SET revoked_at = COALESCE(revoked_at, NOW()) WHERE id = $1`, *codeFamilyID)
-				_, _ = tx.Exec(ctx, `UPDATE oauth_refresh_tokens SET revoked_at = COALESCE(revoked_at, NOW()) WHERE family_id = $1`, *codeFamilyID)
-				_ = tx.Commit(ctx)
-				_ = s.audit.Record(ctx, audit.Event{
-					ActorAccountID: &accountID,
-					Action:         "oauth.auth_code_replay_revoked",
-					TargetType:     "oauth_family",
-					TargetID:       codeFamilyID.String(),
-					IP:             ip,
-				})
+			if _, err := tx.Exec(ctx, `SELECT id FROM oauth_refresh_families WHERE id = $1 FOR UPDATE`, *codeFamilyID); err != nil {
+				return api.OAuthTokenResponse{}, fmt.Errorf("lock replayed auth-code family: %w", err)
 			}
+			if _, err := tx.Exec(ctx, `UPDATE oauth_refresh_families SET revoked_at = COALESCE(revoked_at, NOW()) WHERE id = $1`, *codeFamilyID); err != nil {
+				return api.OAuthTokenResponse{}, fmt.Errorf("revoke replayed auth-code family: %w", err)
+			}
+			if _, err := tx.Exec(ctx, `UPDATE oauth_refresh_tokens SET revoked_at = COALESCE(revoked_at, NOW()) WHERE family_id = $1`, *codeFamilyID); err != nil {
+				return api.OAuthTokenResponse{}, fmt.Errorf("revoke replayed auth-code family tokens: %w", err)
+			}
+			if err := tx.Commit(ctx); err != nil {
+				return api.OAuthTokenResponse{}, fmt.Errorf("commit replayed auth-code family revocation: %w", err)
+			}
+			_ = s.audit.Record(ctx, audit.Event{
+				ActorAccountID: &accountID,
+				Action:         "oauth.auth_code_replay_revoked",
+				TargetType:     "oauth_family",
+				TargetID:       codeFamilyID.String(),
+				IP:             ip,
+			})
 		}
 		return api.OAuthTokenResponse{}, ErrInvalidGrant
 	}
@@ -239,8 +277,12 @@ func (s *Service) ExchangeCode(
 
 	// Single-attempt consumption: invalidate the code even on PKCE/client/URI mismatch to stop guessing.
 	if storedClient != clientID || storedURI != redirectURI || !qbcrypto.VerifyPKCES256(codeVerifier, codeChallenge) {
-		_, _ = tx.Exec(ctx, `UPDATE oauth_auth_codes SET consumed_at = NOW() WHERE code_hash = $1`, codeHash)
-		_ = tx.Commit(ctx)
+		if _, err := tx.Exec(ctx, `UPDATE oauth_auth_codes SET consumed_at = NOW() WHERE code_hash = $1`, codeHash); err != nil {
+			return api.OAuthTokenResponse{}, fmt.Errorf("invalidate failed auth code: %w", err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return api.OAuthTokenResponse{}, fmt.Errorf("commit failed auth code invalidation: %w", err)
+		}
 		return api.OAuthTokenResponse{}, ErrInvalidGrant
 	}
 
@@ -523,8 +565,9 @@ func isAllowedPortalPath(p string) bool {
 }
 
 func isAllowedRedirectURI(clientID, raw, accountOrigin string, allowDevAuth bool) bool {
-	// RFC 6749 §3.1.2 forbids fragments (including trailing '#') and whitespace/control characters.
-	if raw == "" || strings.ContainsAny(raw, "#\r\n\t \\") {
+	// RFC 6749 §3.1.2 forbids fragments (including trailing '#') and whitespace/control characters;
+	// reject invalid UTF-8 and overlong URIs before PostgreSQL persistence.
+	if raw == "" || len(raw) > 2048 || !utf8.ValidString(raw) || strings.ContainsAny(raw, "#\r\n\t \\") {
 		return false
 	}
 	u, err := url.Parse(raw)

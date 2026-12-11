@@ -1,10 +1,12 @@
 package httpapi
 
 import (
+	"bytes"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -119,5 +121,44 @@ func TestSecurityHeadersAndCORSOnRateLimit(t *testing.T) {
 				t.Fatalf("expected CORS ACAO on 429 response, got %q", got)
 			}
 		}
+	}
+}
+
+func TestAccessLogsRedactPublicShareToken(t *testing.T) {
+	cfg := config.Config{
+		PublicAPIOrigin:     "https://api.qrybase.dev",
+		PublicShareOrigin:   "https://share.qrybase.dev",
+		PublicAccountOrigin: "https://account.qrybase.dev",
+		ClientIPMode:        config.ClientIPModeNone,
+	}
+	var logBuf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logBuf, nil))
+	limiter := NewRateLimiter(100, time.Minute)
+	handler := Middleware(logger, cfg, limiter, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	sharePathSegment := "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8S9t0U1v"
+	for _, p := range []string{
+		"/v2/shared/" + sharePathSegment,
+		"/v2/shared/" + sharePathSegment + "/report",
+		"/v2/shared//" + sharePathSegment,
+		"//v2/shared/" + sharePathSegment,
+		"/v2//shared/" + sharePathSegment,
+		"/v2/./shared/" + sharePathSegment,
+		"/v2/shared/x/../" + sharePathSegment,
+		"/v2/shared//" + sharePathSegment + "/report",
+		"/v2/shared/" + sharePathSegment + "/..",
+	} {
+		req := httptest.NewRequest(http.MethodGet, p, nil)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+	}
+	out := logBuf.String()
+	if strings.Contains(out, sharePathSegment) {
+		t.Fatalf("raw share capability token leaked in HTTP access log: %s", out)
+	}
+	if !strings.Contains(out, "/v2/shared/[REDACTED]") || !strings.Contains(out, "/v2/shared/[REDACTED]/report") {
+		t.Fatalf("expected redacted share path in access log, got: %s", out)
 	}
 }

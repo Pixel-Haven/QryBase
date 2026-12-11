@@ -73,6 +73,102 @@ pub fn jwk_thumbprint(pub_key: &[u8; 32]) -> String {
     URL_SAFE_NO_PAD.encode(digest(&SHA256, canonical.as_bytes()).as_ref())
 }
 
+fn validate_dpop_htu(htu: &str) -> QbResult<()> {
+    if htu.is_empty()
+        || htu
+            .bytes()
+            .any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
+        || htu.contains('?')
+        || htu.contains('#')
+        || htu.contains('\\')
+    {
+        return Err(QbError::new(
+            ErrorCode::InvalidArgument,
+            "RFC 9449 DPoP htu must omit query, fragment, whitespace, and control characters",
+        ));
+    }
+    let (scheme, rest) = htu.split_once("://").ok_or_else(|| {
+        QbError::new(
+            ErrorCode::InvalidArgument,
+            "DPoP htu must include https:// or loopback http:// scheme",
+        )
+    })?;
+    let scheme_lc = scheme.to_ascii_lowercase();
+    let authority = rest.split('/').next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') {
+        return Err(QbError::new(
+            ErrorCode::InvalidArgument,
+            "DPoP htu must have a non-empty host without userinfo",
+        ));
+    }
+    let (host, port_opt) = if let Some(after_open) = authority.strip_prefix('[') {
+        let (ipv6, after_close) = after_open.split_once(']').ok_or_else(|| {
+            QbError::new(
+                ErrorCode::InvalidArgument,
+                "malformed IPv6 host in DPoP htu",
+            )
+        })?;
+        if ipv6.is_empty()
+            || !ipv6
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() || matches!(b, b':' | b'.'))
+        {
+            return Err(QbError::new(
+                ErrorCode::InvalidArgument,
+                "invalid IPv6 literal in DPoP htu",
+            ));
+        }
+        let port_opt = if after_close.is_empty() {
+            None
+        } else if let Some(p) = after_close.strip_prefix(':') {
+            Some(p)
+        } else {
+            return Err(QbError::new(
+                ErrorCode::InvalidArgument,
+                "invalid port syntax in DPoP htu",
+            ));
+        };
+        (format!("[{}]", ipv6.to_ascii_lowercase()), port_opt)
+    } else {
+        let (h, port_opt) = match authority.rsplit_once(':') {
+            Some((h, p)) => (h.to_ascii_lowercase(), Some(p)),
+            None => (authority.to_ascii_lowercase(), None),
+        };
+        if h.contains(':') || h.contains('[') || h.contains(']') {
+            return Err(QbError::new(
+                ErrorCode::InvalidArgument,
+                "invalid host syntax in DPoP htu",
+            ));
+        }
+        (h, port_opt)
+    };
+    if host.is_empty() || host == "." {
+        return Err(QbError::new(
+            ErrorCode::InvalidArgument,
+            "DPoP htu host must be non-empty",
+        ));
+    }
+    if let Some(p) = port_opt {
+        let valid = !p.is_empty()
+            && p.bytes().all(|b| b.is_ascii_digit())
+            && p.parse::<u16>().is_ok_and(|n| n > 0);
+        if !valid {
+            return Err(QbError::new(
+                ErrorCode::InvalidArgument,
+                "DPoP htu port must be in 1..=65535",
+            ));
+        }
+    }
+    let is_loopback = matches!(host.as_str(), "localhost" | "127.0.0.1" | "[::1]");
+    if scheme_lc != "https" && !(scheme_lc == "http" && is_loopback) {
+        return Err(QbError::new(
+            ErrorCode::InvalidArgument,
+            "DPoP htu must use https:// or loopback http://",
+        ));
+    }
+    Ok(())
+}
+
 /// Sign an RFC 9449 Ed25519 DPoP proof bound to HTTP method, URL (without query/fragment), and access token hash.
 pub fn sign_dpop(
     dsk: &Ed25519KeyPair,
@@ -82,33 +178,20 @@ pub fn sign_dpop(
     jti: &str,
     iat_unix: i64,
 ) -> QbResult<String> {
-    if method.trim().is_empty()
-        || htu.trim().is_empty()
+    if method.is_empty()
+        || !method.bytes().all(|b| b.is_ascii_alphabetic())
         || access_token.is_empty()
-        || jti.trim().is_empty()
+        || jti.is_empty()
+        || jti
+            .bytes()
+            .any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
     {
         return Err(QbError::new(
             ErrorCode::InvalidArgument,
-            "DPoP method, htu, access_token, and jti must be non-empty",
+            "DPoP method must be ASCII alphabetic, and access_token/jti must be non-empty without whitespace",
         ));
     }
-    if htu.contains('?') || htu.contains('#') {
-        return Err(QbError::new(
-            ErrorCode::InvalidArgument,
-            "RFC 9449 DPoP htu must omit query and fragment components",
-        ));
-    }
-    let htu_lc = htu.to_ascii_lowercase();
-    let is_valid_scheme = htu_lc.starts_with("https://")
-        || htu_lc.starts_with("http://127.0.0.1")
-        || htu_lc.starts_with("http://localhost")
-        || htu_lc.starts_with("http://[::1]");
-    if !is_valid_scheme {
-        return Err(QbError::new(
-            ErrorCode::InvalidArgument,
-            "DPoP htu must use https:// or loopback http://",
-        ));
-    }
+    validate_dpop_htu(htu)?;
 
     let pub_b64 = URL_SAFE_NO_PAD.encode(dsk.public_key().as_ref());
     let hdr = JwsHeader {
@@ -164,15 +247,41 @@ pub fn verify_entitlement_jwt(
     max_lease_seconds: i64,
     now_unix: i64,
 ) -> QbResult<EntitlementClaims> {
+    verify_entitlement_jwt_for_subject(
+        token,
+        jwks,
+        expected_iss,
+        None,
+        expected_did,
+        expected_mid,
+        max_lease_seconds,
+        now_unix,
+    )
+}
+
+/// Verify an Ed25519 `qrybase-entitlement+jwt` token with optional `expected_sub` account binding.
+#[allow(clippy::too_many_arguments)]
+pub fn verify_entitlement_jwt_for_subject(
+    token: &str,
+    jwks: &[Ed25519Jwk],
+    expected_iss: &str,
+    expected_sub: Option<&str>,
+    expected_did: &str,
+    expected_mid: &str,
+    max_lease_seconds: i64,
+    now_unix: i64,
+) -> QbResult<EntitlementClaims> {
     if expected_iss.is_empty()
         || expected_did.is_empty()
         || expected_mid.is_empty()
+        || now_unix <= 0
         || max_lease_seconds <= 0
         || max_lease_seconds > MAX_OFFLINE_LEASE_SECS
+        || expected_sub.is_some_and(|s| s.trim().is_empty())
     {
         return Err(QbError::new(
             ErrorCode::InvalidArgument,
-            "entitlement verification requires non-empty iss/did/mid and valid max lease",
+            "entitlement verification requires non-empty iss/did/mid, positive now_unix, and valid max lease",
         ));
     }
 
@@ -196,18 +305,21 @@ pub fn verify_entitlement_jwt(
     let hdr_bytes = URL_SAFE_NO_PAD
         .decode(hdr_b64)
         .map_err(|_| QbError::new(ErrorCode::CryptoFailed, "invalid JWT header base64url"))?;
-    let hdr: JwsHeader = serde_json::from_slice(&hdr_bytes)
+    let hdr_raw: serde_json::Value = serde_json::from_slice(&hdr_bytes)
+        .map_err(|_| QbError::new(ErrorCode::CryptoFailed, "invalid JWT header JSON"))?;
+    // RFC 7515 §4.1.11: reject ANY presence of `crit` (including empty array `[]` or `null`).
+    if hdr_raw.as_object().is_none_or(|m| m.contains_key("crit")) {
+        return Err(QbError::new(
+            ErrorCode::CryptoFailed,
+            "entitlement JWT contains unsupported or malformed RFC 7515 crit header",
+        ));
+    }
+    let hdr: JwsHeader = serde_json::from_value(hdr_raw)
         .map_err(|_| QbError::new(ErrorCode::CryptoFailed, "invalid JWT header JSON"))?;
     if hdr.alg != "EdDSA" || hdr.typ != "qrybase-entitlement+jwt" {
         return Err(QbError::new(
             ErrorCode::CryptoFailed,
             "entitlement JWT must use alg=EdDSA and typ=qrybase-entitlement+jwt",
-        ));
-    }
-    if hdr.crit.as_ref().is_some_and(|c| !c.is_empty()) {
-        return Err(QbError::new(
-            ErrorCode::CryptoFailed,
-            "entitlement JWT contains unsupported RFC 7515 crit header extensions",
         ));
     }
 
@@ -266,7 +378,8 @@ pub fn verify_entitlement_jwt(
 
     if claims.iss != expected_iss
         || claims.aud != "qrybase-app"
-        || claims.sub.is_empty()
+        || claims.sub.trim().is_empty()
+        || expected_sub.is_some_and(|sub| claims.sub != sub)
         || claims.did != expected_did
         || claims.mid != expected_mid
     {
@@ -289,11 +402,11 @@ pub fn verify_entitlement_jwt(
         ));
     }
     if let Some(nbf) = claims.nbf
-        && nbf > max_skew_now
+        && (nbf <= 0 || nbf > max_skew_now || nbf >= claims.exp)
     {
         return Err(QbError::new(
             ErrorCode::AuthenticationFailed,
-            "entitlement JWT is not yet valid (nbf)",
+            "entitlement JWT nbf is invalid or not yet valid",
         ));
     }
     if now_unix >= claims.exp {

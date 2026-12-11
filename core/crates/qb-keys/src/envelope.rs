@@ -128,7 +128,8 @@ pub fn pad_iso7816_bucket(plaintext: &[u8]) -> QbResult<Vec<u8>> {
         .copied()
         .find(|&b| b >= min_len)
         .unwrap_or_else(|| min_len.div_ceil(4096) * 4096);
-    let mut padded = Vec::with_capacity(target);
+    // Reserve room for the 16-byte AES-256-GCM tag up front so sealing never reallocates.
+    let mut padded = Vec::with_capacity(target.saturating_add(AES_256_GCM.tag_len()));
     padded.extend_from_slice(plaintext);
     padded.push(0x80);
     padded.resize(target, 0x00);
@@ -162,12 +163,27 @@ pub fn seal_secret_envelope(
         secret: secret.to_owned(),
         dest: dest.clone(),
     };
-    let json_res = serde_json::to_vec(&payload);
+    // Pre-allocate worst-case escaped JSON capacity so serde_json never reallocates
+    // and abandons an unzeroized heap copy of `payload.secret`.
+    let est_cap = 256usize
+        .saturating_add(secret.len().saturating_mul(6))
+        .saturating_add(
+            dest.engine
+                .len()
+                .saturating_add(dest.host.len())
+                .saturating_add(dest.user.len())
+                .saturating_add(dest.database.len())
+                .saturating_add(dest.tls.len())
+                .saturating_add(dest.ssh_route.len())
+                .saturating_mul(6),
+        );
+    let mut plain_json = Zeroizing::new(Vec::with_capacity(est_cap));
+    let json_res = serde_json::to_writer(&mut *plain_json, &payload);
     payload.secret.zeroize();
-    let mut plain_json = json_res
+    json_res
         .map_err(|_| QbError::new(ErrorCode::CryptoFailed, "failed to encode envelope payload"))?;
     let pad_res = pad_iso7816_bucket(&plain_json);
-    plain_json.zeroize();
+    drop(plain_json);
     let mut padded = pad_res?;
 
     let mut nonce_bytes = [0u8; 12];
@@ -204,20 +220,21 @@ pub fn seal_secret_envelope(
         }
     };
     let key = LessSafeKey::new(unbound);
-    if key
-        .seal_in_place_append_tag(
-            Nonce::assume_unique_for_key(nonce_bytes),
-            Aad::from(&aad),
-            &mut padded,
-        )
-        .is_err()
-    {
-        padded.zeroize();
-        return Err(QbError::new(
-            ErrorCode::CryptoFailed,
-            "envelope AES-256-GCM seal failed",
-        ));
-    }
+    let tag = match key.seal_in_place_separate_tag(
+        Nonce::assume_unique_for_key(nonce_bytes),
+        Aad::from(&aad),
+        &mut padded,
+    ) {
+        Ok(t) => t,
+        Err(_) => {
+            padded.zeroize();
+            return Err(QbError::new(
+                ErrorCode::CryptoFailed,
+                "envelope AES-256-GCM seal failed",
+            ));
+        }
+    };
+    padded.extend_from_slice(tag.as_ref());
 
     Ok(SealedSecretEnvelope {
         suite: crate::SUITE_ID.to_owned(),
@@ -327,21 +344,23 @@ pub fn wrap_key_ring_link(
         .map_err(|_| QbError::new(ErrorCode::CryptoFailed, "key ring AES init failed"))?;
     let key = LessSafeKey::new(unbound);
 
-    let mut buf = prev_key.expose().to_vec();
-    if key
-        .seal_in_place_append_tag(
-            Nonce::assume_unique_for_key(nonce_bytes),
-            Aad::from(&aad),
-            &mut buf,
-        )
-        .is_err()
-    {
-        buf.zeroize();
-        return Err(QbError::new(
-            ErrorCode::CryptoFailed,
-            "key ring wrap failed",
-        ));
-    }
+    let mut buf = Vec::with_capacity(32 + AES_256_GCM.tag_len());
+    buf.extend_from_slice(prev_key.expose());
+    let tag = match key.seal_in_place_separate_tag(
+        Nonce::assume_unique_for_key(nonce_bytes),
+        Aad::from(&aad),
+        &mut buf,
+    ) {
+        Ok(t) => t,
+        Err(_) => {
+            buf.zeroize();
+            return Err(QbError::new(
+                ErrorCode::CryptoFailed,
+                "key ring wrap failed",
+            ));
+        }
+    };
+    buf.extend_from_slice(tag.as_ref());
     let mut out = Vec::with_capacity(12 + buf.len());
     out.extend_from_slice(&nonce_bytes);
     out.extend_from_slice(&buf);

@@ -791,6 +791,9 @@ type RevokeCurrentKeyDeviceParams struct {
 type ListSyncScopesParams struct {
 	// IfNoneMatch ETag from the previous /v2/sync/scopes response for idle 304 checks
 	IfNoneMatch *string `json:"If-None-Match,omitempty"`
+
+	// DPoP Optional Ed25519 DPoP proof (RFC 9449) to scope per-device stopped state to the calling device.
+	DPoP *string `json:"DPoP,omitempty"`
 }
 
 // PullSyncChangesParams defines parameters for PullSyncChanges.
@@ -1703,6 +1706,25 @@ func (siw *ServerInterfaceWrapper) ListSyncScopes(w http.ResponseWriter, r *http
 		}
 
 		params.IfNoneMatch = &IfNoneMatch
+
+	}
+
+	// ------------- Optional header parameter "DPoP" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("DPoP")]; found {
+		var DPoP string
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "DPoP", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "DPoP", valueList[0], &DPoP, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "DPoP", Err: err})
+			return
+		}
+
+		params.DPoP = &DPoP
 
 	}
 

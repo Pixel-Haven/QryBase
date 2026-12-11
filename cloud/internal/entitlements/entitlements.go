@@ -63,7 +63,11 @@ func New(cfg config.Config, devSvc *devices.Service, billingProv billing.Provide
 		return nil, errors.New("invalid Ed25519 signing private key")
 	}
 	if billingProv == nil {
-		billingProv = billing.DisabledProvider{}
+		if cfg.BillingEnabled() {
+			billingProv = billing.SaasCatalogProvider{}
+		} else {
+			billingProv = billing.DisabledProvider{}
+		}
 	}
 	return &Service{
 		cfg:     cfg,

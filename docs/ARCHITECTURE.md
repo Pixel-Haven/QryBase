@@ -2,7 +2,7 @@
 
 - **Product:** QryBase by PixelHaven (`https://qrybase.dev`)
 - **Codename:** Project Page0
-- **Core Stack:** Rust (`core/`) · Go + PostgreSQL 18 (`cloud/`) · Swift/AppKit/SwiftUI (`apple/`) · Rust/GTK 4/libadwaita (`linux/`) · C#/WinUI 3/Direct2D (`windows/`) · TypeScript/Web (`web/`)
+- **Core Stack:** Rust (`core/`) · Go + PostgreSQL 18 (`cloud/`) · Swift/AppKit/SwiftUI (`apple/`) · Rust/GTK 4/libadwaita (`linux/`) · C#/WinUI 3/Direct2D (`windows/`) · HTML/CSS/JS (`web/`)
 
 ---
 
@@ -23,16 +23,15 @@ flowchart TB
 
     subgraph Bridge["FFI & Performance Seam"]
         UNIFFI["UniFFI Async API\n(Sessions, Account, Sync, AI, MCP, Pro Tools)"]
-        CABI["Zero-Copy C Grid & Editor ABI\n(window_abi: Virtual Viewport Fetch + UTF-16 SQL Tokens)"]
+        CABI["Zero-Copy C Grid & Editor ABI\n(qb-ffi: Virtual Viewport Fetch + Typed FFI Sessions)"]
     end
 
     subgraph Core["core/ — Clean-Room Rust Workspace (qrybase-core)"]
-        DOMAIN["qb-core\n(Domain Models, Driver Trait, Error Codes, Keymaps, UI States)"]
-        TRANS["qb-net & qb-ssh\n(Happy Eyeballs TCP, rustls/aws-lc-rs, OpenSSH & In-Process russh)"]
-        DRV["drivers/* + Plugin ABI\n(PG, MySQL, SQLite, DuckDB, MSSQL, ClickHouse, Redis, Mongo, Cassandra)"]
-        SQL["qb-sql & qb-session\n(Dialect Lexer, Script Splitter, Formatter, Completion, Safe Mode, Pools)"]
-        PRO["qb-compare · qb-rewind · qb-insights · qb-export · qb-foreign-import"]
-        STORE["qb-storage & qb-records\n(Connections, SQLite WAL History/Saved Queries, Canonical Record Merge)"]
+        DOMAIN["qb-core\n(Domain Models, Driver/Transport Specs, Error Codes, Keymaps)"]
+        DRV["drivers/* + Plugin ABI\n(PG, SQLite, Redis + Ed25519 Tier-2 Plugin ABI)"]
+        SQL["qb-sql & qb-session\n(Dialect Lexer, Script Splitter, Formatter, Completion, Safe Mode, Staged Diff)"]
+        PRO["qb-compare · qb-export · qb-foreign-import"]
+        STORE["qb-storage & qb-records\n(Connections, SQLite WAL History/Data Rewind/Insights, Canonical Record Merge)"]
         SYNC["qb-keys (Suite qb1) · qb-cloud-api · qb-account · qb-sync"]
         EXT["qb-ai · qb-mcp · qb-cli"]
     end
@@ -44,8 +43,8 @@ flowchart TB
     MAC & IOS & WIN --> UNIFFI & CABI
     LIN --> DOMAIN & SQL & PRO & SYNC & EXT
     UNIFFI & CABI --> DOMAIN & SQL & PRO & SYNC & EXT
-    SQL --> DRV & TRANS
-    DRV --> TRANS
+    SQL --> DRV & DOMAIN
+    DRV --> DOMAIN
     SYNC -->|"HTTPS /v2 + Bearer + DPoP"| API
 ```
 
@@ -57,48 +56,40 @@ flowchart TB
 QryBase/
 ├── AGENTS.md
 ├── README.md
-├── Cargo.toml                    # Root Rust workspace (core/crates/* + linux/crates/*)
+├── Cargo.toml                    # Root Rust workspace (core/crates/*; linux/ has its own GTK4 workspace)
 ├── brand/
-│   └── mockups/                  # Approved visual assets & SVG/icon masters
+│   ├── icons/                    # Concept B SVG masters & generated platform icons (.icns/.ico/AppIcon)
+│   └── mockups/                  # Approved visual identity & 1:1 TablePlus UI mockups
 ├── docs/                         # Specifications (PRD, Architecture, Cloud/Sync, Design, Roadmap)
 ├── core/
 │   ├── openapi/v2.openapi.json   # Canonical /v2 API contract shared with cloud/
 │   └── crates/
-│       ├── qb-core/              # Zero workspace deps: traits, types, keymaps, Safe Mode rules
-│       ├── qb-net/               # RFC 8305 Happy Eyeballs TCP, rustls (aws-lc-rs), Unix sockets
-│       ├── qb-ssh/               # System OpenSSH multiplexer + in-process russh + agent/TOTP
+│       ├── qb-core/              # Zero workspace deps: domain models, TransportSpec, keymaps, Safe Mode rules
 │       ├── qb-sql/               # Per-dialect lexer, statement/batch splitter, formatter, completion
-│       ├── qb-storage/           # Atomic safe writes (0600+fsync+rename), connections, SQLite WAL
-│       ├── qb-session/           # Connection pools, health monitor, streaming ResultSink, ByteLimitSink
-│       ├── qb-export/            # Streaming CSV/TSV/JSON/JSONL/SQL/MD/HTML/XLSX/Parquet + dump/import
+│       ├── qb-storage/           # Atomic safe writes (0600+fsync+rename), SQLite WAL history, Data Rewind & Query Insights
+│       ├── qb-session/           # Primary-Key staged diff ledger, SQL Preview, Filter Bar builder, ByteLimitSink
+│       ├── qb-export/            # Streaming CSV/TSV/JSON/JSONL/SQL INSERT/Markdown/HTML exporters
 │       ├── qb-compare/           # Schema & data diff engine + SQL migration planner
-│       ├── qb-rewind/            # Local transactional row-change journal & rollback planner
-│       ├── qb-insights/          # Local query execution stats, regression detector, EXPLAIN parser
 │       ├── qb-foreign-import/    # TablePlus (Connections.plist), Sequel Ace, DBeaver, DataGrip importers
 │       ├── qb-records/           # Canonical synced record IDs, wire schemas, field approval classes, 3-way merge
 │       ├── qb-keys/              # Zero-I/O Suite qb1 E2EE (HPKE X25519, Ed25519, DPoP, SAS, QR)
 │       ├── qb-cloud-api/         # Generated /v2 HTTP client + RFC 9457 Problem Details + 429 Retry-After
 │       ├── qb-account/           # OAuth2 PKCE, device registration, Ed25519 entitlement/license gate, shares
-│       ├── qb-sync/              # Unified sync engine (QryBase Sync + CloudKit) & Team Library host
+│       ├── qb-sync/              # Unified sync engine (QryBase Sync) & Team Library host
 │       ├── qb-ai/                # BYOK provider protocols (Anthropic, OpenAI, Gemini, Ollama) + model catalog
 │       ├── qb-mcp/               # Local authenticated MCP server + write-approval host callback
+│       ├── qb-plugin-abi/        # Ed25519-signed Tier-2 driver plugin catalog & RPC framing
 │       ├── qb-cli/               # `qrybase` CLI talking to local MCP server or direct headless runs
-│       ├── qb-ffi/               # UniFFI + C ABI (`window_abi`) compiled to XCFramework & Windows DLL
+│       ├── qb-ffi/               # Static/dynamic C ABI (`include/qrybase_ffi.h`, `src/lib.rs`) for Apple & Windows
 │       └── drivers/
-│           ├── postgres/         # PostgreSQL, CockroachDB, Neon, Supabase, Aurora PG
-│           ├── mysql/            # MySQL, MariaDB, TiDB, PlanetScale
-│           ├── sqlite/           # Bundled SQLite + LibSQL/Turso
-│           ├── duckdb/           # Bundled DuckDB + JSON/Parquet
-│           ├── mssql/            # SQL Server (TDS 8.0, Kerberos/NTLM/Entra)
-│           ├── clickhouse/       # ClickHouse streaming HTTP/TLS
-│           ├── cassandra/        # Cassandra & ScyllaDB (CQL)
-│           ├── redis/            # Redis & Valkey (Key-Value model)
-│           └── mongodb/          # MongoDB (BSON 3 Document model)
+│           ├── postgres/         # PostgreSQL, CockroachDB, Neon, Supabase, Aurora PG (TLS/SCRAM-SHA-256)
+│           ├── sqlite/           # Bundled SQLite + WAL
+│           └── redis/            # Redis & Valkey (RESP2/RESP3 + TLS Key-Value model)
 ├── cloud/                        # Go + PostgreSQL 18 modular monolith (see CLOUD_AND_SYNC_SPEC.md)
-├── apple/                        # Xcode project: QryBase (macOS) + QryBaseMobile (iOS/iPadOS)
-├── linux/                        # GTK 4 + libadwaita Rust app (`linux/crates/app`, `platform`)
-├── windows/                      # C# WinUI 3 Native AOT solution (`QryBase.slnx`)
-└── web/                          # qrybase.dev landing/docs + share.qrybase.dev snapshot viewer
+├── apple/                        # SwiftPM package (`Package.swift`): QryBaseKit, QryBaseMac, QryBaseMobile
+├── linux/                        # GTK 4 + libadwaita Rust app (`linux/crates/app`)
+├── windows/                      # C# WinUI 3 Native AOT solution (`QryBase.slnx`, `QryBase.App`)
+└── web/                          # qrybase.dev landing/docs, account portal & share.qrybase.dev viewer
 ```
 
 ---
@@ -106,11 +97,11 @@ QryBase/
 ## 3. Strict Rust Crate Dependency Rules
 
 Enforced in CI via `cargo-deny` and workspace review:
-1. **`qb-core` depends on NO other workspace crate.** Pure domain models, `DatabaseDriver` trait, `DriverCapabilities`, `DataModel` (`Sql` | `KeyValue` | `Document`), `SafeModeLevel`, `ErrorCode`, and `KeymapPreset`.
-2. **Drivers never depend on each other, on `qb-session`, or on `qb-ssh`.** Every network driver receives an abstract `Transport` (`DirectTcp` | `UnixSocket` | `SshForward` | `InProcessSsh`) so SSH jump hosts and TLS verification work uniformly across all engines.
+1. **`qb-core` depends on NO other workspace crate.** Pure domain models, driver/transport specs (`TransportSpec`, `DriverCapabilities`, `QueryRequest`), `DataModel` (`Sql` | `KeyValue` | `Document`), `SafeModeLevel`, `ErrorCode`, and `KeymapPreset`.
+2. **Drivers never depend on each other or on `qb-session`.** Every network driver receives a `TransportSpec` (`DirectTcp` | `UnixSocket` | `SshForward` | `InProcessSsh`) so SSH jump hosts and TLS verification work uniformly across all engines.
 3. **`qb-keys` does ZERO I/O.** No `tokio`, no network, no filesystem, no SQLite—pure deterministic cryptography over `aws-lc-rs` so every primitive is fuzz-tested and KAT-verified.
 4. **No GUI toolkit in `core/`.** Screen states, counts, pending-change badges, and error codes cross the boundary as typed enums/structs; each native shell renders localized UI chrome.
-5. **Single TLS Crypto Provider (`aws-lc-rs`).** Every driver, HTTP client, SSH transport, and crypto primitive routes through `rustls` + `aws-lc-rs` + `rustls-platform-verifier` (eliminating OpenSSL/ring bloat and respecting corporate root CAs).
+5. **Single TLS Crypto Provider (`aws-lc-rs`).** Every driver, HTTP client, SSH transport, and crypto primitive routes through `rustls` + `aws-lc-rs` + `rustls-native-certs` (eliminating OpenSSL/ring bloat and respecting corporate root CAs).
 
 ---
 
@@ -118,19 +109,19 @@ Enforced in CI via `cargo-deny` and workspace review:
 
 To achieve TablePlus-grade 120 FPS scrolling over massive tables across Swift, GTK, and WinUI 3:
 
-### 4.1 Typed Column Lanes & Spill-to-Disk Result Sets
-- Drivers stream batches into a `ResultSink` as **columnar typed lanes** (Int64, Float64, Decimal, UTF-8 String, Bool, Timestamp, JSON, Binary, Null bitmap) rather than heap-allocating boxed enums per cell.
-- `ByteLimitSink` caps in-memory result size; oversized results spill cleanly to a temporary file mapped read-only via `memmap2` so the app never OOMs on an accidental `SELECT * FROM huge_table`.
+### 4.1 Typed Column Lanes & Bounded Result Sets
+- Drivers stream batches into a `ColumnarResultSet` as **columnar typed lanes** (Int64, Float64, Decimal, UTF-8 String, Bool, Timestamp, JSON, Binary, Null bitmap) rather than heap-allocating boxed enums per cell.
+- `ByteLimitSink` enforces a strict in-memory byte ceiling and truncates cleanly (`truncated = true`) when exceeded so the app never OOMs on an accidental `SELECT * FROM huge_table` (with optional disk-backed spilling planned for future large-table streaming).
 - In-memory column sorting runs off the UI thread and honors cancellation tokens.
 
-### 4.2 Zero-Copy C Grid & Syntax ABI (`qb-ffi/src/window_abi.rs`)
-- **Why C ABI alongside UniFFI:** Passing 50,000 grid cells through serialized UniFFI structs causes GC/ARC churn. Instead, `qb-ffi` exposes a tiny flat C ABI (`qb_cursor_fetch_viewport`) that packs only the **visible viewport window** (e.g., rows `120..165`, cols `0..12`) into a contiguous byte buffer (cell kind byte + raw UTF-8 slice + staged-diff state tag).
-- Similarly, `qb_sql_highlight_tokens` and `qb_script_statements` accept UTF-16/UTF-8 editor buffers and return flat token offset spans for native AppKit `NSTextStorage`, Direct2D `IDWriteTextLayout`, and `GtkSourceView`.
+### 4.2 Zero-Copy C Grid & Syntax ABI (`qb-ffi/src/lib.rs`)
+- **Why C ABI alongside UniFFI:** Passing 50,000 grid cells through serialized UniFFI structs causes GC/ARC churn. Instead, `qb-ffi` exposes a compact flat C ABI (`qb_cursor_fetch_viewport_json`) that fetches only the **visible viewport window** (e.g., rows `120..165`) on demand from the active cursor.
+- Similarly, `qb_sql_highlight_tokens_json` and `qb_sql_split_statements_json` accept UTF-8 editor buffers and return flat token/statement spans for native AppKit `NSTextStorage`, Direct2D `IDWriteTextLayout`, and `GtkSourceView`.
 
 ### 4.3 Staged Diff & Primary-Key Change Tracker (`qb-session`)
 - Every table grid maintains an in-memory **Pending Change Ledger** keyed by Primary Key (or rowid/CTID fallback) so staged edits survive client/server sorting, filtering, and page navigation.
 - Tracks 4 explicit cell/row states consumed directly by the UI: `Clean`, `Modified(old, new)`, `Deleted`, `Inserted`.
-- Generates a deterministic, dialect-escaped **SQL Preview** (`👁`) before executing inside a single atomic transaction on `Commit (⌘S)`, recording committed deltas into `qb-rewind` for one-click Data Rewind.
+- Generates a deterministic, dialect-escaped **SQL Preview** (`👁`) before executing inside a single atomic transaction on `Commit (⌘S)`, recording committed deltas into `qb-storage`'s local Data Rewind journal for one-click Data Rewind.
 
 ---
 

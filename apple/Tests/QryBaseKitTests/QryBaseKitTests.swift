@@ -161,12 +161,16 @@ final class QryBaseKitTests: XCTestCase {
         state.openTableTab("users")
 
         // Safe Mode MUST intercept destructive raw SQL on guarded connection,
-        // and approving Run Current must NOT overwrite multi-statement sqlText!
+        // require biometric verification on require_biometric, and NOT overwrite multi-statement sqlText!
         let multiScript = "DELETE FROM users WHERE id = 'nonexistent';\nSELECT 1;"
         state.sqlText = multiScript
         state.runFirstStatementSQL()
         XCTAssertTrue(state.showRawSQLSafeModeModal)
-        state.confirmPendingRawSQL()
+        state.confirmPendingRawSQL(biometricVerified: false)
+        XCTAssertTrue(state.showRawSQLSafeModeModal, "Guarded require_biometric must reject unverified confirmPendingRawSQL()")
+        XCTAssertTrue(state.isErrorStatus)
+        state.confirmPendingRawSQL(biometricVerified: true)
+        XCTAssertFalse(state.showRawSQLSafeModeModal)
         XCTAssertEqual(state.sqlText, multiScript)
 
         state.sqlText = "DELETE FROM users;"
@@ -213,9 +217,11 @@ final class QryBaseKitTests: XCTestCase {
         // Unsupported engine URL import MUST throw instead of silently falling back to SQLite!
         XCTAssertThrowsError(try state.importURLString("mysql://root@127.0.0.1:3306/shop"))
 
-        // Import from URL + TablePlus plist
-        try state.importURLString("postgres://alice@127.0.0.1:5432/analytics", name: "Imported PG")
+        // Import from URL + TablePlus plist (verifying tls_ca_path / sslrootcert forwarding)
+        try state.importURLString("postgres://alice@127.0.0.1:5432/analytics?sslmode=verify-full&sslrootcert=/etc/ssl/acme-ca.pem", name: "Imported PG")
         XCTAssertEqual(state.connections.first?.name, "Imported PG")
+        XCTAssertEqual(state.connections.first?.tlsMode, "verify_full")
+        XCTAssertEqual(state.connections.first?.tlsCaPath, "/etc/ssl/acme-ca.pem")
 
         // Generate SQL backup (with CREATE TABLE DDL + INSERTs) and restore cleanly into empty :memory: DB
         let backup = try state.generateSQLBackup(for: prodDemo)
@@ -240,15 +246,54 @@ final class QryBaseKitTests: XCTestCase {
         XCTAssertEqual(restoreState.currentRows.count, 6)
         restoreState.closeActiveSession()
 
-        // Theme toggle & strict server origin validation
+        // Theme toggle & strict server origin validation (including IPv6 loopback & public IPv6!)
         XCTAssertTrue(state.theme.isDark)
         state.isDarkMode = false
         XCTAssertFalse(state.theme.isDark)
         XCTAssertEqual(QryBaseAppState.validateServerOrigin("https://qrybase.acme.internal/"), "https://qrybase.acme.internal")
+        XCTAssertEqual(QryBaseAppState.validateServerOrigin("https://qrybase.acme.internal:443"), "https://qrybase.acme.internal")
         XCTAssertEqual(QryBaseAppState.validateServerOrigin("http://127.0.0.1:8080"), "http://127.0.0.1:8080")
+        XCTAssertEqual(QryBaseAppState.validateServerOrigin("http://localhost:80"), "http://localhost")
+        XCTAssertEqual(QryBaseAppState.validateServerOrigin("http://[::1]:8080"), "http://[::1]:8080")
+        XCTAssertEqual(QryBaseAppState.validateServerOrigin("https://[2001:db8::1]:8443"), "https://[2001:db8::1]:8443")
+        XCTAssertNil(QryBaseAppState.validateServerOrigin("http://[2001:db8::1]:8080"))
         XCTAssertNil(QryBaseAppState.validateServerOrigin("http://localhost.evil.com"))
+        XCTAssertNil(QryBaseAppState.validateServerOrigin("https://127.0.0.%31"))
+        XCTAssertNil(QryBaseAppState.validateServerOrigin("https://qrybase.acme.internal:0"))
         XCTAssertNil(QryBaseAppState.validateServerOrigin("javascript:alert(1)"))
         XCTAssertNil(QryBaseAppState.validateServerOrigin("https://qrybase.acme.internal/v2"))
+
+        // Non-ASCII UTF-8 primary key staged edit & delete MUST align across Rust <-> Swift pk_key!
+        let utf8State = QryBaseAppState(persistToDisk: false)
+        let utf8Conn = SavedConnectionItem(
+            name: "UTF-8 PK Test",
+            engine: .sqlite,
+            environment: .local,
+            subtitle: ":memory:",
+            database: "utf8",
+            sqlitePath: ":memory:",
+            safeMode: "off"
+        )
+        utf8State.openConnection(utf8Conn, seedDemoIfMemory: false)
+        utf8State.sqlText = "CREATE TABLE tags (slug TEXT PRIMARY KEY, label TEXT); INSERT INTO tags VALUES ('café', 'coffee');"
+        utf8State.runCurrentSQL()
+        utf8State.openTableTab("tags")
+        XCTAssertEqual(utf8State.currentRows.count, 1)
+        utf8State.stageCellEdit(rowIndex: 0, colIndex: 1, newValue: "espresso")
+        XCTAssertEqual(utf8State.pendingCount, 1)
+        XCTAssertEqual(utf8State.stagedCells[StagedCellKey(rowIndex: 0, colName: "label")], "espresso", "UTF-8 PK staged edit must align with row 0")
+        utf8State.confirmCommitStaged()
+        XCTAssertEqual(utf8State.currentRows[0][1].text, "espresso")
+        // Running SQL must populate sqlRows without contaminating table currentRows!
+        utf8State.openSqlTab(withSQL: "SELECT 42 AS answer;")
+        utf8State.runCurrentSQL()
+        XCTAssertEqual(utf8State.sqlRows.first?.first?.text, "42")
+        XCTAssertEqual(utf8State.currentRows[0][1].text, "espresso")
+        // Failed loadTableData must clear currentRows (preventing staging against stale rows)
+        utf8State.openTableTab("nonexistent_table_xyz")
+        XCTAssertTrue(utf8State.isErrorStatus)
+        XCTAssertTrue(utf8State.currentRows.isEmpty)
+        utf8State.closeActiveSession()
 
         state.closeActiveSession()
         XCTAssertEqual(state.sessionHandle, 0)
@@ -456,7 +501,7 @@ final class QryBaseKitTests: XCTestCase {
 
             state.sqlText = "GET qrybase:live_test"
             state.runCurrentSQL(bypassSafeMode: true)
-            XCTAssertEqual(state.currentRows.first?.first?.text, "hello redis world")
+            XCTAssertEqual(state.sqlRows.first?.first?.text, "hello redis world")
 
             // Scan keys table in db0
             state.openTableTab("keys")

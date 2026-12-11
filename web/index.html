@@ -61,7 +61,7 @@
               <button class="seg-btn" data-env="local" type="button">LOCAL</button>
             </div>
           </div>
-          <div style="display:flex;align-items:center;gap:8px;">
+          <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;">
             <button id="demo-preview-sql" class="btn btn-sm" type="button">Preview Staged SQL (👁)</button>
             <span id="demo-safe-pill" class="badge badge-danger mono">Safe Mode: GUARDED</span>
           </div>
@@ -75,11 +75,11 @@
               <span class="wb-dot" style="background:#D97706;"></span>
               <span class="wb-dot" style="background:#22C55E;"></span>
             </div>
-            <span class="mono" style="font-size:11px;color:var(--qb-muted);">◧ 🛡 ✕ 👁 ✓2 · SQL</span>
+            <span class="mono wb-toolbar-icons" style="font-size:11px;color:var(--qb-muted);">◧ 🛡 ✕ 👁 ✓2 · SQL</span>
             <div id="wb-env-banner" class="wb-banner env-production mono">
               PRODUCTION | Pg : TLSv1.3 : PixelHaven Prod : billing : users
             </div>
-            <span class="mono" style="font-size:11px;color:var(--qb-muted);">↻ ⌘P ◨</span>
+            <span class="mono wb-toolbar-icons" style="font-size:11px;color:var(--qb-muted);">↻ ⌘P ◨</span>
           </div>
 
           <!-- Zones 2-5 -->
@@ -142,28 +142,30 @@
                 </table>
               </div>
 
-              <div id="wb-view-sql" style="display:none;flex:1;flex-direction:column;">
+              <div id="wb-view-sql" style="display:none;flex:1;flex-direction:column;min-width:0;">
                 <pre id="demo-sql-editor" class="code-box mono" style="border:0;border-radius:0;flex:1;background:var(--qb-canvas);">SELECT u.email, count(o.id) AS orders, sum(o.total_cents) AS revenue
 FROM users u
 JOIN orders o ON o.customer_id = u.id
 WHERE o.status = 'paid'
 GROUP BY u.email
 ORDER BY revenue DESC;</pre>
-                <div style="background:var(--qb-toolbar);border-top:1px solid var(--qb-border);border-bottom:1px solid var(--qb-border);padding:6px 10px;display:flex;justify-content:space-between;align-items:center;">
+                <div style="background:var(--qb-toolbar);border-top:1px solid var(--qb-border);border-bottom:1px solid var(--qb-border);padding:6px 10px;display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:6px;">
                   <span id="demo-sql-status" class="mono" style="font-size:11px;color:var(--qb-muted);">3 rows in 1.2 ms · Safe Mode active</span>
                   <div style="display:flex;gap:6px;">
                     <button id="demo-beautify" class="btn btn-sm" type="button">Beautify ⌘I</button>
                     <button id="demo-run-sql" class="btn btn-sm btn-primary" type="button">Run Current ⌘↩</button>
                   </div>
                 </div>
-                <table class="qb-grid">
-                  <thead><tr><th>#</th><th>email</th><th>orders</th><th>revenue</th></tr></thead>
-                  <tbody>
-                    <tr><td class="null">1</td><td>maya@pixelhaven.dev</td><td>12</td><td>184200</td></tr>
-                    <tr><td class="null">2</td><td>liam@pixelhaven.dev</td><td>7</td><td>96500</td></tr>
-                    <tr><td class="null">3</td><td>sora@pixelhaven.dev</td><td>4</td><td>54000</td></tr>
-                  </tbody>
-                </table>
+                <div style="overflow-x:auto;">
+                  <table class="qb-grid">
+                    <thead><tr><th>#</th><th>email</th><th>orders</th><th>revenue</th></tr></thead>
+                    <tbody>
+                      <tr><td class="null">1</td><td>maya@pixelhaven.dev</td><td>12</td><td>184200</td></tr>
+                      <tr><td class="null">2</td><td>liam@pixelhaven.dev</td><td>7</td><td>96500</td></tr>
+                      <tr><td class="null">3</td><td>sora@pixelhaven.dev</td><td>4</td><td>54000</td></tr>
+                    </tbody>
+                  </table>
+                </div>
               </div>
 
               <div class="wb-footer mono">

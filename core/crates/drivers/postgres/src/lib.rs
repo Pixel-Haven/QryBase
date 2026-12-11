@@ -68,9 +68,95 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AsyncWrite for RustlsPgStream<S> {
     }
 }
 
+/// Compute RFC 5929 §4.1 `tls-server-end-point` channel binding hash for a DER-encoded X.509 leaf cert.
+/// Uses SHA-384/SHA-512 when the cert's signature algorithm uses SHA-384/SHA-512, and SHA-256 otherwise.
+fn compute_tls_server_end_point(cert_der: &[u8]) -> Vec<u8> {
+    let alg = select_rfc5929_hash_alg(cert_der);
+    aws_lc_rs::digest::digest(alg, cert_der).as_ref().to_vec()
+}
+
+fn read_der_tlv(data: &[u8]) -> Option<(u8, &[u8], &[u8])> {
+    let tag = *data.first()?;
+    let b1 = *data.get(1)?;
+    let (len, hdr_len) = if b1 & 0x80 == 0 {
+        (usize::from(b1), 2usize)
+    } else {
+        let count = usize::from(b1 & 0x7F);
+        if count == 0 || count > 4 || data.len() < 2 + count {
+            return None;
+        }
+        let mut l = 0usize;
+        for &b in &data[2..2 + count] {
+            l = (l << 8) | usize::from(b);
+        }
+        (l, 2 + count)
+    };
+    let end = hdr_len.checked_add(len)?;
+    if end > data.len() {
+        return None;
+    }
+    Some((tag, &data[hdr_len..end], &data[end..]))
+}
+
+fn select_rfc5929_hash_alg(cert_der: &[u8]) -> &'static aws_lc_rs::digest::Algorithm {
+    // Certificate ::= SEQUENCE { tbsCertificate, signatureAlgorithm, signatureValue }
+    let Some((0x30, cert_body, _)) = read_der_tlv(cert_der) else {
+        return &aws_lc_rs::digest::SHA256;
+    };
+    let Some((_, _, after_tbs)) = read_der_tlv(cert_body) else {
+        return &aws_lc_rs::digest::SHA256;
+    };
+    let Some((0x30, sig_alg_body, _)) = read_der_tlv(after_tbs) else {
+        return &aws_lc_rs::digest::SHA256;
+    };
+    let Some((0x06, oid, params)) = read_der_tlv(sig_alg_body) else {
+        return &aws_lc_rs::digest::SHA256;
+    };
+    // RSA-SHA384 (1.2.840.113549.1.1.12), ECDSA-SHA384 (1.2.840.10045.4.3.3)
+    const RSA_SHA384: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0c];
+    const ECDSA_SHA384: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x03];
+    // RSA-SHA512 (1.2.840.113549.1.1.13), ECDSA-SHA512 (1.2.840.10045.4.3.4)
+    const RSA_SHA512: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0d];
+    const ECDSA_SHA512: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x04];
+    // RSASSA-PSS (1.2.840.113549.1.1.10) with digest OID inside params
+    const RSASSA_PSS: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0a];
+    const HASH_SHA384: &[u8] = &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x02];
+    const HASH_SHA512: &[u8] = &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x03];
+
+    if oid == RSA_SHA384 || oid == ECDSA_SHA384 {
+        &aws_lc_rs::digest::SHA384
+    } else if oid == RSA_SHA512 || oid == ECDSA_SHA512 {
+        &aws_lc_rs::digest::SHA512
+    } else if oid == RSASSA_PSS {
+        // RFC 4055: RSASSA-PSS-params ::= SEQUENCE { [0] hashAlgorithm DEFAULT sha1, ... }
+        // Inspect ONLY explicit [0] hashAlgorithm (tag 0xA0) so MGF1 OIDs never confuse the hash.
+        if let Some((0x30, pss_body, _)) = read_der_tlv(params)
+            && let Some((0xA0, hash_alg_ctx, _)) = read_der_tlv(pss_body)
+            && let Some((0x30, hash_alg_seq, _)) = read_der_tlv(hash_alg_ctx)
+            && let Some((0x06, hash_oid, _)) = read_der_tlv(hash_alg_seq)
+        {
+            if hash_oid == HASH_SHA512 {
+                return &aws_lc_rs::digest::SHA512;
+            }
+            if hash_oid == HASH_SHA384 {
+                return &aws_lc_rs::digest::SHA384;
+            }
+        }
+        &aws_lc_rs::digest::SHA256
+    } else {
+        &aws_lc_rs::digest::SHA256
+    }
+}
+
 impl<S: AsyncRead + AsyncWrite + Unpin> TlsStream for RustlsPgStream<S> {
     fn channel_binding(&self) -> ChannelBinding {
-        ChannelBinding::none()
+        let (_, conn) = self.0.get_ref();
+        match conn.peer_certificates().and_then(|certs| certs.first()) {
+            Some(leaf) => {
+                ChannelBinding::tls_server_end_point(compute_tls_server_end_point(leaf.as_ref()))
+            }
+            None => ChannelBinding::none(),
+        }
     }
 }
 
@@ -113,13 +199,66 @@ where
     }
 }
 
-fn build_rustls_client_config(ca_path: Option<&Path>) -> QbResult<Arc<rustls::ClientConfig>> {
-    let mut roots = rustls::RootCertStore::empty();
-    let native = rustls_native_certs::load_native_certs();
-    for cert in native.certs {
-        let _ = roots.add(cert);
+#[derive(Debug)]
+struct VerifyCaVerifier {
+    inner: Arc<rustls::client::WebPkiServerVerifier>,
+}
+
+impl rustls::client::danger::ServerCertVerifier for VerifyCaVerifier {
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        intermediates: &[CertificateDer<'_>],
+        server_name: &ServerName<'_>,
+        ocsp_response: &[u8],
+        now: rustls_pki_types::UnixTime,
+    ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+        match self.inner.verify_server_cert(
+            end_entity,
+            intermediates,
+            server_name,
+            ocsp_response,
+            now,
+        ) {
+            Ok(v) => Ok(v),
+            Err(rustls::Error::InvalidCertificate(
+                rustls::CertificateError::NotValidForName
+                | rustls::CertificateError::NotValidForNameContext { .. },
+            )) => Ok(rustls::client::danger::ServerCertVerified::assertion()),
+            Err(e) => Err(e),
+        }
     }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        self.inner.verify_tls12_signature(message, cert, dss)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        self.inner.verify_tls13_signature(message, cert, dss)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        self.inner.supported_verify_schemes()
+    }
+}
+
+fn build_rustls_client_config(
+    ca_path: Option<&Path>,
+    verify_hostname: bool,
+) -> QbResult<Arc<rustls::ClientConfig>> {
+    let mut roots = rustls::RootCertStore::empty();
     if let Some(path) = ca_path {
+        // Custom CA pinning: do NOT also trust OS root CAs when an explicit CA bundle is supplied.
         let pem = std::fs::read(path).map_err(|e| {
             QbError::new(
                 ErrorCode::TlsVerificationFailed,
@@ -148,13 +287,33 @@ fn build_rustls_client_config(ca_path: Option<&Path>) -> QbResult<Arc<rustls::Cl
                 "TLS CA PEM file contains no certificates",
             ));
         }
+    } else {
+        let native = rustls_native_certs::load_native_certs();
+        for cert in native.certs {
+            let _ = roots.add(cert);
+        }
     }
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-    let cfg = rustls::ClientConfig::builder_with_provider(provider)
+    let builder = rustls::ClientConfig::builder_with_provider(Arc::clone(&provider))
         .with_safe_default_protocol_versions()
-        .map_err(|e| QbError::new(ErrorCode::TlsVerificationFailed, format!("tls config: {e}")))?
-        .with_root_certificates(roots)
-        .with_no_client_auth();
+        .map_err(|e| QbError::new(ErrorCode::TlsVerificationFailed, format!("tls config: {e}")))?;
+    let cfg = if verify_hostname {
+        builder.with_root_certificates(roots).with_no_client_auth()
+    } else {
+        let inner =
+            rustls::client::WebPkiServerVerifier::builder_with_provider(Arc::new(roots), provider)
+                .build()
+                .map_err(|e| {
+                    QbError::new(
+                        ErrorCode::TlsVerificationFailed,
+                        format!("tls verify-ca verifier: {e}"),
+                    )
+                })?;
+        builder
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(VerifyCaVerifier { inner }))
+            .with_no_client_auth()
+    };
     Ok(Arc::new(cfg))
 }
 
@@ -165,28 +324,44 @@ fn classify_pg_error(e: &tokio_postgres::Error, context: &str, tls_required: boo
             ErrorCode::AuthenticationFailed
         } else if code_str == "42501" {
             ErrorCode::PermissionDenied
+        } else if code_str.starts_with("08") || matches!(code_str, "57P01" | "57P02" | "57P03") {
+            ErrorCode::TransportFailed
+        } else if matches!(code_str, "23505" | "40001" | "40P01") {
+            ErrorCode::Conflict
+        } else if code_str == "53300" {
+            ErrorCode::RateLimited
+        } else if code_str.starts_with("XX") {
+            ErrorCode::Internal
         } else {
             ErrorCode::InvalidArgument
         };
-        return QbError::new(code, format!("{context}: {e}"));
+        return QbError::new(code, format!("{context}: {db}"));
     }
-    if e.is_closed() {
-        return QbError::new(ErrorCode::TransportFailed, format!("{context}: {e}"));
+    let detail = match e.source() {
+        Some(src) => format!("{e}: {src}"),
+        None => e.to_string(),
+    };
+    let lower = detail.to_ascii_lowercase();
+    if lower.contains("authentication error") || lower.contains("password authentication") {
+        return QbError::new(
+            ErrorCode::AuthenticationFailed,
+            format!("{context}: {detail}"),
+        );
     }
-    let msg = e.to_string();
-    let lower = msg.to_ascii_lowercase();
-    if tls_required
-        && (lower.contains("tls")
-            || lower.contains("ssl")
-            || lower.contains("certificate")
-            || lower.contains("handshake"))
+    if lower.contains("error performing tls handshake")
+        || lower.contains("certificate")
+        || (tls_required
+            && (lower.contains("tls") || lower.contains("ssl") || lower.contains("handshake")))
     {
         return QbError::new(
             ErrorCode::TlsVerificationFailed,
-            format!("{context}: {msg}"),
+            format!("{context}: {detail}"),
         );
     }
-    QbError::new(ErrorCode::TransportFailed, format!("{context}: {msg}"))
+    if e.is_closed() {
+        return QbError::new(ErrorCode::TransportFailed, format!("{context}: {detail}"));
+    }
+    QbError::new(ErrorCode::TransportFailed, format!("{context}: {detail}"))
 }
 
 fn try_get_col<'a, T: FromSql<'a>>(row: &'a tokio_postgres::Row, idx: usize) -> QbResult<T> {
@@ -198,11 +373,45 @@ fn try_get_col<'a, T: FromSql<'a>>(row: &'a tokio_postgres::Row, idx: usize) -> 
     })
 }
 
+/// TLS-aware PostgreSQL query cancellation handle matching the active session's [`TlsMode`].
+#[derive(Clone)]
+pub struct PgCancelHandle {
+    token: CancelToken,
+    tls: Option<RustlsMakeTlsConnect>,
+}
+
+impl std::fmt::Debug for PgCancelHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PgCancelHandle")
+            .field("uses_tls", &self.tls.is_some())
+            .finish()
+    }
+}
+
+impl PgCancelHandle {
+    /// Send a PostgreSQL CancelRequest over the same TLS/plaintext transport policy as the session.
+    pub async fn cancel(&self) -> QbResult<()> {
+        match &self.tls {
+            Some(tls) => self
+                .token
+                .cancel_query(tls.clone())
+                .await
+                .map_err(|e| classify_pg_error(&e, "postgres TLS query cancel failed", true)),
+            None => self
+                .token
+                .cancel_query(NoTls)
+                .await
+                .map_err(|e| classify_pg_error(&e, "postgres query cancel failed", false)),
+        }
+    }
+}
+
 /// Active PostgreSQL database session.
 pub struct PostgresDriver {
     client: Client,
     server_version: String,
     database: String,
+    cancel_tls: Option<RustlsMakeTlsConnect>,
 }
 
 impl std::fmt::Debug for PostgresDriver {
@@ -248,7 +457,7 @@ impl PostgresDriver {
             cfg.password(pw);
         }
 
-        let client = match tls_mode {
+        let (client, cancel_tls) = match tls_mode {
             TlsMode::Disable => {
                 cfg.ssl_mode(SslMode::Disable);
                 let (client, connection) = cfg
@@ -258,33 +467,34 @@ impl PostgresDriver {
                 tokio::spawn(async move {
                     let _ = connection.await;
                 });
-                client
+                (client, None)
             }
             TlsMode::Prefer => {
                 cfg.ssl_mode(SslMode::Prefer);
-                let tls_cfg = build_rustls_client_config(tls_ca_path)?;
+                let tls_cfg = build_rustls_client_config(tls_ca_path, true)?;
                 let tls = RustlsMakeTlsConnect { config: tls_cfg };
                 let (client, connection) = cfg
-                    .connect(tls)
+                    .connect(tls.clone())
                     .await
                     .map_err(|e| classify_pg_error(&e, "postgres connect failed", false))?;
                 tokio::spawn(async move {
                     let _ = connection.await;
                 });
-                client
+                (client, Some(tls))
             }
             TlsMode::Require | TlsMode::VerifyCa | TlsMode::VerifyFull => {
                 cfg.ssl_mode(SslMode::Require);
-                let tls_cfg = build_rustls_client_config(tls_ca_path)?;
+                let verify_hostname = tls_mode != TlsMode::VerifyCa;
+                let tls_cfg = build_rustls_client_config(tls_ca_path, verify_hostname)?;
                 let tls = RustlsMakeTlsConnect { config: tls_cfg };
                 let (client, connection) = cfg
-                    .connect(tls)
+                    .connect(tls.clone())
                     .await
                     .map_err(|e| classify_pg_error(&e, "postgres TLS connect failed", true))?;
                 tokio::spawn(async move {
                     let _ = connection.await;
                 });
-                client
+                (client, Some(tls))
             }
         };
 
@@ -298,10 +508,21 @@ impl PostgresDriver {
             client,
             server_version,
             database: database.to_owned(),
+            cancel_tls,
         })
     }
 
-    /// Return a PostgreSQL query cancellation token (honoring `capabilities().supports_cancel`).
+    /// Return a TLS-aware PostgreSQL query cancellation handle (honoring `capabilities().supports_cancel`
+    /// and the connection's `TlsMode` + custom CA).
+    #[must_use]
+    pub fn cancel_handle(&self) -> PgCancelHandle {
+        PgCancelHandle {
+            token: self.client.cancel_token(),
+            tls: self.cancel_tls.clone(),
+        }
+    }
+
+    /// Return the raw PostgreSQL query cancellation token (prefer [`Self::cancel_handle`] for TLS sessions).
     #[must_use]
     pub fn cancel_token(&self) -> CancelToken {
         self.client.cancel_token()
@@ -340,7 +561,7 @@ impl PostgresDriver {
                 &[],
             )
             .await
-            .map_err(|e| QbError::new(ErrorCode::Internal, e.to_string()))?;
+            .map_err(|e| classify_pg_error(&e, "postgres metadata query failed", false))?;
 
         let mut out = Vec::with_capacity(rows.len());
         for row in rows {
@@ -395,7 +616,7 @@ impl PostgresDriver {
                 &[&schema_name],
             )
             .await
-            .map_err(|e| QbError::new(ErrorCode::Internal, e.to_string()))?;
+            .map_err(|e| classify_pg_error(&e, "postgres metadata query failed", false))?;
 
         let col_rows = self
             .client
@@ -423,7 +644,7 @@ impl PostgresDriver {
                 &[&schema_name],
             )
             .await
-            .map_err(|e| QbError::new(ErrorCode::Internal, e.to_string()))?;
+            .map_err(|e| classify_pg_error(&e, "postgres metadata query failed", false))?;
 
         let mut cols_by_table: BTreeMap<String, Vec<ColumnInfo>> = BTreeMap::new();
         for row in col_rows {
@@ -477,7 +698,7 @@ impl PostgresDriver {
                 &[&schema_name],
             )
             .await
-            .map_err(|e| QbError::new(ErrorCode::Internal, e.to_string()))?;
+            .map_err(|e| classify_pg_error(&e, "postgres metadata query failed", false))?;
 
         let mut fks_by_table: BTreeMap<String, Vec<ForeignKeyInfo>> = BTreeMap::new();
         for row in fk_rows {
@@ -697,6 +918,9 @@ impl PostgresDriver {
 }
 
 fn map_pg_type(ty: &Type) -> ColumnType {
+    if let tokio_postgres::types::Kind::Domain(inner) = ty.kind() {
+        return map_pg_type(inner);
+    }
     match *ty {
         Type::INT2 | Type::INT4 | Type::INT8 | Type::OID => ColumnType::Int64,
         Type::FLOAT4 | Type::FLOAT8 => ColumnType::Float64,
@@ -719,6 +943,9 @@ struct UniversalPgCell(CellValue);
 
 impl<'a> FromSql<'a> for UniversalPgCell {
     fn from_sql(ty: &Type, raw: &'a [u8]) -> Result<Self, Box<dyn Error + Sync + Send>> {
+        if let tokio_postgres::types::Kind::Domain(inner) = ty.kind() {
+            return Self::from_sql(inner, raw);
+        }
         let val = match *ty {
             Type::BOOL => CellValue::Bool(<bool as FromSql>::from_sql(ty, raw)?),
             Type::INT2 => CellValue::Int64(i64::from(<i16 as FromSql>::from_sql(ty, raw)?)),
@@ -759,13 +986,48 @@ impl<'a> FromSql<'a> for UniversalPgCell {
             Type::MACADDR8 => CellValue::Text(decode_pg_macaddr(raw, 8)?),
             Type::NUMERIC => CellValue::Decimal(decode_pg_numeric(raw)?),
             Type::INET | Type::CIDR => CellValue::Text(decode_pg_inet(raw)?),
+            Type::BIT | Type::VARBIT => CellValue::Text(decode_pg_bit(raw)?),
+            Type::PG_LSN => {
+                let bytes: [u8; 8] = raw
+                    .try_into()
+                    .map_err(|_| "invalid PostgreSQL PG_LSN payload length")?;
+                let v = u64::from_be_bytes(bytes);
+                CellValue::Text(format!("{:X}/{:X}", v >> 32, v & 0xFFFF_FFFF))
+            }
+            Type::TID => {
+                if raw.len() != 6 {
+                    return Err("invalid PostgreSQL TID payload length".into());
+                }
+                let blk = u32::from_be_bytes([raw[0], raw[1], raw[2], raw[3]]);
+                let off = u16::from_be_bytes([raw[4], raw[5]]);
+                CellValue::Text(format!("({blk},{off})"))
+            }
+            Type::XID | Type::CID => {
+                let bytes: [u8; 4] = raw
+                    .try_into()
+                    .map_err(|_| "invalid PostgreSQL XID/CID payload length")?;
+                CellValue::Int64(i64::from(u32::from_be_bytes(bytes)))
+            }
             _ if matches!(ty.kind(), tokio_postgres::types::Kind::Array(_)) => {
                 CellValue::Text(decode_pg_nd_array(ty, raw)?)
             }
-            _ => match std::str::from_utf8(raw) {
-                Ok(s) if !s.contains('\0') => CellValue::Text(s.to_owned()),
-                _ => CellValue::Binary(raw.to_vec()),
-            },
+            Type::TEXT | Type::VARCHAR | Type::BPCHAR | Type::NAME | Type::UNKNOWN | Type::XML => {
+                match std::str::from_utf8(raw) {
+                    Ok(s) => CellValue::Text(s.to_owned()),
+                    Err(_) => CellValue::Binary(raw.to_vec()),
+                }
+            }
+            _ if ty.name().eq_ignore_ascii_case("citext")
+                || matches!(ty.kind(), tokio_postgres::types::Kind::Enum(_)) =>
+            {
+                match std::str::from_utf8(raw) {
+                    Ok(s) => CellValue::Text(s.to_owned()),
+                    Err(_) => CellValue::Binary(raw.to_vec()),
+                }
+            }
+            // Any other binary-encoded built-in/extension type without a dedicated decoder stays
+            // lossless `CellValue::Binary` rather than misinterpreting random bytes as UTF-8 text.
+            _ => CellValue::Binary(raw.to_vec()),
         };
         Ok(Self(val))
     }
@@ -796,12 +1058,20 @@ fn decode_pg_timetz(raw: &[u8]) -> Result<String, Box<dyn Error + Sync + Send>> 
     let micros = read_i64_be(&raw[0..8])?;
     let tz_secs = read_i32_be(&raw[8..12])?;
     // PostgreSQL TIMETZ offset is seconds west of UTC (positive = negative UTC offset).
-    let east = -tz_secs;
+    let east = -i64::from(tz_secs);
     let sign = if east >= 0 { '+' } else { '-' };
     let abs = east.unsigned_abs();
     let hh = abs / 3600;
     let mm = (abs % 3600) / 60;
-    Ok(format!("{}{sign}{hh:02}:{mm:02}", format_pg_time(micros)))
+    let ss = abs % 60;
+    if ss == 0 {
+        Ok(format!("{}{sign}{hh:02}:{mm:02}", format_pg_time(micros)))
+    } else {
+        Ok(format!(
+            "{}{sign}{hh:02}:{mm:02}:{ss:02}",
+            format_pg_time(micros)
+        ))
+    }
 }
 
 fn decode_pg_interval(raw: &[u8]) -> Result<String, Box<dyn Error + Sync + Send>> {
@@ -817,26 +1087,30 @@ fn decode_pg_interval(raw: &[u8]) -> Result<String, Box<dyn Error + Sync + Send>
     if years != 0 {
         parts.push(format!(
             "{years} year{}",
-            if years.abs() == 1 { "" } else { "s" }
+            if years.unsigned_abs() == 1 { "" } else { "s" }
         ));
     }
     if rem_months != 0 {
         parts.push(format!(
             "{rem_months} mon{}",
-            if rem_months.abs() == 1 { "" } else { "s" }
+            if rem_months.unsigned_abs() == 1 {
+                ""
+            } else {
+                "s"
+            }
         ));
     }
     if days != 0 {
         parts.push(format!(
             "{days} day{}",
-            if days.abs() == 1 { "" } else { "s" }
+            if days.unsigned_abs() == 1 { "" } else { "s" }
         ));
     }
     if micros != 0 || parts.is_empty() {
         let sign = if micros < 0 { "-" } else { "" };
         parts.push(format!(
             "{sign}{}",
-            format_pg_time(micros.unsigned_abs() as i64)
+            format_pg_time_u64(micros.unsigned_abs())
         ));
     }
     Ok(parts.join(" "))
@@ -857,6 +1131,31 @@ fn decode_pg_macaddr(raw: &[u8], expected: usize) -> Result<String, Box<dyn Erro
     Ok(parts.join(":"))
 }
 
+fn decode_pg_bit(raw: &[u8]) -> Result<String, Box<dyn Error + Sync + Send>> {
+    if raw.len() < 4 {
+        return Err("invalid PostgreSQL BIT/VARBIT payload length".into());
+    }
+    let bit_len = read_i32_be(&raw[0..4])?;
+    if bit_len < 0 {
+        return Err("negative PostgreSQL BIT/VARBIT length".into());
+    }
+    let bit_len = bit_len as usize;
+    let needed_bytes = bit_len.div_ceil(8);
+    if raw.len() != 4 + needed_bytes {
+        return Err("truncated PostgreSQL BIT/VARBIT payload".into());
+    }
+    let mut out = String::with_capacity(bit_len);
+    for idx in 0..bit_len {
+        let byte = raw[4 + (idx / 8)];
+        let bit = (byte >> (7 - (idx % 8))) & 1;
+        out.push(if bit == 1 { '1' } else { '0' });
+    }
+    Ok(out)
+}
+
+/// Maximum array nesting dimensions permitted by PostgreSQL (`MAXDIM` = 6).
+const MAX_PG_ARRAY_DIMS: usize = 6;
+
 /// Generic N-dimensional PostgreSQL binary array decoder supporting arbitrary element types
 /// (including `TEXT[][]`, `INT4[][]`, `BOOL[]`, `FLOAT8[]`, `NUMERIC[]`, `UUID[]`, `JSONB[]`).
 fn decode_pg_nd_array(ty: &Type, raw: &[u8]) -> Result<String, Box<dyn Error + Sync + Send>> {
@@ -872,7 +1171,14 @@ fn decode_pg_nd_array(ty: &Type, raw: &[u8]) -> Result<String, Box<dyn Error + S
     let mut dims = Vec::new();
     let mut dim_iter = arr.dimensions();
     while let Some(d) = dim_iter.next()? {
-        dims.push(usize::try_from(d.len).map_err(|_| "negative array dimension")?);
+        if dims.len() >= MAX_PG_ARRAY_DIMS {
+            return Err("PostgreSQL array exceeds MAXDIM (6) dimensions".into());
+        }
+        let dim_len = usize::try_from(d.len).map_err(|_| "negative array dimension")?;
+        if dim_len == 0 {
+            return Err("invalid zero-length PostgreSQL array dimension".into());
+        }
+        dims.push(dim_len);
     }
     let mut flat = Vec::new();
     let mut val_iter = arr.values();
@@ -881,12 +1187,31 @@ fn decode_pg_nd_array(ty: &Type, raw: &[u8]) -> Result<String, Box<dyn Error + S
             None => flat.push(None),
             Some(elem_raw) => {
                 let UniversalPgCell(cell) = UniversalPgCell::from_sql(elem_ty, elem_raw)?;
-                flat.push(Some(cell.display_text()));
+                let formatted = match cell {
+                    CellValue::Binary(bytes) => {
+                        let mut hex = String::with_capacity(2 + bytes.len() * 2);
+                        hex.push_str("\\x");
+                        for b in bytes {
+                            use std::fmt::Write;
+                            let _ = write!(&mut hex, "{b:02x}");
+                        }
+                        hex
+                    }
+                    other => other.display_text(),
+                };
+                flat.push(Some(formatted));
             }
         }
     }
     if dims.is_empty() {
         return Ok("{}".to_owned());
+    }
+    let expected = dims
+        .iter()
+        .try_fold(1usize, |acc, &d| acc.checked_mul(d))
+        .ok_or("PostgreSQL array dimension overflow")?;
+    if expected != flat.len() {
+        return Err("PostgreSQL array dimensions do not match element count".into());
     }
     let mut cursor = 0usize;
     Ok(format_nd_array(&dims, &flat, &mut cursor))
@@ -1024,6 +1349,20 @@ fn format_pg_time(micros: i64) -> String {
     }
 }
 
+fn format_pg_time_u64(micros: u64) -> String {
+    let total_secs = micros / 1_000_000;
+    let frac = micros % 1_000_000;
+    let h = total_secs / 3600;
+    let m = (total_secs % 3600) / 60;
+    let s = total_secs % 60;
+    if frac == 0 {
+        format!("{h:02}:{m:02}:{s:02}")
+    } else {
+        let trimmed = format!("{frac:06}").trim_end_matches('0').to_owned();
+        format!("{h:02}:{m:02}:{s:02}.{trimmed}")
+    }
+}
+
 fn format_pg_timestamp(pg_micros: i64, with_tz: bool) -> String {
     if pg_micros == i64::MAX {
         return "infinity".to_owned();
@@ -1055,19 +1394,24 @@ fn decode_pg_numeric(raw: &[u8]) -> Result<String, Box<dyn Error + Sync + Send>>
     let dscale = u16::from_be_bytes([raw[6], raw[7]]) as usize;
 
     match sign {
+        0x0000 | 0x4000 => {}
         0xC000 => return Ok("NaN".to_owned()),
         0xD000 => return Ok("Infinity".to_owned()),
         0xF000 => return Ok("-Infinity".to_owned()),
-        _ => {}
+        _ => return Err("invalid PostgreSQL NUMERIC sign bits".into()),
     }
 
-    if raw.len() < 8 + ndigits * 2 {
-        return Err("truncated PostgreSQL NUMERIC digits".into());
+    if raw.len() != 8 + ndigits * 2 {
+        return Err("invalid PostgreSQL NUMERIC payload length".into());
     }
     let mut digits = Vec::with_capacity(ndigits);
     for i in 0..ndigits {
         let off = 8 + i * 2;
-        digits.push(u16::from_be_bytes([raw[off], raw[off + 1]]));
+        let d = u16::from_be_bytes([raw[off], raw[off + 1]]);
+        if d >= 10_000 {
+            return Err("invalid base-10000 PostgreSQL NUMERIC digit".into());
+        }
+        digits.push(d);
     }
 
     let mut out = String::new();

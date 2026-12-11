@@ -19,6 +19,7 @@ pub struct PkceLoginRequest {
     pub state: String,
     pub code_verifier: String,
     pub code_challenge: String,
+    pub redirect_uri: String,
     pub authorize_url: String,
 }
 
@@ -28,29 +29,33 @@ impl std::fmt::Debug for PkceLoginRequest {
             .field("state", &"[REDACTED]")
             .field("code_verifier", &"[REDACTED]")
             .field("code_challenge", &self.code_challenge)
+            .field("redirect_uri", &self.redirect_uri)
             .finish()
     }
 }
 
 fn is_allowed_native_redirect_uri(redirect_uri: &str) -> bool {
-    let trimmed = redirect_uri.trim();
-    if trimmed.is_empty()
-        || trimmed.contains('#')
-        || trimmed.contains('?')
-        || trimmed.bytes().any(|b| b.is_ascii_control())
+    if redirect_uri.is_empty()
+        || redirect_uri.trim() != redirect_uri
+        || redirect_uri.contains('#')
+        || redirect_uri.contains('?')
+        || redirect_uri.contains('\\')
+        || redirect_uri
+            .bytes()
+            .any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
     {
         return false;
     }
     if matches!(
-        trimmed,
+        redirect_uri,
         "dev.qrybase:/oauth/callback" | "qrybase://oauth/callback"
     ) {
         return true;
     }
-    let lower = trimmed.to_ascii_lowercase();
+    let lower = redirect_uri.to_ascii_lowercase();
     if lower.starts_with("http://127.0.0.1:") || lower.starts_with("http://[::1]:") {
-        // Require numeric port followed by `/` path.
-        let after_scheme = &trimmed["http://".len()..];
+        // Require pure-digit numeric port in 1..=65535 followed by `/` path.
+        let after_scheme = &redirect_uri["http://".len()..];
         let port_start = if after_scheme.starts_with("[::1]:") {
             "[::1]:".len()
         } else {
@@ -58,7 +63,10 @@ fn is_allowed_native_redirect_uri(redirect_uri: &str) -> bool {
         };
         let rest = &after_scheme[port_start..];
         if let Some((port_str, path)) = rest.split_once('/') {
-            return port_str.parse::<u16>().is_ok_and(|p| p > 0) && !path.is_empty();
+            return !port_str.is_empty()
+                && port_str.bytes().all(|b| b.is_ascii_digit())
+                && port_str.parse::<u16>().is_ok_and(|p| p > 0)
+                && !path.is_empty();
         }
     }
     false
@@ -70,10 +78,15 @@ pub fn build_pkce_authorize_request(
     client_id: &str,
     redirect_uri: &str,
 ) -> QbResult<PkceLoginRequest> {
-    if client_id.trim().is_empty() || client_id.bytes().any(|b| b.is_ascii_control()) {
+    if client_id.is_empty()
+        || client_id.trim() != client_id
+        || client_id
+            .bytes()
+            .any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
+    {
         return Err(QbError::new(
             ErrorCode::InvalidArgument,
-            "OAuth client_id must be non-empty",
+            "OAuth client_id must be non-empty without whitespace or control characters",
         ));
     }
     if !is_allowed_native_redirect_uri(redirect_uri) {
@@ -110,29 +123,43 @@ pub fn build_pkce_authorize_request(
         state,
         code_verifier,
         code_challenge,
+        redirect_uri: redirect_uri.to_owned(),
         authorize_url,
     })
 }
 
 /// Validate an OAuth2 authorization callback URL:
-/// 1. Rejects OAuth error responses (`error` / `error_description`).
-/// 2. Enforces RFC 9207 `iss == expected_origin` (defends against Authorization Server Mix-Up).
-/// 3. Constant-time verifies `state == req.state` (defends against CSRF).
-/// 4. Returns the extracted authorization `code`.
+/// 1. Verifies callback base URI matches `req.redirect_uri` (strip `#` fragment before `?` query).
+/// 2. Rejects duplicate OAuth parameters (RFC 6749 §3.1 / RFC 9207 §2.4) and malformed `%XX`.
+/// 3. Rejects OAuth error responses (`error` / `error_description`).
+/// 4. Enforces RFC 9207 `iss == expected_origin` (defends against Authorization Server Mix-Up).
+/// 5. Constant-time verifies `state == req.state` (defends against CSRF).
+/// 6. Returns the extracted authorization `code`.
 pub fn verify_pkce_callback(
     expected_origin: &ServerOrigin,
     req: &PkceLoginRequest,
     callback_url: &str,
 ) -> QbResult<String> {
-    let query = callback_url
-        .split_once('?')
-        .map(|(_, q)| q.split('#').next().unwrap_or(""))
-        .ok_or_else(|| {
-            QbError::new(
-                ErrorCode::AuthenticationFailed,
-                "OAuth callback URL missing query parameters",
-            )
-        })?;
+    if req.state.is_empty() || !is_allowed_native_redirect_uri(&req.redirect_uri) {
+        return Err(QbError::new(
+            ErrorCode::InvalidArgument,
+            "PkceLoginRequest must have a non-empty state and valid redirect_uri",
+        ));
+    }
+    // Strip fragment FIRST so `#frag?code=...` can never smuggle query parameters.
+    let before_frag = callback_url.split('#').next().unwrap_or("");
+    let (base, query) = before_frag.split_once('?').ok_or_else(|| {
+        QbError::new(
+            ErrorCode::AuthenticationFailed,
+            "OAuth callback URL missing query parameters",
+        )
+    })?;
+    if base != req.redirect_uri {
+        return Err(QbError::new(
+            ErrorCode::AuthenticationFailed,
+            "OAuth callback URI does not match registered redirect_uri",
+        ));
+    }
 
     let mut code: Option<String> = None;
     let mut state: Option<String> = None;
@@ -145,14 +172,23 @@ pub fn verify_pkce_callback(
             continue;
         }
         let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
-        let val = percent_decode(v);
-        match k {
-            "code" => code = Some(val),
-            "state" => state = Some(val),
-            "iss" => iss = Some(val),
-            "error" => oauth_err = Some(val),
-            "error_description" => oauth_err_desc = Some(val),
-            _ => {}
+        let val = percent_decode(v)?;
+        let slot = match k {
+            "code" => Some(&mut code),
+            "state" => Some(&mut state),
+            "iss" => Some(&mut iss),
+            "error" => Some(&mut oauth_err),
+            "error_description" => Some(&mut oauth_err_desc),
+            _ => None,
+        };
+        if let Some(target) = slot {
+            if target.is_some() {
+                return Err(QbError::new(
+                    ErrorCode::AuthenticationFailed,
+                    format!("OAuth callback contains duplicate '{k}' parameter"),
+                ));
+            }
+            *target = Some(val);
         }
     }
 
@@ -254,7 +290,7 @@ fn url_encode_minimal(raw: &str) -> String {
     out
 }
 
-fn percent_decode(raw: &str) -> String {
+fn percent_decode(raw: &str) -> QbResult<String> {
     let bytes = raw.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -262,10 +298,19 @@ fn percent_decode(raw: &str) -> String {
         if bytes[i] == b'+' {
             out.push(b' ');
             i += 1;
-        } else if bytes[i] == b'%'
-            && i + 2 < bytes.len()
-            && let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2]))
-        {
+        } else if bytes[i] == b'%' {
+            if i + 2 >= bytes.len() {
+                return Err(QbError::new(
+                    ErrorCode::AuthenticationFailed,
+                    "malformed percent-encoding in OAuth callback",
+                ));
+            }
+            let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2])) else {
+                return Err(QbError::new(
+                    ErrorCode::AuthenticationFailed,
+                    "malformed percent-encoding in OAuth callback",
+                ));
+            };
             out.push((hi << 4) | lo);
             i += 3;
         } else {
@@ -273,7 +318,12 @@ fn percent_decode(raw: &str) -> String {
             i += 1;
         }
     }
-    String::from_utf8_lossy(&out).into_owned()
+    String::from_utf8(out).map_err(|_| {
+        QbError::new(
+            ErrorCode::AuthenticationFailed,
+            "invalid UTF-8 in OAuth callback parameter",
+        )
+    })
 }
 
 fn hex_val(b: u8) -> Option<u8> {

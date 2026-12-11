@@ -35,6 +35,7 @@ struct SidebarItem {
 struct LinuxWorkbenchState {
     driver: SqliteDriver,
     ledger: PendingChangeLedger,
+    ledger_rev: u64,
     schema: Option<SchemaInfo>,
     active_table: String,
     active_is_view: bool,
@@ -100,43 +101,59 @@ fn main() -> gtk4::glib::ExitCode {
         }
     });
 
-    app.connect_activate(|app| {
-        if let Some(win) = app.active_window() {
-            win.present();
-        } else {
-            build_workspace_window(app);
-        }
-    });
+    let open_dialogs: Rc<Cell<u32>> = Rc::new(Cell::new(0));
 
-    app.connect_open(|app, files, _hint| {
-        if app.windows().is_empty() {
-            build_workspace_window(app);
-        }
-        let uris: Vec<String> = files
-            .iter()
-            .map(|f| f.uri().to_string())
-            .filter(|u| u.starts_with("qrybase://") || u.starts_with("dev.qrybase://"))
-            .collect();
-        if let Some(win) = app.active_window() {
-            win.present();
-            if !uris.is_empty() {
-                let body = format!(
-                    "Received deep link (never auto-executes SQL):\n\n{}",
-                    uris.join("\n")
-                );
-                let dialog = adw::AlertDialog::new(Some("QryBase Deep Link"), Some(&body));
-                dialog.add_response("ok", "Dismiss");
-                dialog.set_default_response(Some("ok"));
-                dialog.set_close_response("ok");
-                dialog.present(Some(&win));
+    {
+        let open_dialogs = Rc::clone(&open_dialogs);
+        app.connect_activate(move |app| {
+            if let Some(win) = app.active_window() {
+                win.present();
+            } else {
+                build_workspace_window(app, Rc::clone(&open_dialogs));
             }
-        }
-    });
+        });
+    }
+
+    {
+        let open_dialogs = Rc::clone(&open_dialogs);
+        app.connect_open(move |app, files, _hint| {
+            if app.windows().is_empty() {
+                build_workspace_window(app, Rc::clone(&open_dialogs));
+            }
+            let uris: Vec<String> = files
+                .iter()
+                .map(|f| f.uri().to_string())
+                .filter(|u| {
+                    let low = u.to_ascii_lowercase();
+                    low.starts_with("qrybase://") || low.starts_with("dev.qrybase:/")
+                })
+                .collect();
+            if let Some(win) = app.active_window() {
+                win.present();
+                if !uris.is_empty() {
+                    let body = format!(
+                        "Received deep link (never auto-executes SQL):\n\n{}",
+                        uris.join("\n")
+                    );
+                    let dialog = adw::AlertDialog::new(Some("QryBase Deep Link"), Some(&body));
+                    dialog.add_response("ok", "Dismiss");
+                    dialog.set_default_response(Some("ok"));
+                    dialog.set_close_response("ok");
+                    let open_dialogs_c = Rc::clone(&open_dialogs);
+                    open_dialogs.set(open_dialogs.get().saturating_add(1));
+                    dialog.connect_response(None, move |_, _| {
+                        open_dialogs_c.set(open_dialogs_c.get().saturating_sub(1));
+                    });
+                    dialog.present(Some(&win));
+                }
+            }
+        });
+    }
 
     app.run()
 }
 
-fn build_workspace_window(app: &adw::Application) {
+fn build_workspace_window(app: &adw::Application, open_dialogs: Rc<Cell<u32>>) {
     let Ok(mut driver) = SqliteDriver::open_in_memory() else {
         return;
     };
@@ -153,6 +170,7 @@ fn build_workspace_window(app: &adw::Application) {
     let state = Rc::new(RefCell::new(LinuxWorkbenchState {
         driver,
         ledger: PendingChangeLedger::new(),
+        ledger_rev: 0,
         schema: initial_schema,
         active_table: "users".to_owned(),
         active_is_view: false,
@@ -210,10 +228,13 @@ fn build_workspace_window(app: &adw::Application) {
 
     let tables_list = ListBox::new();
     tables_list.add_css_class("qb-table-list");
-    tables_list.set_vexpand(true);
+    let tables_scroll = ScrolledWindow::builder()
+        .child(&tables_list)
+        .vexpand(true)
+        .build();
     let sidebar_items: Rc<RefCell<Vec<SidebarItem>>> = Rc::new(RefCell::new(Vec::new()));
     let rebuilding_sidebar = Rc::new(Cell::new(false));
-    sidebar.append(&tables_list);
+    sidebar.append(&tables_scroll);
 
     // ZONE 4: Center SQL Editor + Tabular Result Canvas
     let center_box = GtkBox::new(Orientation::Vertical, 0);
@@ -345,13 +366,16 @@ fn build_workspace_window(app: &adw::Application) {
         }
     };
 
-    // Helper: populate sidebar tables + views with re-entrancy guard
+    // Helper: populate sidebar tables + views with re-entrancy guard (weak list ref prevents GObject cycles)
     let refresh_sidebar = {
         let state = Rc::clone(&state);
-        let tables_list = tables_list.clone();
+        let tables_list_weak = tables_list.downgrade();
         let sidebar_items = Rc::clone(&sidebar_items);
         let rebuilding_sidebar = Rc::clone(&rebuilding_sidebar);
         move |filter: &str| {
+            let Some(tables_list) = tables_list_weak.upgrade() else {
+                return;
+            };
             rebuilding_sidebar.set(true);
             while let Some(child) = tables_list.first_child() {
                 tables_list.remove(&child);
@@ -417,14 +441,16 @@ fn build_workspace_window(app: &adw::Application) {
         let result_buf = result_view.buffer();
         let banner = banner.clone();
         let footer_status = footer_status.clone();
-        let add_row_btn = add_row_btn.clone();
+        let add_row_btn_weak = add_row_btn.downgrade();
         let update_inspector = update_inspector.clone();
         move |table_name: &str, is_view: bool, status_override: Option<String>| {
             {
                 let mut st = state.borrow_mut();
                 st.active_table = table_name.to_owned();
                 st.active_is_view = is_view;
-                add_row_btn.set_sensitive(!is_view && !table_name.is_empty());
+                if let Some(btn) = add_row_btn_weak.upgrade() {
+                    btn.set_sensitive(!is_view && !table_name.is_empty());
+                }
                 banner.set_text(&format!(
                     "LOCAL | SQLite : QryBase Linux : main : {table_name}"
                 ));
@@ -484,17 +510,17 @@ fn build_workspace_window(app: &adw::Application) {
         });
     }
 
-    // Wire table/view selection in sidebar with dirty-ledger prompt
+    // Wire table/view selection in sidebar with dirty-ledger prompt (weak refs avoid GObject cycles)
     {
         let state = Rc::clone(&state);
         let sidebar_items = Rc::clone(&sidebar_items);
         let rebuilding_sidebar = Rc::clone(&rebuilding_sidebar);
-        let tables_list_cb = tables_list.clone();
-        let commit_btn = commit_btn.clone();
-        let discard_btn = discard_btn.clone();
+        let commit_btn_weak = commit_btn.downgrade();
+        let discard_btn_weak = discard_btn.downgrade();
         let load_table = load_table_into_view.clone();
         let window_weak = window_weak.clone();
-        tables_list.connect_row_selected(move |_, row| {
+        let open_dialogs = Rc::clone(&open_dialogs);
+        tables_list.connect_row_selected(move |list_box, row| {
             if rebuilding_sidebar.get() {
                 return;
             }
@@ -541,20 +567,31 @@ fn build_workspace_window(app: &adw::Application) {
             dialog.set_close_response("cancel");
 
             let state_c = Rc::clone(&state);
-            let commit_c = commit_btn.clone();
-            let discard_c = discard_btn.clone();
+            let commit_weak = commit_btn_weak.clone();
+            let discard_weak = discard_btn_weak.clone();
             let load_c = load_table.clone();
             let rebuilding_c = Rc::clone(&rebuilding_sidebar);
             let items_c = Rc::clone(&sidebar_items);
-            let list_c = tables_list_cb.clone();
+            let list_weak = list_box.downgrade();
+            let open_dialogs_c = Rc::clone(&open_dialogs);
+            open_dialogs.set(open_dialogs.get().saturating_add(1));
             dialog.connect_response(None, move |_, resp| {
+                open_dialogs_c.set(open_dialogs_c.get().saturating_sub(1));
                 if resp == "discard" {
-                    state_c.borrow_mut().ledger.discard_all();
-                    commit_c.set_label("Commit (0)");
-                    commit_c.set_sensitive(false);
-                    discard_c.set_sensitive(false);
+                    {
+                        let mut st = state_c.borrow_mut();
+                        st.ledger.discard_all();
+                        st.ledger_rev = st.ledger_rev.wrapping_add(1);
+                    }
+                    if let Some(cb) = commit_weak.upgrade() {
+                        cb.set_label("Commit (0)");
+                        cb.set_sensitive(false);
+                    }
+                    if let Some(db) = discard_weak.upgrade() {
+                        db.set_sensitive(false);
+                    }
                     load_c(&item.name, item.is_view, None);
-                } else {
+                } else if let Some(list_c) = list_weak.upgrade() {
                     rebuilding_c.set(true);
                     if let Some(prev_idx) = items_c
                         .borrow()
@@ -564,6 +601,8 @@ fn build_workspace_window(app: &adw::Application) {
                         && let Some(prev_row) = list_c.row_at_index(prev_idx)
                     {
                         list_c.select_row(Some(&prev_row));
+                    } else {
+                        list_c.unselect_all();
                     }
                     rebuilding_c.set(false);
                 }
@@ -599,7 +638,9 @@ fn build_workspace_window(app: &adw::Application) {
         let refresh_sidebar = refresh_sidebar.clone();
         let update_inspector = update_inspector.clone();
         let banner = banner.clone();
-        let add_row_btn = add_row_btn.clone();
+        let add_row_btn_weak = add_row_btn.downgrade();
+        let commit_btn_weak = commit_btn.downgrade();
+        let discard_btn_weak = discard_btn.downgrade();
         let search = search.clone();
         move |text: String, initial_had_write: bool| {
             let stmts = split_statements(&text, SqlDialect::Sqlite);
@@ -641,21 +682,62 @@ fn build_workspace_window(app: &adw::Application) {
                 }
                 if had_write {
                     st.schema = st.driver.introspect_schema().ok();
-                    if let Some(schema) = st.schema.as_ref() {
+                    enum ActiveObjectUpdate {
+                        Dropped {
+                            fallback_name: String,
+                            fallback_is_view: bool,
+                        },
+                        KindChanged {
+                            now_is_view: bool,
+                        },
+                    }
+                    let update = st.schema.as_ref().and_then(|schema| {
                         let exists_as_table =
                             schema.tables.iter().any(|t| t.name == st.active_table);
                         let exists_as_view = schema.views.iter().any(|v| v.name == st.active_table);
                         if !exists_as_table && !exists_as_view {
                             if let Some(first_t) = schema.tables.first() {
-                                st.active_table = first_t.name.clone();
-                                st.active_is_view = false;
+                                Some(ActiveObjectUpdate::Dropped {
+                                    fallback_name: first_t.name.clone(),
+                                    fallback_is_view: false,
+                                })
                             } else if let Some(first_v) = schema.views.first() {
-                                st.active_table = first_v.name.clone();
-                                st.active_is_view = true;
+                                Some(ActiveObjectUpdate::Dropped {
+                                    fallback_name: first_v.name.clone(),
+                                    fallback_is_view: true,
+                                })
                             } else {
-                                st.active_table.clear();
-                                st.active_is_view = false;
+                                Some(ActiveObjectUpdate::Dropped {
+                                    fallback_name: String::new(),
+                                    fallback_is_view: false,
+                                })
                             }
+                        } else {
+                            let now_is_view = exists_as_view && !exists_as_table;
+                            if now_is_view != st.active_is_view {
+                                Some(ActiveObjectUpdate::KindChanged { now_is_view })
+                            } else {
+                                None
+                            }
+                        }
+                    });
+                    match update {
+                        Some(ActiveObjectUpdate::Dropped {
+                            fallback_name,
+                            fallback_is_view,
+                        }) => {
+                            // Discard any staged ledger edits belonging to the dropped table/view.
+                            st.ledger.discard_all();
+                            st.ledger_rev = st.ledger_rev.wrapping_add(1);
+                            if let Some(cb) = commit_btn_weak.upgrade() {
+                                cb.set_label("Commit (0)");
+                                cb.set_sensitive(false);
+                            }
+                            if let Some(db) = discard_btn_weak.upgrade() {
+                                db.set_sensitive(false);
+                            }
+                            st.active_table = fallback_name;
+                            st.active_is_view = fallback_is_view;
                             banner.set_text(&format!(
                                 "LOCAL | SQLite : QryBase Linux : main : {}",
                                 if st.active_table.is_empty() {
@@ -664,9 +746,28 @@ fn build_workspace_window(app: &adw::Application) {
                                     &st.active_table
                                 }
                             ));
-                            add_row_btn
-                                .set_sensitive(!st.active_is_view && !st.active_table.is_empty());
+                            if let Some(ab) = add_row_btn_weak.upgrade() {
+                                ab.set_sensitive(!st.active_is_view && !st.active_table.is_empty());
+                            }
                         }
+                        Some(ActiveObjectUpdate::KindChanged { now_is_view }) => {
+                            st.active_is_view = now_is_view;
+                            if now_is_view {
+                                st.ledger.discard_all();
+                                st.ledger_rev = st.ledger_rev.wrapping_add(1);
+                                if let Some(cb) = commit_btn_weak.upgrade() {
+                                    cb.set_label("Commit (0)");
+                                    cb.set_sensitive(false);
+                                }
+                                if let Some(db) = discard_btn_weak.upgrade() {
+                                    db.set_sensitive(false);
+                                }
+                            }
+                            if let Some(ab) = add_row_btn_weak.upgrade() {
+                                ab.set_sensitive(!st.active_is_view && !st.active_table.is_empty());
+                            }
+                        }
+                        None => {}
                     }
                 }
             }
@@ -686,6 +787,7 @@ fn build_workspace_window(app: &adw::Application) {
         let footer_status = footer_status.clone();
         let execute_sql_batch = execute_sql_batch.clone();
         let window_weak = window_weak.clone();
+        let open_dialogs = Rc::clone(&open_dialogs);
         run_btn.connect_clicked(move |_| {
             let (start, end) = sql_buf.bounds();
             let text = sql_buf.text(&start, &end, false).to_string();
@@ -715,7 +817,10 @@ fn build_workspace_window(app: &adw::Application) {
 
             let exec_c = execute_sql_batch.clone();
             let status_c = footer_status.clone();
+            let open_dialogs_c = Rc::clone(&open_dialogs);
+            open_dialogs.set(open_dialogs.get().saturating_add(1));
             dialog.connect_response(None, move |_, resp| {
+                open_dialogs_c.set(open_dialogs_c.get().saturating_sub(1));
                 if resp == "confirm" {
                     exec_c(text.clone(), had_write);
                 } else {
@@ -807,8 +912,8 @@ fn build_workspace_window(app: &adw::Application) {
     // Wire + Row (schema-driven, nullable-first, disabled on views — never auto-commits!)
     {
         let state = Rc::clone(&state);
-        let commit_btn = commit_btn.clone();
-        let discard_btn = discard_btn.clone();
+        let commit_btn_weak = commit_btn.downgrade();
+        let discard_btn_weak = discard_btn.downgrade();
         let footer_status = footer_status.clone();
         add_row_btn.connect_clicked(move |_| {
             let mut st = state.borrow_mut();
@@ -825,6 +930,14 @@ fn build_workspace_window(app: &adw::Application) {
                 .and_then(|s| s.tables.iter().find(|t| t.name == st.active_table))
             {
                 for col in &tbl.columns {
+                    // Never supply values for SQLite GENERATED ALWAYS columns.
+                    if col
+                        .extra
+                        .as_deref()
+                        .is_some_and(|e| e.to_ascii_uppercase().starts_with("GENERATED"))
+                    {
+                        continue;
+                    }
                     let val = if col.nullable && !col.is_primary_key {
                         CellValue::Null
                     } else if matches_integer_type(&col.data_type) {
@@ -847,55 +960,78 @@ fn build_workspace_window(app: &adw::Application) {
                 );
             }
             st.ledger.stage_insert(format!("tmp-{seq}"), row);
+            st.ledger_rev = st.ledger_rev.wrapping_add(1);
             let n = st.ledger.pending_count();
-            commit_btn.set_label(&format!("Commit ({n})"));
-            commit_btn.set_sensitive(true);
-            discard_btn.set_sensitive(true);
+            if let Some(cb) = commit_btn_weak.upgrade() {
+                cb.set_label(&format!("Commit ({n})"));
+                cb.set_sensitive(true);
+            }
+            if let Some(db) = discard_btn_weak.upgrade() {
+                db.set_sensitive(true);
+            }
             footer_status.set_text(&format!("{n} staged change(s) — click Commit or Ctrl+S"));
         });
     }
     {
         let state = Rc::clone(&state);
-        let commit_btn = commit_btn.clone();
-        let discard_btn_cb = discard_btn.clone();
+        let commit_btn_weak = commit_btn.downgrade();
         let footer_status = footer_status.clone();
-        discard_btn.connect_clicked(move |_| {
-            state.borrow_mut().ledger.discard_all();
-            commit_btn.set_label("Commit (0)");
-            commit_btn.set_sensitive(false);
-            discard_btn_cb.set_sensitive(false);
+        discard_btn.connect_clicked(move |btn| {
+            {
+                let mut st = state.borrow_mut();
+                st.ledger.discard_all();
+                st.ledger_rev = st.ledger_rev.wrapping_add(1);
+            }
+            if let Some(cb) = commit_btn_weak.upgrade() {
+                cb.set_label("Commit (0)");
+                cb.set_sensitive(false);
+            }
+            btn.set_sensitive(false);
             footer_status.set_text("Discarded staged changes");
         });
     }
 
-    // Helper: execute staged commit statements atomically and preserve commit status
+    // Helper: execute staged commit statements atomically and verify ledger revision did not change
     let execute_commit = {
         let state = Rc::clone(&state);
-        let commit_btn_cb = commit_btn.clone();
-        let discard_btn_cb = discard_btn.clone();
+        let commit_btn_weak = commit_btn.downgrade();
+        let discard_btn_weak = discard_btn.downgrade();
         let footer_status = footer_status.clone();
         let load_table = load_table_into_view.clone();
         let refresh_sidebar = refresh_sidebar.clone();
-        let search = search.clone();
-        move |tbl_name: String, statements: Vec<String>| {
+        let search_weak = search.downgrade();
+        move |tbl_name: String, expected_rev: u64, statements: Vec<String>| {
             let result = {
                 let mut st = state.borrow_mut();
-                match st.driver.execute_transaction(&statements) {
-                    Ok(affected) => {
-                        st.ledger.discard_all();
-                        st.schema = st.driver.introspect_schema().ok();
-                        commit_btn_cb.set_label("Commit (0)");
-                        commit_btn_cb.set_sensitive(false);
-                        discard_btn_cb.set_sensitive(false);
-                        Ok(affected)
+                if st.ledger_rev != expected_rev || st.active_table != tbl_name || st.active_is_view
+                {
+                    Err("staged changes changed before confirmation; review and retry".to_owned())
+                } else {
+                    match st.driver.execute_transaction(&statements) {
+                        Ok(affected) => {
+                            st.ledger.discard_all();
+                            st.ledger_rev = st.ledger_rev.wrapping_add(1);
+                            st.schema = st.driver.introspect_schema().ok();
+                            if let Some(cb) = commit_btn_weak.upgrade() {
+                                cb.set_label("Commit (0)");
+                                cb.set_sensitive(false);
+                            }
+                            if let Some(db) = discard_btn_weak.upgrade() {
+                                db.set_sensitive(false);
+                            }
+                            Ok(affected)
+                        }
+                        Err(e) => Err(e.to_string()),
                     }
-                    Err(e) => Err(e.to_string()),
                 }
             };
             match result {
                 Ok(affected) => {
                     let msg = format!("Committed cleanly ({affected} row(s) affected)");
-                    let filter_text = search.text();
+                    let filter_text = search_weak
+                        .upgrade()
+                        .map(|s| s.text().to_string())
+                        .unwrap_or_default();
                     refresh_sidebar(&filter_text);
                     load_table(&tbl_name, false, Some(msg));
                 }
@@ -912,13 +1048,16 @@ fn build_workspace_window(app: &adw::Application) {
         let footer_status = footer_status.clone();
         let execute_commit = execute_commit.clone();
         let window_weak = window_weak.clone();
+        let open_dialogs = Rc::clone(&open_dialogs);
         commit_btn.connect_clicked(move |_| {
             let plan_data = {
                 let st = state.borrow();
-                if st.ledger.pending_count() == 0 {
+                if st.ledger.pending_count() == 0 || st.active_is_view || st.active_table.is_empty()
+                {
                     return;
                 }
                 let tbl_name = st.active_table.clone();
+                let rev = st.ledger_rev;
                 let plan = st.ledger.build_commit_plan(
                     CommitTarget {
                         connection_id: "linux-local",
@@ -930,12 +1069,12 @@ fn build_workspace_window(app: &adw::Application) {
                     },
                     now_unix_secs(),
                 );
-                (tbl_name, plan)
+                (tbl_name, rev, plan)
             };
 
-            let (tbl_name, plan) = plan_data;
+            let (tbl_name, rev, plan) = plan_data;
             if plan.strictest_safe_mode.action == SafeModeAction::Allow {
-                execute_commit(tbl_name, plan.statements);
+                execute_commit(tbl_name, rev, plan.statements);
                 return;
             }
 
@@ -961,10 +1100,13 @@ fn build_workspace_window(app: &adw::Application) {
 
             let exec_c = execute_commit.clone();
             let status_c = footer_status.clone();
+            let open_dialogs_c = Rc::clone(&open_dialogs);
             let statements = plan.statements;
+            open_dialogs.set(open_dialogs.get().saturating_add(1));
             dialog.connect_response(None, move |_, resp| {
+                open_dialogs_c.set(open_dialogs_c.get().saturating_sub(1));
                 if resp == "confirm" {
-                    exec_c(tbl_name.clone(), statements.clone());
+                    exec_c(tbl_name.clone(), rev, statements.clone());
                 } else {
                     status_c.set_text("Commit cancelled");
                 }
@@ -973,7 +1115,7 @@ fn build_workspace_window(app: &adw::Application) {
         });
     }
 
-    // Wire native Linux keyboard shortcuts (Capture phase + exact Ctrl mask so TextView doesn't swallow Ctrl+Enter)
+    // Wire native Linux keyboard shortcuts (blocked whenever any modal AlertDialog is open)
     let key_ctrl = gtk4::EventControllerKey::new();
     key_ctrl.set_propagation_phase(PropagationPhase::Capture);
     {
@@ -981,7 +1123,11 @@ fn build_workspace_window(app: &adw::Application) {
         let run_btn = run_btn.clone();
         let commit_btn = commit_btn.clone();
         let sql_view = sql_view.clone();
+        let open_dialogs = Rc::clone(&open_dialogs);
         key_ctrl.connect_key_pressed(move |_, key, _, mods| {
+            if open_dialogs.get() > 0 {
+                return gtk4::glib::Propagation::Proceed;
+            }
             let masked = mods
                 & (gtk4::gdk::ModifierType::CONTROL_MASK
                     | gtk4::gdk::ModifierType::ALT_MASK

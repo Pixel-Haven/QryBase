@@ -26,16 +26,35 @@ struct WorkspaceView: View {
         state.tabs.first(where: { $0.id == state.activeTabID }) ?? state.tabs.first
     }
 
+    private var displayColumns: [CoreColumnMeta] {
+        isTableDataTab ? state.currentColumns : state.sqlColumns
+    }
+
+    private var displayRows: [[CoreViewportCell]] {
+        isTableDataTab ? state.currentRows : state.sqlRows
+    }
+
+    private var displaySelectedRow: Int? {
+        isTableDataTab ? state.selectedRowIndex : state.sqlSelectedRowIndex
+    }
+
     private var visibleColumnIndices: [Int] {
-        state.currentColumns.indices.filter { !state.hiddenColumns.contains(state.currentColumns[$0].name) }
+        if isTableDataTab {
+            return state.currentColumns.indices.filter { !state.hiddenColumns.contains(state.currentColumns[$0].name) }
+        }
+        return Array(state.sqlColumns.indices)
+    }
+
+    private var isTableDataTab: Bool {
+        if case .tableData = activeTab?.kind {
+            return true
+        }
+        return false
     }
 
     /// Only allow inline grid cell editing and row staging on writable SQL tables with primary keys.
     private var isEditableTableGrid: Bool {
-        guard case .tableData = activeTab?.kind else {
-            return false
-        }
-        return state.canEditActiveTable
+        isTableDataTab && state.canEditActiveTable
     }
 
     var body: some View {
@@ -70,12 +89,18 @@ struct WorkspaceView: View {
         .background(t.canvas)
         .frame(minWidth: 1120, minHeight: 680)
         .onChange(of: state.activeTable) { editingCell = nil }
+        .onChange(of: state.activeTableSchema) { editingCell = nil }
         .onChange(of: state.activeTabID) { editingCell = nil }
+        .onChange(of: state.lastResultHandle) { editingCell = nil }
         .onChange(of: state.pageOffset) { editingCell = nil }
         .onChange(of: state.sortColumn) { editingCell = nil }
         .onChange(of: state.sortDescending) { editingCell = nil }
         .onChange(of: state.bottomMode) { editingCell = nil }
         .onChange(of: state.currentRows.count) { editingCell = nil }
+        .onChange(of: state.deletedRowIndices) { editingCell = nil }
+        .onChange(of: state.stagedCells) { editingCell = nil }
+        .onChange(of: state.stagedNullCells) { editingCell = nil }
+        .onChange(of: state.hiddenColumns) { editingCell = nil }
     }
 
     // MARK: - Zone 1: Top Toolbar
@@ -179,7 +204,9 @@ struct WorkspaceView: View {
             // Far-Right Utility Cluster
             toolbarIcon("arrow.clockwise", help: "Reload Schema & Table") {
                 state.refreshSchema()
-                if let tbl = state.activeTable { state.loadTableData(tbl) }
+                if isTableDataTab, let tbl = state.activeTable {
+                    state.loadTableData(tbl, schema: state.activeTableSchema)
+                }
             }
             toolbarIcon(state.isDarkMode ? "sun.max" : "moon", help: "Toggle Dark / Light Theme (⇧⌘L)") {
                 state.isDarkMode.toggle()
@@ -465,6 +492,7 @@ struct WorkspaceView: View {
 
             ForEach(tables) { tbl in
                 let isSelected = state.activeTable == tbl.name
+                    && (state.activeConnection?.engine != .postgres || state.activeTableSchema == tbl.schema)
                 let isExpanded = state.expandedTables.contains(tbl.name)
 
                 HStack(spacing: 4) {
@@ -500,7 +528,7 @@ struct WorkspaceView: View {
                 .padding(.horizontal, 6)
                 .contentShape(Rectangle())
                 .onTapGesture {
-                    state.openTableTab(tbl.name)
+                    state.openTableTab(tbl.name, schema: tbl.schema)
                 }
 
                 // Inline Expandable Columns + Golden PK Key + Right-Aligned Types
@@ -541,6 +569,7 @@ struct WorkspaceView: View {
                     .padding(.bottom, 2)
                 ForEach(views) { v in
                     let isSelected = state.activeTable == v.name
+                        && (state.activeConnection?.engine != .postgres || state.activeTableSchema == v.schema)
                     HStack(spacing: 6) {
                         Image(systemName: "eye")
                             .font(.system(size: 10.5))
@@ -557,7 +586,7 @@ struct WorkspaceView: View {
                     .cornerRadius(5)
                     .padding(.horizontal, 6)
                     .contentShape(Rectangle())
-                    .onTapGesture { state.openTableTab(v.name) }
+                    .onTapGesture { state.openTableTab(v.name, schema: v.schema) }
                 }
             }
 
@@ -612,9 +641,10 @@ struct WorkspaceView: View {
                         .background(active ? t.border : t.panel)
                         .cornerRadius(5)
                         .onTapGesture {
-                            state.activeTabID = tab.id
-                            if case .tableData(let tbl) = tab.kind {
-                                state.openTableTab(tbl)
+                            if case .tableData(let sc, let tbl) = tab.kind {
+                                state.openTableTab(tbl, schema: sc)
+                            } else {
+                                state.activeTabID = tab.id
                             }
                         }
                     }
@@ -640,11 +670,14 @@ struct WorkspaceView: View {
     private var tableWorkspaceView: some View {
         VStack(spacing: 0) {
             if state.showFilterBar {
+                let filterColumns: [String] = state.currentColumns.isEmpty
+                    ? (state.tableInfo(named: state.activeTable)?.columns.map(\.name) ?? [])
+                    : state.currentColumns.map(\.name)
                 HStack(spacing: 8) {
                     Picker("Column", selection: $state.filterColumn) {
                         Text("Column…").tag("")
-                        ForEach(Array(state.currentColumns.enumerated()), id: \.offset) { _, col in
-                            Text(col.name).tag(col.name)
+                        ForEach(Array(filterColumns.enumerated()), id: \.offset) { _, colName in
+                            Text(colName).tag(colName)
                         }
                     }
                     .labelsHidden()
@@ -680,9 +713,10 @@ struct WorkspaceView: View {
 
                     Button("Clear") {
                         state.filterColumn = ""
+                        state.filterOp = .contains
                         state.filterValue = ""
                         state.pageOffset = 0
-                        if let tbl = state.activeTable { state.loadTableData(tbl) }
+                        if let tbl = state.activeTable { state.loadTableData(tbl, schema: state.activeTableSchema) }
                     }
                     .buttonStyle(NeutralOutlineButtonStyle(theme: t))
 
@@ -778,8 +812,16 @@ struct WorkspaceView: View {
 
                 Button {
                     state.showFilterBar.toggle()
-                    if state.showFilterBar, state.filterColumn.isEmpty, let first = state.currentColumns.first?.name {
-                        state.filterColumn = first
+                    if state.showFilterBar {
+                        if state.filterColumn.isEmpty,
+                           let first = state.currentColumns.first?.name
+                               ?? state.tableInfo(named: state.activeTable)?.columns.first?.name {
+                            state.filterColumn = first
+                        }
+                    } else if (state.hasAppliedFilter || state.isErrorStatus),
+                              let tbl = state.activeTable {
+                        state.pageOffset = 0
+                        state.loadTableData(tbl, schema: state.activeTableSchema)
                     }
                 } label: {
                     Label("Filters", systemImage: "magnifyingglass")
@@ -836,9 +878,11 @@ struct WorkspaceView: View {
                         .frame(width: 38, height: 24)
                     Rectangle().fill(t.border).frame(width: 1, height: 24)
                     ForEach(visibleColumnIndices, id: \.self) { colIdx in
-                        let col = state.currentColumns[colIdx]
+                        let col = displayColumns[colIdx]
                         Button {
-                            state.toggleSort(column: col.name)
+                            if isTableDataTab {
+                                state.toggleSort(column: col.name)
+                            }
                         } label: {
                             HStack(spacing: 4) {
                                 Text(col.name)
@@ -846,7 +890,7 @@ struct WorkspaceView: View {
                                     .foregroundStyle(t.text)
                                     .lineLimit(1)
                                 Spacer()
-                                if state.sortColumn == col.name {
+                                if isTableDataTab && state.sortColumn == col.name {
                                     Image(systemName: state.sortDescending ? "chevron.down" : "chevron.up")
                                         .font(.system(size: 9, weight: .bold))
                                         .foregroundStyle(env.accent)
@@ -863,13 +907,15 @@ struct WorkspaceView: View {
                 Rectangle().fill(t.border).frame(height: 1)
 
                 // Ultra-dense 24px zebra rows
-                ForEach(state.currentRows.indices, id: \.self) { rowIdx in
-                    gridRowView(rowIdx: rowIdx, row: state.currentRows[rowIdx])
+                ForEach(displayRows.indices, id: \.self) { rowIdx in
+                    gridRowView(rowIdx: rowIdx, row: displayRows[rowIdx])
                 }
 
-                // Staged emerald INSERT rows (+ Row)
-                ForEach(state.stagedInsertedRows) { ins in
-                    stagedInsertRowView(ins: ins)
+                // Staged emerald INSERT rows (+ Row) — shown ONLY on table data tabs
+                if isTableDataTab {
+                    ForEach(state.stagedInsertedRows) { ins in
+                        stagedInsertRowView(ins: ins)
+                    }
                 }
             }
         }
@@ -877,12 +923,12 @@ struct WorkspaceView: View {
 
     @ViewBuilder
     private func gridRowView(rowIdx: Int, row: [CoreViewportCell]) -> some View {
-        let isSelected = state.selectedRowIndex == rowIdx
-        let isDeleted = state.deletedRowIndices.contains(rowIdx)
+        let isSelected = displaySelectedRow == rowIdx
+        let isDeleted = isTableDataTab && state.deletedRowIndices.contains(rowIdx)
         let rowBg: Color = isDeleted
             ? QryBasePalette.diffDeleteBg
             : (isSelected ? t.hover : (rowIdx.isMultiple(of: 2) ? t.canvas : t.zebra))
-        let rowNum = state.pageOffset + rowIdx + 1
+        let rowNum = isTableDataTab ? (state.pageOffset + rowIdx + 1) : (rowIdx + 1)
 
         HStack(spacing: 0) {
             Text("\(rowNum)")
@@ -911,29 +957,33 @@ struct WorkspaceView: View {
 
     @ViewBuilder
     private func gridCellView(rowIdx: Int, colIdx: Int, row: [CoreViewportCell], isDeleted: Bool) -> some View {
-        let colName = state.currentColumns[colIdx].name
+        let colName = displayColumns[colIdx].name
+        let isGenerated = isTableDataTab && state.isGeneratedColumn(colName)
         let cell = colIdx < row.count ? row[colIdx] : CoreViewportCell(null: true, text: "NULL")
         let key = StagedCellKey(rowIndex: rowIdx, colName: colName)
-        let stagedVal = state.stagedCells[key]
+        let stagedVal = isTableDataTab ? state.stagedCells[key] : nil
+        let stagedIsNull = isTableDataTab && state.stagedNullCells.contains(key)
         let cellBg = (!isDeleted && stagedVal != nil) ? QryBasePalette.diffEditBg : Color.clear
 
         Group {
-            if isEditableTableGrid && editingCell == key {
-                TextField("", text: $editDraft, onCommit: {
-                    state.stageCellEdit(rowIndex: rowIdx, colIndex: colIdx, newValue: editDraft, isNull: false)
-                    editingCell = nil
-                })
-                .textFieldStyle(.plain)
-                .font(.system(size: 12, design: .monospaced))
-                .foregroundStyle(t.text)
-                .focused($isEditingCellFocused)
-                .onAppear { isEditingCellFocused = true }
-                .onExitCommand { editingCell = nil }
+            if isEditableTableGrid && !isDeleted && !isGenerated && editingCell == key {
+                TextField("", text: $editDraft)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 12, design: .monospaced))
+                    .foregroundStyle(t.text)
+                    .focused($isEditingCellFocused)
+                    .onAppear { isEditingCellFocused = true }
+                    .onSubmit {
+                        guard editingCell == key else { return }
+                        state.stageCellEdit(rowIndex: rowIdx, colIndex: colIdx, newValue: editDraft, isNull: false)
+                        editingCell = nil
+                    }
+                    .onExitCommand { editingCell = nil }
             } else {
-                Text(stagedVal ?? cell.text)
+                Text(stagedIsNull ? "NULL" : (stagedVal ?? cell.text))
                     .font(.system(size: 12, design: .monospaced).monospacedDigit())
                     .strikethrough(isDeleted)
-                    .foregroundStyle((stagedVal == nil && cell.null) ? t.nullText : t.text)
+                    .foregroundStyle((stagedIsNull || (stagedVal == nil && cell.null)) ? t.nullText : t.text)
                     .lineLimit(1)
             }
         }
@@ -942,12 +992,33 @@ struct WorkspaceView: View {
         .background(cellBg)
         .contentShape(Rectangle())
         .onTapGesture(count: 2) {
-            guard isEditableTableGrid, !isDeleted else { return }
-            editDraft = stagedVal ?? (cell.null ? "NULL" : cell.text)
+            guard isEditableTableGrid, !isDeleted, !isGenerated else { return }
+            editDraft = stagedIsNull ? "" : (stagedVal ?? (cell.null ? "" : cell.text))
             editingCell = key
         }
         .onTapGesture(count: 1) {
-            state.selectedRowIndex = rowIdx
+            if isTableDataTab {
+                state.selectedRowIndex = rowIdx
+            } else {
+                state.sqlSelectedRowIndex = rowIdx
+            }
+        }
+        .contextMenu {
+            if isEditableTableGrid && !isDeleted {
+                if !isGenerated {
+                    Button("Set Cell to NULL") {
+                        editingCell = nil
+                        state.stageCellEdit(rowIndex: rowIdx, colIndex: colIdx, newValue: "", isNull: true)
+                    }
+                }
+                Button("Stage Delete Row", role: .destructive) {
+                    editingCell = nil
+                    state.stageDeleteRow(rowIndex: rowIdx)
+                }
+            }
+            if state.pendingCount > 0 {
+                Button("Preview Staged SQL (⌘S)") { state.openCommitPreview() }
+            }
         }
     }
 
@@ -974,7 +1045,7 @@ struct WorkspaceView: View {
     }
 
     private var structureGrid: some View {
-        let cols = state.schema?.tables.first(where: { $0.name == state.activeTable })?.columns ?? []
+        let cols = state.tableInfo(named: state.activeTable)?.columns ?? []
         return List(cols) { col in
             HStack {
                 Text(col.name).font(.system(size: 12, design: .monospaced)).foregroundStyle(t.text).frame(width: 160, alignment: .leading)
@@ -990,7 +1061,7 @@ struct WorkspaceView: View {
     }
 
     private var indexGrid: some View {
-        let tbl = state.schema?.tables.first(where: { $0.name == state.activeTable })
+        let tbl = state.tableInfo(named: state.activeTable)
         let idxs = tbl?.indexes ?? []
         let fks = tbl?.foreign_keys ?? []
         return List {
@@ -1064,7 +1135,7 @@ struct WorkspaceView: View {
                 }
                 .menuStyle(.borderlessButton)
                 .fixedSize()
-                .disabled(state.lastResultHandle == 0)
+                .disabled(state.sqlResultHandle == 0)
 
                 Button("Beautify ⌘I") { state.beautifyCurrentSQL() }
                     .buttonStyle(NeutralOutlineButtonStyle(theme: t))
@@ -1133,24 +1204,25 @@ struct WorkspaceView: View {
 
     private var detailsInspectorBody: some View {
         VStack(alignment: .leading, spacing: 10) {
-            if let rowIdx = state.selectedRowIndex, rowIdx < state.currentRows.count {
-                ForEach(state.currentColumns.indices, id: \.self) { colIdx in
-                    let col = state.currentColumns[colIdx]
+            if let rowIdx = displaySelectedRow, rowIdx < displayRows.count {
+                ForEach(displayColumns.indices, id: \.self) { colIdx in
+                    let col = displayColumns[colIdx]
                     if fieldSearch.isEmpty || col.name.localizedCaseInsensitiveContains(fieldSearch) {
                         let key = StagedCellKey(rowIndex: rowIdx, colName: col.name)
-                        let stagedVal = state.stagedCells[key]
-                        let cell = colIdx < state.currentRows[rowIdx].count
-                            ? state.currentRows[rowIdx][colIdx]
+                        let stagedVal = isTableDataTab ? state.stagedCells[key] : nil
+                        let stagedIsNull = isTableDataTab && state.stagedNullCells.contains(key)
+                        let cell = colIdx < displayRows[rowIdx].count
+                            ? displayRows[rowIdx][colIdx]
                             : CoreViewportCell(null: true, text: "NULL")
                         inspectorField(
-                            label: stagedVal != nil ? "\(col.name) (staged)" : col.name,
-                            value: stagedVal ?? cell.text,
-                            muted: stagedVal == nil && cell.null,
-                            staged: stagedVal != nil
+                            label: (stagedVal != nil || stagedIsNull) ? "\(col.name) (staged)" : col.name,
+                            value: stagedIsNull ? "NULL" : (stagedVal ?? cell.text),
+                            muted: stagedIsNull || (stagedVal == nil && cell.null),
+                            staged: stagedVal != nil || stagedIsNull
                         )
                     }
                 }
-            } else if let tbl = state.schema?.tables.first(where: { $0.name == state.activeTable }), let st = tbl.stats {
+            } else if isTableDataTab, let tbl = state.tableInfo(named: state.activeTable), let st = tbl.stats {
                 inspectorField(label: "table", value: tbl.name)
                 inspectorField(label: "columns", value: "\(tbl.columns.count)")
                 inspectorField(label: "data_size", value: ByteCountFormatter.string(fromByteCount: Int64(clamping: st.data_size_bytes), countStyle: .file))
@@ -1258,7 +1330,8 @@ struct WorkspaceView: View {
         guard let output = state.exportCurrentResult(format: format) else { return }
         let panel = NSSavePanel()
         panel.title = "Export Result as \(format.uppercased())"
-        panel.nameFieldStringValue = "\(state.activeTable ?? "query_result").\(ext)"
+        let baseName = state.activeIsSqlTab ? "query_result" : (state.activeTable ?? "query_result")
+        panel.nameFieldStringValue = "\(baseName).\(ext)"
         switch format {
         case "csv":
             panel.allowedContentTypes = [.commaSeparatedText]

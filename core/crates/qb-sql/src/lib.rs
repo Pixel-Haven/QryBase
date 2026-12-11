@@ -10,7 +10,10 @@ pub mod splitter;
 pub use completion::{CompletionItem, CompletionKind, complete_sql};
 pub use formatter::beautify_sql;
 pub use identifier::{quote_identifier, quote_literal};
-pub use lexer::{SqlDialect, SqlToken, SqlTokenKind, tokenize};
+pub use lexer::{
+    SqlDialect, SqlToken, SqlTokenKind, is_closed_block_comment, is_closed_quoted_identifier,
+    is_closed_string_literal, tokenize,
+};
 pub use safe_mode::{
     SafeModeAction, SafeModeAssessment, StatementSafetyClass, evaluate_redis_safe_mode,
     evaluate_safe_mode,

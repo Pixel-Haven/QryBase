@@ -3,7 +3,12 @@ import LocalAuthentication
 import QryBaseKit
 import SwiftUI
 
-private func requestBiometricOrDeviceAuth(reason: String, completion: @escaping @MainActor (Bool, String?) -> Void) {
+private func isDeviceAuthAvailable() -> Bool {
+    LAContext().canEvaluatePolicy(.deviceOwnerAuthentication, error: nil)
+}
+
+@discardableResult
+private func requestBiometricOrDeviceAuth(reason: String, completion: @escaping @MainActor (Bool, String?) -> Void) -> LAContext? {
     let ctx = LAContext()
     var authError: NSError?
     if ctx.canEvaluatePolicy(.deviceOwnerAuthentication, error: &authError) {
@@ -12,10 +17,12 @@ private func requestBiometricOrDeviceAuth(reason: String, completion: @escaping 
                 completion(success, err?.localizedDescription)
             }
         }
+        return ctx
     } else {
         Task { @MainActor in
             completion(false, authError?.localizedDescription ?? "Biometric/device authentication unavailable; type CONFIRM below.")
         }
+        return nil
     }
 }
 
@@ -77,12 +84,17 @@ struct SelfHostServerSheet: View {
                 Button("Save & Apply") {
                     let trimmed = customOrigin.trimmingCharacters(in: .whitespacesAndNewlines)
                     let email = emailDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-                    state.accountEmail = email.isEmpty ? nil : email
+                    var normalizedOrigin: String? = nil
                     if !trimmed.isEmpty {
                         guard let normalized = QryBaseAppState.validateServerOrigin(trimmed) else {
                             validationError = "Origin must be https://host[:port] (or http://localhost / http://127.0.0.1 for dev) with no path."
                             return
                         }
+                        normalizedOrigin = normalized
+                    }
+                    validationError = ""
+                    state.accountEmail = email.isEmpty ? nil : email
+                    if let normalized = normalizedOrigin {
                         state.cloudOrigin = normalized
                         state.isSelfHosted = (normalized != "https://api.qrybase.dev")
                         state.setStatus(state.isSelfHosted
@@ -221,6 +233,9 @@ struct CommitPreviewSheet: View {
     @ObservedObject var state: QryBaseAppState
     @State private var typedConfirm: String = ""
     @State private var authFeedback: String = ""
+    @State private var authContext: LAContext? = nil
+    @State private var authAttemptID: UUID? = nil
+    @State private var isAuthenticating: Bool = false
 
     private var t: QryBaseTheme { state.theme }
 
@@ -256,8 +271,8 @@ struct CommitPreviewSheet: View {
                 .cornerRadius(6)
             }
 
-            if requiresBiometric {
-                TextField("Type CONFIRM to authorize (or click Authenticate & Commit for Touch ID)", text: $typedConfirm)
+            if requiresBiometric && !isDeviceAuthAvailable() {
+                TextField("Device authentication unavailable — type CONFIRM to authorize", text: $typedConfirm)
                     .textFieldStyle(.roundedBorder)
                     .font(.system(size: 12, design: .monospaced))
             }
@@ -266,29 +281,65 @@ struct CommitPreviewSheet: View {
                 Text(authFeedback)
                     .font(.system(size: 11.5))
                     .foregroundStyle(Color(hex: 0xE5484D))
+            } else if state.isErrorStatus && !state.statusMessage.isEmpty {
+                Text(state.statusMessage)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(Color(hex: 0xE5484D))
             }
 
             HStack {
                 Button("Discard All") {
+                    authContext?.invalidate()
+                    authContext = nil
+                    authAttemptID = nil
+                    isAuthenticating = false
                     state.discardStagedChanges()
                     state.showCommitPreviewModal = false
                 }
                 Spacer()
-                Button("Cancel") { state.showCommitPreviewModal = false }
+                Button("Cancel") {
+                    authContext?.invalidate()
+                    authContext = nil
+                    authAttemptID = nil
+                    isAuthenticating = false
+                    state.showCommitPreviewModal = false
+                }
                 if requiresBiometric {
-                    Button(typedConfirm.trimmingCharacters(in: .whitespaces) == "CONFIRM" ? "Commit (Confirmed)" : "Authenticate & Commit") {
-                        if typedConfirm.trimmingCharacters(in: .whitespaces) == "CONFIRM" {
-                            state.confirmCommitStaged(biometricVerified: true)
-                        } else {
-                            requestBiometricOrDeviceAuth(reason: "Authorize QryBase Guarded Safe Mode commit") { ok, errMsg in
+                    let canAuth = isDeviceAuthAvailable()
+                    Button(canAuth ? "Authenticate & Commit" : "Commit (Confirmed)") {
+                        if canAuth {
+                            guard !isAuthenticating else { return }
+                            let targetSession = state.sessionHandle
+                            let targetTable = state.activeTable
+                            let targetSchema = state.activeTableSchema
+                            let attemptID = UUID()
+                            authContext?.invalidate()
+                            authAttemptID = attemptID
+                            isAuthenticating = true
+                            authContext = requestBiometricOrDeviceAuth(reason: "Authorize QryBase Guarded Safe Mode commit") { ok, errMsg in
+                                guard authAttemptID == attemptID else { return }
+                                isAuthenticating = false
+                                authContext = nil
+                                authAttemptID = nil
+                                guard state.showCommitPreviewModal,
+                                      state.sessionHandle == targetSession,
+                                      state.activeTable == targetTable,
+                                      state.activeTableSchema == targetSchema else { return }
                                 if ok {
+                                    authFeedback = ""
                                     state.confirmCommitStaged(biometricVerified: true)
                                 } else {
                                     authFeedback = errMsg ?? "Authentication cancelled."
                                 }
                             }
+                        } else if typedConfirm.trimmingCharacters(in: .whitespaces) == "CONFIRM" {
+                            authFeedback = ""
+                            state.confirmCommitStaged(biometricVerified: true)
+                        } else {
+                            authFeedback = "Type CONFIRM above to authorize this guarded commit."
                         }
                     }
+                    .disabled(isAuthenticating)
                     .buttonStyle(.borderedProminent)
                     .tint(Color(hex: 0xE5484D))
                 } else {
@@ -301,6 +352,12 @@ struct CommitPreviewSheet: View {
         .padding(20)
         .frame(width: 540)
         .background(t.panel)
+        .onDisappear {
+            authContext?.invalidate()
+            authContext = nil
+            authAttemptID = nil
+            isAuthenticating = false
+        }
     }
 }
 
@@ -308,6 +365,9 @@ struct RawSQLSafeModeSheet: View {
     @ObservedObject var state: QryBaseAppState
     @State private var typedConfirm: String = ""
     @State private var authFeedback: String = ""
+    @State private var authContext: LAContext? = nil
+    @State private var authAttemptID: UUID? = nil
+    @State private var isAuthenticating: Bool = false
 
     private var t: QryBaseTheme { state.theme }
 
@@ -344,8 +404,8 @@ struct RawSQLSafeModeSheet: View {
             .overlay(RoundedRectangle(cornerRadius: 6).stroke(t.border, lineWidth: 1))
             .cornerRadius(6)
 
-            if requiresBiometric {
-                TextField("Type CONFIRM to authorize (or click Authenticate & Execute for Touch ID)", text: $typedConfirm)
+            if requiresBiometric && !isDeviceAuthAvailable() {
+                TextField("Device authentication unavailable — type CONFIRM to authorize", text: $typedConfirm)
                     .textFieldStyle(.roundedBorder)
                     .font(.system(size: 12, design: .monospaced))
             }
@@ -359,29 +419,54 @@ struct RawSQLSafeModeSheet: View {
             HStack {
                 Spacer()
                 Button("Cancel") {
+                    authContext?.invalidate()
+                    authContext = nil
+                    authAttemptID = nil
+                    isAuthenticating = false
                     state.showRawSQLSafeModeModal = false
                     state.pendingRawSQL = ""
                     state.pendingRawSafeMode = nil
                 }
                 if requiresBiometric {
-                    Button(typedConfirm.trimmingCharacters(in: .whitespaces) == "CONFIRM" ? "Execute (Confirmed)" : "Authenticate & Execute") {
-                        if typedConfirm.trimmingCharacters(in: .whitespaces) == "CONFIRM" {
-                            state.confirmPendingRawSQL()
-                        } else {
-                            requestBiometricOrDeviceAuth(reason: "Authorize QryBase Guarded Safe Mode SQL execution") { ok, errMsg in
+                    let canAuth = isDeviceAuthAvailable()
+                    Button(canAuth ? "Authenticate & Execute" : "Execute (Confirmed)") {
+                        if canAuth {
+                            guard !isAuthenticating else { return }
+                            let targetSession = state.sessionHandle
+                            let targetSQL = state.pendingRawSQL
+                            let attemptID = UUID()
+                            authContext?.invalidate()
+                            authAttemptID = attemptID
+                            isAuthenticating = true
+                            authContext = requestBiometricOrDeviceAuth(reason: "Authorize QryBase Guarded Safe Mode SQL execution") { ok, errMsg in
+                                guard authAttemptID == attemptID else { return }
+                                isAuthenticating = false
+                                authContext = nil
+                                authAttemptID = nil
+                                guard state.showRawSQLSafeModeModal,
+                                      state.sessionHandle == targetSession,
+                                      state.pendingRawSQL == targetSQL,
+                                      !targetSQL.isEmpty else { return }
                                 if ok {
-                                    state.confirmPendingRawSQL()
+                                    authFeedback = ""
+                                    state.confirmPendingRawSQL(biometricVerified: true)
                                 } else {
                                     authFeedback = errMsg ?? "Authentication cancelled."
                                 }
                             }
+                        } else if typedConfirm.trimmingCharacters(in: .whitespaces) == "CONFIRM" {
+                            authFeedback = ""
+                            state.confirmPendingRawSQL(biometricVerified: true)
+                        } else {
+                            authFeedback = "Type CONFIRM above to authorize this guarded SQL execution."
                         }
                     }
+                    .disabled(isAuthenticating)
                     .buttonStyle(.borderedProminent)
                     .tint(Color(hex: 0xE5484D))
                 } else {
                     Button("Approve & Execute") {
-                        state.confirmPendingRawSQL()
+                        state.confirmPendingRawSQL(biometricVerified: false)
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(Color(hex: 0xE5484D))
@@ -391,6 +476,12 @@ struct RawSQLSafeModeSheet: View {
         .padding(20)
         .frame(width: 520)
         .background(t.panel)
+        .onDisappear {
+            authContext?.invalidate()
+            authContext = nil
+            authAttemptID = nil
+            isAuthenticating = false
+        }
     }
 }
 
@@ -448,12 +539,13 @@ struct DeepLinkApprovalSheet: View {
 struct InsertRowSheet: View {
     @ObservedObject var state: QryBaseAppState
     @State private var fieldDrafts: [String: String] = [:]
+    @State private var nullColumns: Set<String> = []
     @State private var validationError: String = ""
 
     private var t: QryBaseTheme { state.theme }
 
     private var columns: [CoreColumnInfo] {
-        state.schema?.tables.first(where: { $0.name == state.activeTable })?.columns ?? []
+        state.tableInfo(named: state.activeTable)?.columns ?? []
     }
 
     var body: some View {
@@ -462,13 +554,14 @@ struct InsertRowSheet: View {
                 .font(.headline)
                 .foregroundStyle(t.text)
 
-            Text("Row stages locally in emerald until explicit ⌘S commit. Leave blank for NULL (or omit for DEFAULT).")
+            Text("Row stages locally in emerald until explicit ⌘S commit. Toggle NULL for explicit SQL NULL or leave blank to use column DEFAULT.")
                 .font(.system(size: 11.5))
                 .foregroundStyle(t.muted)
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 8) {
                     ForEach(columns) { col in
+                        let isGenerated = col.extra?.uppercased().contains("GENERATED") == true
                         HStack(spacing: 8) {
                             HStack(spacing: 4) {
                                 if col.is_primary_key {
@@ -478,19 +571,42 @@ struct InsertRowSheet: View {
                                 }
                                 Text(col.name)
                                     .font(.system(size: 12, design: .monospaced))
-                                    .foregroundStyle(t.text)
+                                    .foregroundStyle(isGenerated ? t.muted : t.text)
                             }
-                            .frame(width: 140, alignment: .leading)
+                            .frame(width: 130, alignment: .leading)
 
                             TextField(
-                                "\(col.data_type)\(col.nullable ? " (nullable)" : " NOT NULL")",
+                                isGenerated
+                                    ? "GENERATED (computed by database)"
+                                    : (nullColumns.contains(col.name) ? "NULL" : "\(col.data_type)\(col.nullable ? " (nullable)" : " NOT NULL")"),
                                 text: Binding(
                                     get: { fieldDrafts[col.name] ?? "" },
-                                    set: { fieldDrafts[col.name] = $0 }
+                                    set: {
+                                        fieldDrafts[col.name] = $0
+                                        if !$0.isEmpty { nullColumns.remove(col.name) }
+                                    }
                                 )
                             )
                             .textFieldStyle(.roundedBorder)
                             .font(.system(size: 12, design: .monospaced))
+                            .disabled(isGenerated || nullColumns.contains(col.name))
+
+                            if col.nullable && !isGenerated {
+                                Toggle("NULL", isOn: Binding(
+                                    get: { nullColumns.contains(col.name) },
+                                    set: { isNull in
+                                        if isNull {
+                                            nullColumns.insert(col.name)
+                                            fieldDrafts[col.name] = ""
+                                        } else {
+                                            nullColumns.remove(col.name)
+                                        }
+                                    }
+                                ))
+                                .toggleStyle(.checkbox)
+                                .font(.system(size: 10.5, design: .monospaced))
+                                .foregroundStyle(t.muted)
+                            }
                         }
                     }
                 }
@@ -509,19 +625,20 @@ struct InsertRowSheet: View {
                 Button("Stage Row") {
                     var values: [String: String?] = [:]
                     for col in columns {
-                        let raw = fieldDrafts[col.name] ?? ""
-                        if raw.isEmpty {
-                            if col.nullable && col.default_expr == nil {
-                                values.updateValue(nil, forKey: col.name)
-                            }
-                        } else if raw == "NULL" {
+                        if col.extra?.uppercased().contains("GENERATED") == true {
+                            continue
+                        }
+                        if nullColumns.contains(col.name) {
                             values.updateValue(nil, forKey: col.name)
-                        } else {
+                            continue
+                        }
+                        let raw = fieldDrafts[col.name] ?? ""
+                        if !raw.isEmpty {
                             values.updateValue(raw, forKey: col.name)
                         }
                     }
                     guard !values.isEmpty else {
-                        validationError = "Enter at least one column value to stage a row."
+                        validationError = "Enter at least one column value or mark a column NULL to stage a row."
                         return
                     }
                     validationError = ""
@@ -533,7 +650,7 @@ struct InsertRowSheet: View {
             }
         }
         .padding(20)
-        .frame(width: 480)
+        .frame(width: 520)
         .background(t.panel)
     }
 }
@@ -614,7 +731,7 @@ struct OpenAnythingSheet: View {
                     .listRowBackground(t.panel)
                     .contentShape(Rectangle())
                     .onTapGesture {
-                        state.openTableTab(tbl.name)
+                        state.openTableTab(tbl.name, schema: tbl.schema)
                         state.showOpenAnythingModal = false
                     }
                 }
@@ -628,7 +745,7 @@ struct OpenAnythingSheet: View {
                     .listRowBackground(t.panel)
                     .contentShape(Rectangle())
                     .onTapGesture {
-                        state.openTableTab(v.name)
+                        state.openTableTab(v.name, schema: v.schema)
                         state.showOpenAnythingModal = false
                     }
                 }
@@ -674,10 +791,22 @@ struct CreateConnectionSheet: View {
         let trimmedDB = database.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedSQLite = sqlitePath.trimmingCharacters(in: .whitespacesAndNewlines)
         let resolvedPort = UInt16(port.trimmingCharacters(in: .whitespacesAndNewlines)) ?? engine.defaultPort
+        let resolvedSQLitePath = trimmedSQLite.isEmpty ? ":memory:" : trimmedSQLite
+        let resolvedDB: String
+        switch engine {
+        case .redis:
+            resolvedDB = "db0"
+        case .sqlite:
+            resolvedDB = resolvedSQLitePath == ":memory:"
+                ? "main"
+                : URL(fileURLWithPath: resolvedSQLitePath).deletingPathExtension().lastPathComponent
+        case .postgres:
+            resolvedDB = trimmedDB.isEmpty ? "postgres" : trimmedDB
+        }
         let subtitle: String
         switch engine {
-        case .sqlite:   subtitle = trimmedSQLite.isEmpty ? ":memory:" : trimmedSQLite
-        case .postgres: subtitle = "\(trimmedHost):\(resolvedPort) : \(trimmedDB)"
+        case .sqlite:   subtitle = resolvedSQLitePath
+        case .postgres: subtitle = "\(trimmedHost):\(resolvedPort) : \(resolvedDB)"
         case .redis:    subtitle = "\(trimmedHost):\(resolvedPort) (Redis)"
         }
         return SavedConnectionItem(
@@ -688,8 +817,8 @@ struct CreateConnectionSheet: View {
             host: trimmedHost.isEmpty ? "127.0.0.1" : trimmedHost,
             port: resolvedPort,
             username: trimmedUser,
-            database: engine == .redis ? "db0" : trimmedDB,
-            sqlitePath: engine == .sqlite ? (trimmedSQLite.isEmpty ? ":memory:" : trimmedSQLite) : nil,
+            database: resolvedDB,
+            sqlitePath: engine == .sqlite ? resolvedSQLitePath : nil,
             safeMode: env == .production ? "guarded" : (env == .staging ? "alert" : "off"),
             tlsMode: engine == .sqlite ? "disable" : tlsMode
         )
@@ -709,6 +838,12 @@ struct CreateConnectionSheet: View {
             .pickerStyle(.segmented)
             .onChange(of: engine) { _, next in
                 port = String(next.defaultPort)
+                tlsMode = (next == .postgres ? "prefer" : "disable")
+                if next == .redis {
+                    user = ""
+                } else if next == .postgres && user.isEmpty {
+                    user = "postgres"
+                }
                 let defaultNames: Set<String> = ["", "Local SQLite", "Local PostgreSQL", "Local Redis"]
                 if defaultNames.contains(name.trimmingCharacters(in: .whitespacesAndNewlines)) {
                     if next == .sqlite { name = "Local SQLite" }

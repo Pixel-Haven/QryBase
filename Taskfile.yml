@@ -72,7 +72,7 @@ tasks:
     desc: Run race-enabled Go tests for qrybase-cloud
     dir: cloud
     cmds:
-      - go test -race ./...
+      - '{{.GO}} test -race ./...'
 
   cloud:check:
     desc: Run fmt, lint, and race-enabled tests for cloud/
@@ -92,6 +92,7 @@ tasks:
       - node --check web/portal.js
       - node --check web/share.js
       - node --check web/site.js
+      - '! grep -rniE "8E8E9[3]|F4F4F[5]" web/ apple/Sources/ linux/crates/ windows/QryBase.App/ brand/icons/ docs/'
 
   apple:test:
     desc: Build release libqb_ffi.a and run Swift 6 QryBaseKit FFI tests (macOS)

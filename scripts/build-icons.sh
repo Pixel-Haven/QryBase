@@ -13,6 +13,148 @@ trap 'rm -rf "${TMP_DIR}"' EXIT
 
 mkdir -p "${PNG_DIR}" "${MACOS_PNG_DIR}" "${APPICONSET_DIR}" "${WIN_ASSETS_DIR}"
 
+MACOS_SVG_RENDERER=""
+ensure_macos_svg_renderer() {
+  if [[ -n "${MACOS_SVG_RENDERER}" ]]; then
+    return 0
+  fi
+  local src="${TMP_DIR}/svg2png.swift"
+  local bin="${TMP_DIR}/svg2png"
+  cat > "${src}" <<'SWIFT'
+import AppKit
+import Foundation
+import WebKit
+
+guard CommandLine.arguments.count == 4,
+      let size = Int(CommandLine.arguments[3]),
+      size > 0 else {
+    fputs("usage: svg2png <input.svg> <output.png> <size>\n", stderr)
+    exit(2)
+}
+
+let inputURL = URL(fileURLWithPath: CommandLine.arguments[1])
+let outputURL = URL(fileURLWithPath: CommandLine.arguments[2])
+
+guard let svgData = try? Data(contentsOf: inputURL) else {
+    fputs("error: failed to read \(inputURL.path)\n", stderr)
+    exit(1)
+}
+let b64 = svgData.base64EncodedString()
+let html = """
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  html, body { margin: 0; padding: 0; width: \(size)px; height: \(size)px; background: transparent; overflow: hidden; }
+  img { display: block; width: \(size)px; height: \(size)px; }
+</style>
+</head>
+<body><img src="data:image/svg+xml;base64,\(b64)"></body>
+</html>
+"""
+
+let app = NSApplication.shared
+app.setActivationPolicy(.prohibited)
+
+final class Renderer: NSObject, WKNavigationDelegate {
+    let webView: WKWebView
+    let size: Int
+    let outputURL: URL
+    var done = false
+
+    init(size: Int, outputURL: URL) {
+        self.size = size
+        self.outputURL = outputURL
+        let cfg = WKWebViewConfiguration()
+        self.webView = WKWebView(frame: CGRect(x: 0, y: 0, width: size, height: size), configuration: cfg)
+        super.init()
+        self.webView.setValue(false, forKey: "drawsBackground")
+        self.webView.navigationDelegate = self
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        let snapCfg = WKSnapshotConfiguration()
+        snapCfg.rect = CGRect(x: 0, y: 0, width: size, height: size)
+        snapCfg.snapshotWidth = NSNumber(value: size)
+        webView.takeSnapshot(with: snapCfg) { image, error in
+            if let error = error {
+                fputs("error: WKWebView snapshot failed: \(error.localizedDescription)\n", stderr)
+                exit(1)
+            }
+            guard let image = image,
+                  let rep = NSBitmapImageRep(
+                    bitmapDataPlanes: nil,
+                    pixelsWide: self.size,
+                    pixelsHigh: self.size,
+                    bitsPerSample: 8,
+                    samplesPerPixel: 4,
+                    hasAlpha: true,
+                    isPlanar: false,
+                    colorSpaceName: .deviceRGB,
+                    bytesPerRow: 0,
+                    bitsPerPixel: 0
+                  ) else {
+                fputs("error: failed to allocate RGBA bitmap\n", stderr)
+                exit(1)
+            }
+            rep.size = NSSize(width: self.size, height: self.size)
+            NSGraphicsContext.saveGraphicsState()
+            if let ctx = NSGraphicsContext(bitmapImageRep: rep) {
+                NSGraphicsContext.current = ctx
+                ctx.imageInterpolation = .high
+                NSColor.clear.set()
+                NSRect(x: 0, y: 0, width: self.size, height: self.size).fill()
+                image.draw(
+                    in: NSRect(x: 0, y: 0, width: self.size, height: self.size),
+                    from: NSRect(origin: .zero, size: image.size),
+                    operation: .sourceOver,
+                    fraction: 1.0
+                )
+            }
+            NSGraphicsContext.restoreGraphicsState()
+            guard let pngData = rep.representation(using: .png, properties: [:]) else {
+                fputs("error: failed to encode PNG\n", stderr)
+                exit(1)
+            }
+            do {
+                try pngData.write(to: self.outputURL, options: .atomic)
+            } catch {
+                fputs("error: failed to write \(self.outputURL.path): \(error.localizedDescription)\n", stderr)
+                exit(1)
+            }
+            self.done = true
+            CFRunLoopStop(CFRunLoopGetMain())
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        fputs("error: WKWebView navigation failed: \(error.localizedDescription)\n", stderr)
+        exit(1)
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        fputs("error: WKWebView provisional navigation failed: \(error.localizedDescription)\n", stderr)
+        exit(1)
+    }
+}
+
+let renderer = Renderer(size: size, outputURL: outputURL)
+renderer.webView.loadHTMLString(html, baseURL: nil)
+
+let deadline = Date().addingTimeInterval(30)
+while !renderer.done && Date() < deadline {
+    RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.05))
+}
+if !renderer.done {
+    fputs("error: timed out rendering SVG via WKWebView\n", stderr)
+    exit(1)
+}
+SWIFT
+  swiftc -O "${src}" -o "${bin}"
+  MACOS_SVG_RENDERER="${bin}"
+}
+
 render_svg_to_png() {
   local src_svg="$1"
   local dst_png="$2"
@@ -20,18 +162,11 @@ render_svg_to_png() {
 
   if command -v rsvg-convert >/dev/null 2>&1; then
     rsvg-convert -w "${size}" -h "${size}" "${src_svg}" -o "${dst_png}"
-  elif command -v qlmanage >/dev/null 2>&1; then
-    local qtmp="${TMP_DIR}/ql_${RANDOM}"
-    mkdir -p "${qtmp}"
-    qlmanage -t -s "${size}" -o "${qtmp}" "${src_svg}" >/dev/null 2>&1
-    local rendered="${qtmp}/$(basename "${src_svg}").png"
-    if [[ ! -f "${rendered}" ]]; then
-      echo "error: qlmanage failed to render ${src_svg}" >&2
-      exit 1
-    fi
-    sips -z "${size}" "${size}" "${rendered}" --out "${dst_png}" >/dev/null
+  elif [[ "$(uname -s)" == "Darwin" ]] && command -v swiftc >/dev/null 2>&1; then
+    ensure_macos_svg_renderer
+    "${MACOS_SVG_RENDERER}" "${src_svg}" "${dst_png}" "${size}"
   else
-    echo "error: requires rsvg-convert (Linux/Homebrew) or qlmanage+sips (macOS)" >&2
+    echo "error: requires rsvg-convert (Linux/Homebrew) or macOS swiftc+WebKit (qlmanage flattens SVG onto opaque white)" >&2
     exit 1
   fi
 }
@@ -259,5 +394,60 @@ if command -v iconutil >/dev/null 2>&1; then
 else
   echo "note: iconutil unavailable on this OS; skipped QryBase.icns"
 fi
+
+echo "Verifying generated icon alpha/opacity invariants..."
+python3 - "${PNG_DIR}/icon-1024.png" "${MACOS_PNG_DIR}/icon-1024.png" "${APPICONSET_DIR}/ios-1024x1024.png" <<'PY'
+import struct
+import sys
+import zlib
+from pathlib import Path
+
+def inspect_png(path: Path):
+    raw = path.read_bytes()
+    if raw[:8] != b"\x89PNG\r\n\x1a\n":
+        raise SystemExit(f"{path}: not a PNG")
+    pos = 8
+    w = h = depth = ctype = 0
+    has_trns = False
+    idat = bytearray()
+    while pos < len(raw):
+        length = struct.unpack(">I", raw[pos:pos+4])[0]
+        chunk = raw[pos+4:pos+8]
+        data = raw[pos+8:pos+8+length]
+        pos += 12 + length
+        if chunk == b"IHDR":
+            w, h, depth, ctype, _, _, _ = struct.unpack(">IIBBBBB", data)
+        elif chunk == b"tRNS":
+            has_trns = True
+        elif chunk == b"IDAT":
+            idat.extend(data)
+        elif chunk == b"IEND":
+            break
+    decomp = zlib.decompress(bytes(idat))
+    # Row 0 pixel (0, 0): filter byte at index 0, first pixel immediately follows
+    first_px = None
+    if ctype == 6 and depth == 8:
+        # For pixel (0,0) on row 0, left=0 and up=0 for all PNG filters (0..4), so raw byte == decoded byte
+        first_px = tuple(decomp[1:5])
+    return w, h, depth, ctype, has_trns, first_px
+
+for transparent_path in [Path(sys.argv[1]), Path(sys.argv[2])]:
+    w, h, depth, ctype, _, px = inspect_png(transparent_path)
+    if (w, h) != (1024, 1024) or ctype != 6 or px is None or px[3] != 0:
+        raise SystemExit(
+            f"FAIL {transparent_path}: expected 1024x1024 RGBA with transparent corner (0,0) alpha==0, "
+            f"got {w}x{h} color_type={ctype} corner={px}"
+        )
+
+ios_path = Path(sys.argv[3])
+w, h, depth, ctype, has_trns, _ = inspect_png(ios_path)
+if (w, h) != (1024, 1024) or ctype != 2 or has_trns:
+    raise SystemExit(
+        f"FAIL {ios_path}: expected opaque 1024x1024 24-bit RGB (color_type=2, no tRNS), "
+        f"got {w}x{h} color_type={ctype} has_trns={has_trns}"
+    )
+
+print("OK: desktop/macOS icons verified transparent RGBA (corner alpha=0); iOS icon verified opaque RGB (color_type=2).")
+PY
 
 echo "Icon assets generated in ${OUT_DIR}"

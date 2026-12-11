@@ -96,20 +96,20 @@ func (s *Service) Register(ctx context.Context, accountID uuid.UUID, req api.Reg
 		return api.Device{}, fmt.Errorf("%w: key_device_id must be a non-nil UUID", ErrInvalidInput)
 	}
 	name := strings.TrimSpace(req.Name)
-	if len(name) == 0 || len(name) > 120 {
-		return api.Device{}, fmt.Errorf("%w: name must be 1..120 characters", ErrInvalidInput)
+	if len(name) == 0 || len(name) > 120 || strings.ContainsRune(name, 0) {
+		return api.Device{}, fmt.Errorf("%w: name must be 1..120 characters without NUL bytes", ErrInvalidInput)
 	}
 	machineIDHash := strings.TrimSpace(req.MachineIdHash)
-	if len(machineIDHash) < 16 || len(machineIDHash) > 128 {
-		return api.Device{}, fmt.Errorf("%w: machine_id_hash must be 16..128 characters", ErrInvalidInput)
+	if len(machineIDHash) < 16 || len(machineIDHash) > 128 || strings.ContainsRune(machineIDHash, 0) {
+		return api.Device{}, fmt.Errorf("%w: machine_id_hash must be 16..128 characters without NUL bytes", ErrInvalidInput)
 	}
 	appVersion := strings.TrimSpace(req.AppVersion)
-	if len(appVersion) == 0 || len(appVersion) > 64 {
-		return api.Device{}, fmt.Errorf("%w: app_version must be 1..64 characters", ErrInvalidInput)
+	if len(appVersion) == 0 || len(appVersion) > 64 || strings.ContainsRune(appVersion, 0) {
+		return api.Device{}, fmt.Errorf("%w: app_version must be 1..64 characters without NUL bytes", ErrInvalidInput)
 	}
 	osVersion := strings.TrimSpace(req.OsVersion)
-	if len(osVersion) == 0 || len(osVersion) > 64 {
-		return api.Device{}, fmt.Errorf("%w: os_version must be 1..64 characters", ErrInvalidInput)
+	if len(osVersion) == 0 || len(osVersion) > 64 || strings.ContainsRune(osVersion, 0) {
+		return api.Device{}, fmt.Errorf("%w: os_version must be 1..64 characters without NUL bytes", ErrInvalidInput)
 	}
 	if err := validateOptionalKey32(req.DskPublicKey); err != nil {
 		return api.Device{}, err
@@ -124,22 +124,27 @@ func (s *Service) Register(ctx context.Context, accountID uuid.UUID, req api.Reg
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	// Serialize device registration per account to enforce device caps cleanly.
-	if _, err := tx.Exec(ctx, `SELECT id FROM accounts WHERE id = $1 FOR UPDATE`, accountID); err != nil {
+	// Serialize device registration per account with FOR NO KEY UPDATE (compatible with FK FOR KEY SHARE locks).
+	if _, err := tx.Exec(ctx, `SELECT id FROM accounts WHERE id = $1 FOR NO KEY UPDATE`, accountID); err != nil {
 		return api.Device{}, err
 	}
 
 	var existingID uuid.UUID
+	var existingMachineIDHash string
+	var existingPlatform string
 	var existingRevoked *time.Time
 	err = tx.QueryRow(ctx, `
-		SELECT id, revoked_at
+		SELECT id, machine_id_hash, platform, revoked_at
 		FROM devices
 		WHERE account_id = $1 AND install_id = $2
-	`, accountID, req.InstallId).Scan(&existingID, &existingRevoked)
+	`, accountID, req.InstallId).Scan(&existingID, &existingMachineIDHash, &existingPlatform, &existingRevoked)
 
 	isNewActive := errors.Is(err, pgx.ErrNoRows) || existingRevoked != nil
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return api.Device{}, err
+	}
+	if !isNewActive && (existingMachineIDHash != machineIDHash || existingPlatform != string(req.Platform)) {
+		return api.Device{}, fmt.Errorf("%w: install_id is already bound to an active device on another machine or platform", ErrConflict)
 	}
 
 	if isNewActive {
@@ -206,24 +211,24 @@ func (s *Service) Update(ctx context.Context, accountID, deviceID uuid.UUID, req
 	var trimmedName *string
 	if req.Name != nil {
 		n := strings.TrimSpace(*req.Name)
-		if len(n) == 0 || len(n) > 120 {
-			return api.Device{}, fmt.Errorf("%w: name must be 1..120 characters", ErrInvalidInput)
+		if len(n) == 0 || len(n) > 120 || strings.ContainsRune(n, 0) {
+			return api.Device{}, fmt.Errorf("%w: name must be 1..120 characters without NUL bytes", ErrInvalidInput)
 		}
 		trimmedName = &n
 	}
 	var trimmedAppVer *string
 	if req.AppVersion != nil {
 		v := strings.TrimSpace(*req.AppVersion)
-		if len(v) == 0 || len(v) > 64 {
-			return api.Device{}, fmt.Errorf("%w: app_version must be 1..64 characters", ErrInvalidInput)
+		if len(v) == 0 || len(v) > 64 || strings.ContainsRune(v, 0) {
+			return api.Device{}, fmt.Errorf("%w: app_version must be 1..64 characters without NUL bytes", ErrInvalidInput)
 		}
 		trimmedAppVer = &v
 	}
 	var trimmedOSVer *string
 	if req.OsVersion != nil {
 		v := strings.TrimSpace(*req.OsVersion)
-		if len(v) == 0 || len(v) > 64 {
-			return api.Device{}, fmt.Errorf("%w: os_version must be 1..64 characters", ErrInvalidInput)
+		if len(v) == 0 || len(v) > 64 || strings.ContainsRune(v, 0) {
+			return api.Device{}, fmt.Errorf("%w: os_version must be 1..64 characters without NUL bytes", ErrInvalidInput)
 		}
 		trimmedOSVer = &v
 	}
@@ -258,7 +263,6 @@ func (s *Service) Update(ctx context.Context, accountID, deviceID uuid.UUID, req
 	}
 	_ = s.audit.Record(ctx, audit.Event{
 		ActorAccountID: &accountID,
-		ActorDeviceID:  &deviceID,
 		Action:         "device.updated",
 		TargetType:     "device",
 		TargetID:       deviceID.String(),
@@ -297,7 +301,6 @@ func (s *Service) Revoke(ctx context.Context, accountID, deviceID uuid.UUID, ip 
 	}
 	_ = s.audit.Record(ctx, audit.Event{
 		ActorAccountID: &accountID,
-		ActorDeviceID:  &deviceID,
 		Action:         "device.revoked",
 		TargetType:     "device",
 		TargetID:       deviceID.String(),

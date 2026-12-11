@@ -86,15 +86,15 @@ func (s *Service) UpsertFromIdentity(
 		return Account{}, err
 	}
 	explicitDisplayName := strings.TrimSpace(displayName)
-	if len(explicitDisplayName) > 120 {
-		return Account{}, fmt.Errorf("%w: display_name must be <= 120 characters", ErrInvalidInput)
+	if strings.ContainsRune(explicitDisplayName, 0) || len(explicitDisplayName) > 120 {
+		return Account{}, fmt.Errorf("%w: display_name must be <= 120 characters without NUL bytes", ErrInvalidInput)
 	}
 	fallbackDisplayName := explicitDisplayName
 	if fallbackDisplayName == "" {
 		fallbackDisplayName = strings.SplitN(email, "@", 2)[0]
 	}
 
-	adminGroupsConfigured := len(s.cfg.OIDCAdminGroupIDs) > 0
+	adminGroupsConfigured := len(s.cfg.OIDCAdminGroupIDs) > 0 && groups != nil
 	isAdminFromGroups := false
 	for _, g := range groups {
 		if slices.Contains(s.cfg.OIDCAdminGroupIDs, g) {
@@ -103,9 +103,39 @@ func (s *Service) UpsertFromIdentity(
 		}
 	}
 
+	var acc Account
+	for attempt := 0; attempt < 2; attempt++ {
+		var retry bool
+		acc, retry, err = s.upsertFromIdentityTx(
+			ctx, email, explicitDisplayName, fallbackDisplayName,
+			provider, issuer, subject, adminGroupsConfigured, isAdminFromGroups, emailVerified,
+		)
+		if err != nil {
+			return Account{}, err
+		}
+		if !retry {
+			_ = s.audit.Record(ctx, audit.Event{
+				ActorAccountID: &acc.ID,
+				Action:         "account.sign_in",
+				TargetType:     "account",
+				TargetID:       acc.ID.String(),
+				Metadata:       map[string]any{"provider": provider, "is_admin": acc.IsServerAdmin},
+				IP:             ip,
+			})
+			return acc, nil
+		}
+	}
+	return acc, fmt.Errorf("concurrent account identity conflict for %s", email)
+}
+
+func (s *Service) upsertFromIdentityTx(
+	ctx context.Context,
+	email, explicitDisplayName, fallbackDisplayName, provider, issuer, subject string,
+	adminGroupsConfigured, isAdminFromGroups, emailVerified bool,
+) (Account, bool, error) {
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
-		return Account{}, fmt.Errorf("begin account upsert: %w", err)
+		return Account{}, false, fmt.Errorf("begin account upsert: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
@@ -119,16 +149,17 @@ func (s *Service) UpsertFromIdentity(
 	var boundAccountID uuid.UUID
 	foundByIdentity := false
 	if issuer != "" && subject != "" {
+		// Omit FOR UPDATE here so all code paths lock `accounts` BEFORE `account_identities`
+		// (prevents 40P01 lock-order inversion deadlocks; account_id is immutable on conflict).
 		err = tx.QueryRow(ctx, `
 			SELECT account_id
 			FROM account_identities
 			WHERE issuer = $1 AND subject = $2
-			FOR UPDATE
 		`, issuer, subject).Scan(&boundAccountID)
 		if err == nil {
 			foundByIdentity = true
 		} else if !errors.Is(err, pgx.ErrNoRows) {
-			return Account{}, fmt.Errorf("lookup account identity: %w", err)
+			return Account{}, false, fmt.Errorf("lookup account identity: %w", err)
 		}
 	}
 
@@ -137,24 +168,46 @@ func (s *Service) UpsertFromIdentity(
 			UPDATE accounts
 			SET display_name      = CASE WHEN $2 <> '' THEN $2 ELSE display_name END,
 			    is_server_admin   = CASE WHEN $3 THEN $4 ELSE is_server_admin END,
-			    email_verified_at = COALESCE(email_verified_at, $5),
+			    email_verified_at = CASE WHEN email = $6 THEN COALESCE(email_verified_at, $5) ELSE email_verified_at END,
 			    updated_at        = NOW()
 			WHERE id = $1
 			RETURNING id, email, display_name, is_server_admin, email_verified_at, locked_at, created_at
-		`, boundAccountID, explicitDisplayName, adminGroupsConfigured, isAdminFromGroups, verifiedAt).Scan(
+		`, boundAccountID, explicitDisplayName, adminGroupsConfigured, isAdminFromGroups, verifiedAt, email).Scan(
 			&acc.ID, &acc.Email, &acc.DisplayName, &acc.IsServerAdmin,
 			&acc.EmailVerifiedAt, &acc.LockedAt, &acc.CreatedAt,
 		)
 		if err != nil {
-			return Account{}, fmt.Errorf("update bound account: %w", err)
+			return Account{}, false, fmt.Errorf("update bound account: %w", err)
 		}
 	} else {
 		var existingID uuid.UUID
-		err = tx.QueryRow(ctx, `SELECT id FROM accounts WHERE email = $1 FOR UPDATE`, email).Scan(&existingID)
-		switch {
-		case err == nil:
-			if issuer != "" && subject != "" && !emailVerified {
-				return Account{}, ErrEmailUnverified
+		var existingVerifiedAt *time.Time
+		err = tx.QueryRow(ctx, `SELECT id, email_verified_at FROM accounts WHERE email = $1 FOR NO KEY UPDATE`, email).Scan(&existingID, &existingVerifiedAt)
+		if errors.Is(err, pgx.ErrNoRows) {
+			err = tx.QueryRow(ctx, `
+				INSERT INTO accounts (email, display_name, is_server_admin, email_verified_at)
+				VALUES ($1, $2, $3, $4)
+				ON CONFLICT (email) DO NOTHING
+				RETURNING id, email, display_name, is_server_admin, email_verified_at, locked_at, created_at
+			`, email, fallbackDisplayName, isAdminFromGroups, verifiedAt).Scan(
+				&acc.ID, &acc.Email, &acc.DisplayName, &acc.IsServerAdmin,
+				&acc.EmailVerifiedAt, &acc.LockedAt, &acc.CreatedAt,
+			)
+			if errors.Is(err, pgx.ErrNoRows) {
+				// Another concurrent transaction just inserted this email; retry cleanly so
+				// same-(issuer,subject) concurrent first logins resolve via foundByIdentity=true.
+				return Account{}, true, nil
+			} else if err != nil {
+				return Account{}, false, fmt.Errorf("insert account: %w", err)
+			}
+		} else if err != nil {
+			return Account{}, false, fmt.Errorf("lookup account by email: %w", err)
+		}
+
+		if acc.ID == uuid.Nil {
+			// Prevent pre-account takeover: require BOTH incoming and existing account emails to be verified.
+			if issuer != "" && subject != "" && (!emailVerified || existingVerifiedAt == nil) {
+				return Account{}, false, ErrEmailUnverified
 			}
 			err = tx.QueryRow(ctx, `
 				UPDATE accounts
@@ -168,55 +221,41 @@ func (s *Service) UpsertFromIdentity(
 				&acc.ID, &acc.Email, &acc.DisplayName, &acc.IsServerAdmin,
 				&acc.EmailVerifiedAt, &acc.LockedAt, &acc.CreatedAt,
 			)
-		case errors.Is(err, pgx.ErrNoRows):
-			err = tx.QueryRow(ctx, `
-				INSERT INTO accounts (email, display_name, is_server_admin, email_verified_at)
-				VALUES ($1, $2, $3, $4)
-				RETURNING id, email, display_name, is_server_admin, email_verified_at, locked_at, created_at
-			`, email, fallbackDisplayName, isAdminFromGroups, verifiedAt).Scan(
-				&acc.ID, &acc.Email, &acc.DisplayName, &acc.IsServerAdmin,
-				&acc.EmailVerifiedAt, &acc.LockedAt, &acc.CreatedAt,
-			)
-		}
-		if err != nil {
-			return Account{}, fmt.Errorf("upsert account: %w", err)
+			if err != nil {
+				return Account{}, false, fmt.Errorf("update existing account: %w", err)
+			}
 		}
 	}
 
 	if acc.LockedAt != nil {
-		return Account{}, ErrAccountLocked
+		return Account{}, false, ErrAccountLocked
 	}
 
 	if issuer != "" && subject != "" {
-		_, err = tx.Exec(ctx, `
+		var linkedAccountID uuid.UUID
+		err = tx.QueryRow(ctx, `
 			INSERT INTO account_identities (account_id, provider, issuer, subject, last_revalidated_at)
 			VALUES ($1, $2, $3, $4, NOW())
 			ON CONFLICT (issuer, subject) DO UPDATE
 			SET last_revalidated_at = NOW()
-		`, acc.ID, provider, issuer, subject)
+			RETURNING account_id
+		`, acc.ID, provider, issuer, subject).Scan(&linkedAccountID)
 		if err != nil {
-			return Account{}, fmt.Errorf("upsert account identity: %w", err)
+			return Account{}, false, fmt.Errorf("upsert account identity: %w", err)
+		}
+		if linkedAccountID != acc.ID {
+			return Account{}, true, nil
 		}
 	}
 
 	if err := ensurePersonalScopesTx(ctx, tx, acc.ID); err != nil {
-		return Account{}, err
+		return Account{}, false, err
 	}
 
 	if err := tx.Commit(ctx); err != nil {
-		return Account{}, fmt.Errorf("commit account upsert: %w", err)
+		return Account{}, false, fmt.Errorf("commit account upsert: %w", err)
 	}
-
-	_ = s.audit.Record(ctx, audit.Event{
-		ActorAccountID: &acc.ID,
-		Action:         "account.sign_in",
-		TargetType:     "account",
-		TargetID:       acc.ID.String(),
-		Metadata:       map[string]any{"provider": provider, "is_admin": acc.IsServerAdmin},
-		IP:             ip,
-	})
-
-	return acc, nil
+	return acc, false, nil
 }
 
 // GetByID fetches an account by UUID.
@@ -308,7 +347,10 @@ func (s *Service) CreateBootstrapClaim(ctx context.Context, ttl time.Duration) (
 		return "", time.Time{}, err
 	}
 	codeHash := qbcrypto.SHA256Hex([]byte(rawCode))
-	expiresAt := time.Now().UTC().Add(ttl)
+	ttlMs := ttl.Milliseconds()
+	if ttlMs <= 0 {
+		ttlMs = 1
+	}
 
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
@@ -316,23 +358,32 @@ func (s *Service) CreateBootstrapClaim(ctx context.Context, ttl time.Duration) (
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
+	// Serialize concurrent bootstrap claim creation with a transaction-scoped advisory lock
+	// so two concurrent `bootstrap` invocations can never leave multiple active claims.
+	const bootstrapClaimLockID int64 = 0x5142_434C_4F55_4402
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, bootstrapClaimLockID); err != nil {
+		return "", time.Time{}, fmt.Errorf("lock bootstrap claims: %w", err)
+	}
+
 	// Supersede any previous unredeemed bootstrap claims so only the latest code is active.
 	if _, err := tx.Exec(ctx, `DELETE FROM bootstrap_claims WHERE redeemed_at IS NULL`); err != nil {
 		return "", time.Time{}, fmt.Errorf("invalidate old bootstrap claims: %w", err)
 	}
 
 	var claimID uuid.UUID
+	var expiresAt time.Time
 	err = tx.QueryRow(ctx, `
 		INSERT INTO bootstrap_claims (code_hash, expires_at)
-		VALUES ($1, $2)
-		RETURNING id
-	`, codeHash, expiresAt).Scan(&claimID)
+		VALUES ($1, NOW() + ($2 * INTERVAL '1 millisecond'))
+		RETURNING id, expires_at
+	`, codeHash, ttlMs).Scan(&claimID, &expiresAt)
 	if err != nil {
 		return "", time.Time{}, fmt.Errorf("store bootstrap claim: %w", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return "", time.Time{}, err
 	}
+	expiresAt = expiresAt.UTC()
 
 	_ = s.audit.Record(ctx, audit.Event{
 		Action:     "bootstrap.claim_created",
@@ -359,8 +410,8 @@ func (s *Service) RedeemBootstrapClaim(ctx context.Context, rawCode, email, disp
 		return Account{}, err
 	}
 	explicitDisplayName := strings.TrimSpace(displayName)
-	if len(explicitDisplayName) > 120 {
-		return Account{}, fmt.Errorf("%w: display_name must be <= 120 characters", ErrInvalidInput)
+	if strings.ContainsRune(explicitDisplayName, 0) || len(explicitDisplayName) > 120 {
+		return Account{}, fmt.Errorf("%w: display_name must be <= 120 characters without NUL bytes", ErrInvalidInput)
 	}
 	fallbackDisplayName := explicitDisplayName
 	if fallbackDisplayName == "" {
@@ -388,21 +439,70 @@ func (s *Service) RedeemBootstrapClaim(ctx context.Context, rawCode, email, disp
 	}
 
 	var acc Account
-	err = tx.QueryRow(ctx, `
-		INSERT INTO accounts (email, display_name, is_server_admin, email_verified_at)
-		VALUES ($1, $2, TRUE, NOW())
-		ON CONFLICT (email) DO UPDATE
-		SET is_server_admin   = TRUE,
-		    display_name      = CASE WHEN $3 <> '' THEN $3 ELSE accounts.display_name END,
-		    email_verified_at = COALESCE(accounts.email_verified_at, NOW()),
-		    updated_at        = NOW()
-		RETURNING id, email, display_name, is_server_admin, email_verified_at, locked_at, created_at
-	`, email, fallbackDisplayName, explicitDisplayName).Scan(
-		&acc.ID, &acc.Email, &acc.DisplayName, &acc.IsServerAdmin,
-		&acc.EmailVerifiedAt, &acc.LockedAt, &acc.CreatedAt,
-	)
-	if err != nil {
-		return Account{}, fmt.Errorf("promote bootstrap owner: %w", err)
+	promoted := false
+	for attempt := 0; attempt < 2 && !promoted; attempt++ {
+		var existingAccID uuid.UUID
+		var existingVerifiedAt, existingLockedAt *time.Time
+		err = tx.QueryRow(ctx, `
+			SELECT id, email_verified_at, locked_at
+			FROM accounts
+			WHERE email = $1
+			FOR NO KEY UPDATE
+		`, email).Scan(&existingAccID, &existingVerifiedAt, &existingLockedAt)
+		switch {
+		case err == nil:
+			if existingLockedAt != nil {
+				return Account{}, ErrAccountLocked
+			}
+			if existingVerifiedAt == nil {
+				var hasIdentity bool
+				if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM account_identities WHERE account_id = $1)`, existingAccID).Scan(&hasIdentity); err != nil {
+					return Account{}, fmt.Errorf("check pre-existing account identities: %w", err)
+				}
+				if hasIdentity {
+					return Account{}, ErrEmailUnverified
+				}
+			}
+			err = tx.QueryRow(ctx, `
+				UPDATE accounts
+				SET is_server_admin   = TRUE,
+				    display_name      = CASE WHEN $2 <> '' THEN $2 ELSE display_name END,
+				    email_verified_at = COALESCE(email_verified_at, NOW()),
+				    updated_at        = NOW()
+				WHERE id = $1
+				RETURNING id, email, display_name, is_server_admin, email_verified_at, locked_at, created_at
+			`, existingAccID, explicitDisplayName).Scan(
+				&acc.ID, &acc.Email, &acc.DisplayName, &acc.IsServerAdmin,
+				&acc.EmailVerifiedAt, &acc.LockedAt, &acc.CreatedAt,
+			)
+			if err != nil {
+				return Account{}, fmt.Errorf("promote bootstrap owner: %w", err)
+			}
+			promoted = true
+		case errors.Is(err, pgx.ErrNoRows):
+			err = tx.QueryRow(ctx, `
+				INSERT INTO accounts (email, display_name, is_server_admin, email_verified_at)
+				VALUES ($1, $2, TRUE, NOW())
+				ON CONFLICT (email) DO NOTHING
+				RETURNING id, email, display_name, is_server_admin, email_verified_at, locked_at, created_at
+			`, email, fallbackDisplayName).Scan(
+				&acc.ID, &acc.Email, &acc.DisplayName, &acc.IsServerAdmin,
+				&acc.EmailVerifiedAt, &acc.LockedAt, &acc.CreatedAt,
+			)
+			if errors.Is(err, pgx.ErrNoRows) {
+				// Concurrent insert raced with our SELECT; loop to lock and validate the inserted row.
+				continue
+			}
+			if err != nil {
+				return Account{}, fmt.Errorf("promote bootstrap owner: %w", err)
+			}
+			promoted = true
+		default:
+			return Account{}, fmt.Errorf("lookup existing bootstrap account: %w", err)
+		}
+	}
+	if !promoted {
+		return Account{}, fmt.Errorf("promote bootstrap owner: concurrent account conflict")
 	}
 	if acc.LockedAt != nil {
 		return Account{}, ErrAccountLocked
@@ -438,7 +538,10 @@ func ensurePersonalScopesTx(ctx context.Context, tx pgx.Tx, accountID uuid.UUID)
 	for _, scopeType := range []string{"personal", "history"} {
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO sync_scopes (scope_type, owner_id, epoch, epoch_revision, head_revision)
-			VALUES ($1, $2, 1, 1, 0)
+			SELECT $1::text, $2::uuid, 1, 1, 0
+			WHERE NOT EXISTS (
+				SELECT 1 FROM sync_scopes WHERE scope_type = $1::text AND owner_id = $2::uuid
+			)
 			ON CONFLICT (scope_type, owner_id) DO NOTHING
 		`, scopeType, accountID); err != nil {
 			return fmt.Errorf("ensure %s sync scope: %w", scopeType, err)

@@ -17,9 +17,15 @@ modules:
     buildsystem: simple
     build-options:
       append-path: /usr/lib/sdk/rust-stable/bin
+      # Local developer build uses --share=network; Flathub release builds vendor crates via
+      # flatpak-cargo-generator (cargo-sources.json + .cargo/config.toml), remove --share=network, and pass --offline.
+      build-args:
+        - --share=network
+      env:
+        CARGO_HOME: /run/build/qrybase-linux/cargo
     build-commands:
-      # For Flathub air-gapped builds, vendor crates via flatpak-cargo-generator into cargo-sources.json
-      - cargo build --manifest-path linux/Cargo.toml --release --offline --locked
+      # For Flathub air-gapped builds, vendor crates via flatpak-cargo-generator into cargo-sources.json and add --offline.
+      - cargo build --manifest-path linux/Cargo.toml --release --locked
       - install -Dm755 linux/target/release/qrybase-linux /app/bin/qrybase-linux
       - install -Dm644 linux/packaging/dev.qrybase.QryBase.desktop /app/share/applications/dev.qrybase.QryBase.desktop
       - install -Dm644 brand/icons/qrybase-icon.svg /app/share/icons/hicolor/scalable/apps/dev.qrybase.QryBase.svg

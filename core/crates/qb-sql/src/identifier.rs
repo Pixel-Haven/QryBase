@@ -7,6 +7,10 @@ pub fn quote_identifier(ident: &str, dialect: SqlDialect) -> String {
     match dialect {
         SqlDialect::Mysql => format!("`{}`", ident.replace('`', "``")),
         SqlDialect::Mssql => format!("[{}]", ident.replace(']', "]]")),
+        // ClickHouse interprets backslash escapes (`\"`, `\\`) inside double-quoted identifiers.
+        SqlDialect::Clickhouse => {
+            format!("\"{}\"", ident.replace('\\', "\\\\").replace('"', "\\\""))
+        }
         _ => format!("\"{}\"", ident.replace('"', "\"\"")),
     }
 }

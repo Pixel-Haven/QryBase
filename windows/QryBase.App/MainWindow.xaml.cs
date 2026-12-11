@@ -4,6 +4,7 @@ using QryBase.App.Interop;
 using System.Buffers;
 using System.Text;
 using System.Text.Json;
+using Windows.Security.Credentials.UI;
 
 namespace QryBase.App;
 
@@ -11,7 +12,7 @@ public sealed partial class MainWindow : Window
 {
     private sealed record SidebarItem(string Name, bool IsView)
     {
-        public override string ToString() => IsView ? $"◇ {Name} (view)" : $"▸ {Name}";
+        public string DisplayLabel => IsView ? $"◇ {Name} (view)" : $"▸ {Name}";
     }
 
     private static readonly HashSet<string> IntegerTypeTokens = new(StringComparer.OrdinalIgnoreCase)
@@ -26,11 +27,16 @@ public sealed partial class MainWindow : Window
     };
 
     private readonly SemaphoreSlim _ffiGate = new(1, 1);
+    private readonly SemaphoreSlim _dialogGate = new(1, 1);
+    private readonly Queue<Uri> _pendingProtocolUris = new();
+    private volatile bool _closed;
     private ulong _sessionHandle;
     private readonly List<SidebarItem> _allItems = new();
+    private readonly List<SidebarItem> _visibleItems = new();
     private string _activeTable = "users";
     private bool _activeIsView;
     private int _pendingCount;
+    private long _ledgerRevision;
     private int _nextRowSeq = 1;
     private bool _rebuildingSidebar;
     private const string ActiveSafeMode = "alert";
@@ -39,13 +45,46 @@ public sealed partial class MainWindow : Window
     {
         InitializeComponent();
         Closed += OnWindowClosed;
+        RootGrid.Loaded += OnRootGridLoaded;
         _ = InitializeSessionAsync();
+    }
+
+    private async void OnRootGridLoaded(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            while (_pendingProtocolUris.Count > 0 && !_closed)
+            {
+                await PresentProtocolUriAsync(_pendingProtocolUris.Dequeue());
+            }
+        }
+        catch (Exception ex)
+        {
+            if (!_closed) FooterStatus.Text = $"Deep link error: {ex.Message}";
+        }
     }
 
     public async void HandleProtocolUri(Uri uri)
     {
-        var scheme = uri.Scheme.ToLowerInvariant();
-        if (scheme != "qrybase" && scheme != "dev.qrybase") return;
+        try
+        {
+            var scheme = uri.Scheme.ToLowerInvariant();
+            if (scheme != "qrybase" && scheme != "dev.qrybase") return;
+            if (RootGrid.XamlRoot is null)
+            {
+                _pendingProtocolUris.Enqueue(uri);
+                return;
+            }
+            await PresentProtocolUriAsync(uri);
+        }
+        catch (Exception ex)
+        {
+            if (!_closed) FooterStatus.Text = $"Deep link error: {ex.Message}";
+        }
+    }
+
+    private async Task PresentProtocolUriAsync(Uri uri)
+    {
         FooterStatus.Text = $"Received deep link: {uri.AbsoluteUri}";
         await ShowNoticeDialogAsync(
             "QryBase Deep Link",
@@ -54,52 +93,79 @@ public sealed partial class MainWindow : Window
 
     private async Task InitializeSessionAsync()
     {
-        await _ffiGate.WaitAsync();
         try
         {
-            var handle = await Task.Run(() => QryBaseCoreInterop.qb_sqlite_open(":memory:"));
-            if (handle == 0)
+            await _ffiGate.WaitAsync();
+            try
             {
-                FooterStatus.Text = $"Open failed: {QryBaseCoreInterop.LastError()}";
-                return;
+                if (_closed) return;
+                // Capture thread-local LastError() on the same worker thread that called qb_sqlite_open.
+                var (handle, openErr) = await Task.Run(() =>
+                {
+                    var h = QryBaseCoreInterop.qb_sqlite_open(":memory:");
+                    return (h, h == 0 ? QryBaseCoreInterop.LastError() : "");
+                });
+                if (handle == 0)
+                {
+                    DispatcherQueue.TryEnqueue(() =>
+                    {
+                        if (!_closed) FooterStatus.Text = $"Open failed: {openErr}";
+                    });
+                    return;
+                }
+                if (_closed)
+                {
+                    QryBaseCoreInterop.qb_session_close(handle);
+                    return;
+                }
+                _sessionHandle = handle;
+                await Task.Run(() =>
+                {
+                    ExecuteAndFree(
+                        handle,
+                        "CREATE TABLE users (id TEXT PRIMARY KEY, name TEXT NOT NULL, role TEXT NOT NULL, email TEXT NOT NULL, status TEXT NOT NULL);" +
+                        "CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id TEXT, status TEXT, total_cents INTEGER);" +
+                        "CREATE VIEW active_users AS SELECT id, name, role, email FROM users WHERE status = 'active';" +
+                        "INSERT INTO users VALUES ('019ae6e1-d1af', 'Maya Lin', 'owner', 'maya@pixelhaven.dev', 'active');" +
+                        "INSERT INTO users VALUES ('019ae6e2-8b3c', 'Liam Vance', 'admin', 'liam@pixelhaven.dev', 'active');" +
+                        "INSERT INTO orders VALUES (1, '019ae6e1-d1af', 'paid', 184200);");
+                });
             }
-            _sessionHandle = handle;
-            await Task.Run(() =>
+            finally
             {
-                ExecuteAndFree(
-                    handle,
-                    "CREATE TABLE users (id TEXT PRIMARY KEY, name TEXT NOT NULL, role TEXT NOT NULL, email TEXT NOT NULL, status TEXT NOT NULL);" +
-                    "CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id TEXT, status TEXT, total_cents INTEGER);" +
-                    "CREATE VIEW active_users AS SELECT id, name, role, email FROM users WHERE status = 'active';" +
-                    "INSERT INTO users VALUES ('019ae6e1-d1af', 'Maya Lin', 'owner', 'maya@pixelhaven.dev', 'active');" +
-                    "INSERT INTO users VALUES ('019ae6e2-8b3c', 'Liam Vance', 'admin', 'liam@pixelhaven.dev', 'active');" +
-                    "INSERT INTO orders VALUES (1, '019ae6e1-d1af', 'paid', 184200);");
-            });
+                _ffiGate.Release();
+            }
+            if (_closed) return;
+            await RefreshSchemaAndSidebarAsync();
+            await LoadActiveTableDataAsync();
         }
-        finally
+        catch (Exception ex)
         {
-            _ffiGate.Release();
+            if (!_closed) FooterStatus.Text = $"Initialization failed: {ex.Message}";
         }
-        await RefreshSchemaAndSidebarAsync();
-        await LoadActiveTableDataAsync();
     }
 
     private void OnWindowClosed(object sender, WindowEventArgs args)
     {
-        _ffiGate.Wait();
-        try
+        // Never block the UI thread on _ffiGate or dispose _ffiGate while async tasks may still release it.
+        _closed = true;
+        _ = Task.Run(async () =>
         {
-            if (_sessionHandle != 0)
+            await _ffiGate.WaitAsync().ConfigureAwait(false);
+            try
             {
-                QryBaseCoreInterop.qb_session_close(_sessionHandle);
+                var h = _sessionHandle;
                 _sessionHandle = 0;
+                if (h != 0)
+                {
+                    QryBaseCoreInterop.qb_session_close(h);
+                }
             }
-        }
-        finally
-        {
-            _ffiGate.Release();
-            _ffiGate.Dispose();
-        }
+            finally
+            {
+                _ffiGate.Release();
+            }
+        });
     }
 
     // Native AOT-safe JSON serialization using Utf8JsonWriter (zero reflection!)
@@ -139,18 +205,35 @@ public sealed partial class MainWindow : Window
         return sb.Length > 0 && tokens.Contains(sb.ToString());
     }
 
+    private static bool TryParseJson(string raw, out JsonDocument? doc)
+    {
+        doc = null;
+        if (string.IsNullOrWhiteSpace(raw)) return false;
+        try
+        {
+            doc = JsonDocument.Parse(raw);
+            return true;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
+
     private static string TryGetString(JsonElement el, string prop, string fallback = "") =>
         el.ValueKind == JsonValueKind.Object && el.TryGetProperty(prop, out var p) && p.ValueKind == JsonValueKind.String
             ? p.GetString() ?? fallback
             : fallback;
 
     private static ulong TryGetUInt64(JsonElement el, string prop, ulong fallback = 0) =>
-        el.ValueKind == JsonValueKind.Object && el.TryGetProperty(prop, out var p) && p.TryGetUInt64(out var v)
+        el.ValueKind == JsonValueKind.Object && el.TryGetProperty(prop, out var p) &&
+        p.ValueKind == JsonValueKind.Number && p.TryGetUInt64(out var v)
             ? v
             : fallback;
 
     private static int TryGetInt32(JsonElement el, string prop, int fallback = 0) =>
-        el.ValueKind == JsonValueKind.Object && el.TryGetProperty(prop, out var p) && p.TryGetInt32(out var v)
+        el.ValueKind == JsonValueKind.Object && el.TryGetProperty(prop, out var p) &&
+        p.ValueKind == JsonValueKind.Number && p.TryGetInt32(out var v)
             ? v
             : fallback;
 
@@ -167,43 +250,82 @@ public sealed partial class MainWindow : Window
         return TryGetString(err, "message", "unknown error");
     }
 
+    private async Task<bool> VerifyWindowsHelloAsync(string prompt)
+    {
+        try
+        {
+            var avail = await UserConsentVerifier.CheckAvailabilityAsync();
+            if (avail != UserConsentVerifierAvailability.Available)
+            {
+                return false;
+            }
+            var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
+            if (hwnd == IntPtr.Zero)
+            {
+                return false;
+            }
+            var res = await UserConsentVerifierInterop.RequestVerificationForWindowAsync(hwnd, prompt);
+            return res == UserConsentVerificationResult.Verified;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     private async Task<bool> ShowConfirmDialogAsync(string title, string body, string primaryText)
     {
-        if (RootGrid.XamlRoot is null) return false;
-        var dialog = new ContentDialog
+        await _dialogGate.WaitAsync();
+        try
         {
-            Title = title,
-            Content = new ScrollViewer
+            if (_closed || RootGrid.XamlRoot is null) return false;
+            var dialog = new ContentDialog
             {
-                MaxHeight = 320,
-                Content = new TextBlock
+                Title = title,
+                Content = new ScrollViewer
                 {
-                    Text = body,
-                    TextWrapping = TextWrapping.Wrap,
-                    FontFamily = new Microsoft.UI.Xaml.Media.FontFamily("Cascadia Mono, Consolas"),
-                    FontSize = 12,
-                }
-            },
-            PrimaryButtonText = primaryText,
-            CloseButtonText = "Cancel",
-            DefaultButton = ContentDialogButton.Close,
-            XamlRoot = RootGrid.XamlRoot
-        };
-        var result = await dialog.ShowAsync();
-        return result == ContentDialogResult.Primary;
+                    MaxHeight = 320,
+                    Content = new TextBlock
+                    {
+                        Text = body,
+                        TextWrapping = TextWrapping.Wrap,
+                        FontFamily = new Microsoft.UI.Xaml.Media.FontFamily("Cascadia Mono, Consolas"),
+                        FontSize = 12,
+                    }
+                },
+                PrimaryButtonText = primaryText,
+                CloseButtonText = "Cancel",
+                DefaultButton = ContentDialogButton.Close,
+                XamlRoot = RootGrid.XamlRoot
+            };
+            var result = await dialog.ShowAsync();
+            return result == ContentDialogResult.Primary;
+        }
+        finally
+        {
+            _dialogGate.Release();
+        }
     }
 
     private async Task ShowNoticeDialogAsync(string title, string body)
     {
-        if (RootGrid.XamlRoot is null) return;
-        var dialog = new ContentDialog
+        await _dialogGate.WaitAsync();
+        try
         {
-            Title = title,
-            Content = new TextBlock { Text = body, TextWrapping = TextWrapping.Wrap },
-            CloseButtonText = "Dismiss",
-            XamlRoot = RootGrid.XamlRoot
-        };
-        await dialog.ShowAsync();
+            if (_closed || RootGrid.XamlRoot is null) return;
+            var dialog = new ContentDialog
+            {
+                Title = title,
+                Content = new TextBlock { Text = body, TextWrapping = TextWrapping.Wrap },
+                CloseButtonText = "Dismiss",
+                XamlRoot = RootGrid.XamlRoot
+            };
+            await dialog.ShowAsync();
+        }
+        finally
+        {
+            _dialogGate.Release();
+        }
     }
 
     private async Task RefreshSchemaAndSidebarAsync()
@@ -213,49 +335,123 @@ public sealed partial class MainWindow : Window
         try
         {
             var handle = _sessionHandle;
-            if (handle == 0) return;
+            if (_closed || handle == 0) return;
             json = await Task.Run(() => QryBaseCoreInterop.IntrospectSchemaJson(handle, "main"));
         }
         finally
         {
             _ffiGate.Release();
         }
+        if (_closed) return;
 
         _allItems.Clear();
-        using var doc = JsonDocument.Parse(json);
-        if (TryExtractError(doc.RootElement) is string errMsg)
+        if (!TryParseJson(json, out var doc) || doc is null)
         {
-            FooterStatus.Text = $"Schema error: {errMsg}";
+            FooterStatus.Text = "Schema error: empty or invalid JSON from qrybase-core";
             return;
         }
-        if (doc.RootElement.TryGetProperty("tables", out var tables) && tables.ValueKind == JsonValueKind.Array)
+        using (doc)
         {
-            foreach (var tbl in tables.EnumerateArray())
+            if (TryExtractError(doc.RootElement) is string errMsg)
             {
-                var name = TryGetString(tbl, "name");
-                if (!string.IsNullOrEmpty(name))
-                    _allItems.Add(new SidebarItem(name, false));
+                FooterStatus.Text = $"Schema error: {errMsg}";
+                return;
             }
-        }
-        if (doc.RootElement.TryGetProperty("views", out var views) && views.ValueKind == JsonValueKind.Array)
-        {
-            foreach (var v in views.EnumerateArray())
+            if (doc.RootElement.TryGetProperty("tables", out var tables) && tables.ValueKind == JsonValueKind.Array)
             {
-                var name = TryGetString(v, "name");
-                if (!string.IsNullOrEmpty(name))
-                    _allItems.Add(new SidebarItem(name, true));
+                foreach (var tbl in tables.EnumerateArray())
+                {
+                    var name = TryGetString(tbl, "name");
+                    if (!string.IsNullOrEmpty(name))
+                        _allItems.Add(new SidebarItem(name, false));
+                }
             }
-        }
+            if (doc.RootElement.TryGetProperty("views", out var views) && views.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var v in views.EnumerateArray())
+                {
+                    var name = TryGetString(v, "name");
+                    if (!string.IsNullOrEmpty(name))
+                        _allItems.Add(new SidebarItem(name, true));
+                }
+            }
 
-        if (!_allItems.Any(i => i.Name == _activeTable))
-        {
-            var first = _allItems.FirstOrDefault();
-            _activeTable = first?.Name ?? "";
-            _activeIsView = first?.IsView ?? false;
+            string? droppedTable = null;
+            if (!string.IsNullOrEmpty(_activeTable))
+            {
+                var current = _allItems.FirstOrDefault(i => i.Name == _activeTable);
+                if (current is null)
+                {
+                    droppedTable = _activeTable;
+                    var first = _allItems.FirstOrDefault();
+                    _activeTable = first?.Name ?? "";
+                    _activeIsView = first?.IsView ?? false;
+                }
+                else if (current.IsView != _activeIsView)
+                {
+                    _activeIsView = current.IsView;
+                    if (current.IsView)
+                    {
+                        droppedTable = _activeTable;
+                    }
+                }
+            }
+
+            if (droppedTable is not null)
+            {
+                await _ffiGate.WaitAsync();
+                try
+                {
+                    var handle = _sessionHandle;
+                    if (!_closed && handle != 0)
+                    {
+                        await Task.Run(() => QryBaseCoreInterop.DiscardStagedTable(handle, "", droppedTable));
+                    }
+                }
+                finally
+                {
+                    _ffiGate.Release();
+                }
+                _ledgerRevision++;
+            }
+
+            // Sync staged badge count for the current active table from Rust ledger.
+            var activeTblForSnap = _activeTable;
+            int syncedPending = 0;
+            if (!string.IsNullOrEmpty(activeTblForSnap) && !_activeIsView)
+            {
+                string snapJson = "";
+                await _ffiGate.WaitAsync();
+                try
+                {
+                    var handle = _sessionHandle;
+                    if (!_closed && handle != 0)
+                    {
+                        snapJson = await Task.Run(() => QryBaseCoreInterop.StagedSnapshotTableJson(handle, "", activeTblForSnap));
+                    }
+                }
+                finally
+                {
+                    _ffiGate.Release();
+                }
+                if (TryParseJson(snapJson, out var snapDoc) && snapDoc is not null)
+                {
+                    using (snapDoc)
+                    {
+                        syncedPending = TryGetInt32(snapDoc.RootElement, "pending_count");
+                    }
+                }
+            }
+            if (_closed) return;
+
+            UpdateStagedButtons(syncedPending);
+            EnvironmentBanner.Text = string.IsNullOrWhiteSpace(_activeTable)
+                ? "LOCAL | SQLite : QryBase Windows : main : (none)"
+                : $"LOCAL | SQLite : QryBase Windows : main : {_activeTable}";
+            AddRowButton.IsEnabled = !_activeIsView && !string.IsNullOrEmpty(_activeTable);
+            ApplySidebarFilter(ItemSearchBox.Text ?? "");
+            UpdateInspectorStats(doc.RootElement);
         }
-        AddRowButton.IsEnabled = !_activeIsView && !string.IsNullOrEmpty(_activeTable);
-        ApplySidebarFilter(ItemSearchBox.Text ?? "");
-        UpdateInspectorStats(doc.RootElement);
     }
 
     private void ApplySidebarFilter(string filter)
@@ -264,19 +460,19 @@ public sealed partial class MainWindow : Window
         try
         {
             TablesList.Items.Clear();
-            SidebarItem? activeMatch = null;
+            _visibleItems.Clear();
+            int activeIdx = -1;
             foreach (var item in _allItems)
             {
                 if (string.IsNullOrWhiteSpace(filter) || item.Name.Contains(filter, StringComparison.OrdinalIgnoreCase))
                 {
-                    TablesList.Items.Add(item);
-                    if (item.Name == _activeTable) activeMatch = item;
+                    if (item.Name == _activeTable) activeIdx = _visibleItems.Count;
+                    _visibleItems.Add(item);
+                    // Plain string items avoid WinRT IStringable reflection under Native AOT.
+                    TablesList.Items.Add(item.DisplayLabel);
                 }
             }
-            if (activeMatch is not null)
-            {
-                TablesList.SelectedItem = activeMatch;
-            }
+            TablesList.SelectedIndex = activeIdx;
         }
         finally
         {
@@ -340,7 +536,7 @@ public sealed partial class MainWindow : Window
         try
         {
             var handle = _sessionHandle;
-            if (handle == 0) return;
+            if (_closed || handle == 0) return;
             var tbl = _activeTable;
             browseJson = await Task.Run(() => QryBaseCoreInterop.BuildBrowseSqlJson(
                 handle, "", tbl, "[]", "", "", false, 500, 0));
@@ -349,29 +545,41 @@ public sealed partial class MainWindow : Window
         {
             _ffiGate.Release();
         }
+        if (_closed) return;
 
-        using var bDoc = JsonDocument.Parse(browseJson);
-        if (TryExtractError(bDoc.RootElement) is string errMsg)
+        if (!TryParseJson(browseJson, out var bDoc) || bDoc is null)
         {
-            ResultPreview.Text = $"Browse error: {errMsg}";
+            ResultPreview.Text = "Browse error: invalid JSON from qrybase-core";
             FooterStatus.Text = statusOverride ?? "Browse failed";
             return;
         }
-        var sql = TryGetString(bDoc.RootElement, "sql");
-        if (!string.IsNullOrEmpty(sql))
+        using (bDoc)
         {
-            await RunAndRenderQueryAsync(sql, statusOverride);
+            if (TryExtractError(bDoc.RootElement) is string errMsg)
+            {
+                ResultPreview.Text = $"Browse error: {errMsg}";
+                FooterStatus.Text = statusOverride ?? "Browse failed";
+                return;
+            }
+            var sql = TryGetString(bDoc.RootElement, "sql");
+            if (!string.IsNullOrEmpty(sql))
+            {
+                await RunAndRenderQueryAsync(sql, statusOverride);
+            }
         }
     }
 
     private static void ExecuteAndFree(ulong handle, string sql)
     {
         var raw = QryBaseCoreInterop.ExecuteQueryJson(handle, sql, 500);
-        using var doc = JsonDocument.Parse(raw);
-        var rh = TryGetUInt64(doc.RootElement, "result_handle");
-        if (rh != 0)
+        if (!TryParseJson(raw, out var doc) || doc is null) return;
+        using (doc)
         {
-            QryBaseCoreInterop.qb_cursor_free(rh);
+            var rh = TryGetUInt64(doc.RootElement, "result_handle");
+            if (rh != 0)
+            {
+                QryBaseCoreInterop.qb_cursor_free(rh);
+            }
         }
     }
 
@@ -382,43 +590,51 @@ public sealed partial class MainWindow : Window
         try
         {
             var handle = _sessionHandle;
-            if (handle == 0) return;
+            if (_closed || handle == 0) return;
             var activeTbl = _activeTable;
             output = await Task.Run(() =>
             {
                 var raw = QryBaseCoreInterop.ExecuteQueryJson(handle, sql, 500);
-                using var doc = JsonDocument.Parse(raw);
-                if (TryExtractError(doc.RootElement) is string errMsg)
+                if (!TryParseJson(raw, out var doc) || doc is null)
                 {
-                    return ($"SQL Error: {errMsg}", "Query failed");
+                    return ("SQL Error: empty or invalid JSON response from qrybase-core", "Query failed");
                 }
+                using (doc)
+                {
+                    if (TryExtractError(doc.RootElement) is string errMsg)
+                    {
+                        return ($"SQL Error: {errMsg}", "Query failed");
+                    }
 
-                var resultHandle = TryGetUInt64(doc.RootElement, "result_handle");
-                var rowCount = TryGetInt32(doc.RootElement, "row_count");
-                var execMs = TryGetUInt64(doc.RootElement, "execution_time_ms");
-                try
-                {
-                    string text;
-                    if (rowCount > 0 && resultHandle != 0)
+                    var resultHandle = TryGetUInt64(doc.RootElement, "result_handle");
+                    var rowCount = TryGetInt32(doc.RootElement, "row_count");
+                    var execMs = TryGetUInt64(doc.RootElement, "execution_time_ms");
+                    try
                     {
-                        text = QryBaseCoreInterop.ExportResult(resultHandle, "markdown", activeTbl, "sqlite");
+                        string text;
+                        if (rowCount > 0 && resultHandle != 0)
+                        {
+                            text = QryBaseCoreInterop.ExportResult(resultHandle, "markdown", activeTbl, "sqlite");
+                        }
+                        else if (doc.RootElement.TryGetProperty("affected_rows", out var aff) &&
+                                 aff.ValueKind == JsonValueKind.Number &&
+                                 aff.TryGetUInt64(out var affCount))
+                        {
+                            text = $"OK — {affCount} row(s) affected.";
+                        }
+                        else
+                        {
+                            text = "(0 rows)";
+                        }
+                        var st = $"{rowCount} rows · {execMs} ms · qrybase-core {QryBaseCoreInterop.CoreVersion()}";
+                        return (text, st);
                     }
-                    else if (doc.RootElement.TryGetProperty("affected_rows", out var aff) && aff.TryGetUInt64(out var affCount))
+                    finally
                     {
-                        text = $"OK — {affCount} row(s) affected.";
-                    }
-                    else
-                    {
-                        text = "(0 rows)";
-                    }
-                    var st = $"{rowCount} rows · {execMs} ms · qrybase-core {QryBaseCoreInterop.CoreVersion()}";
-                    return (text, st);
-                }
-                finally
-                {
-                    if (resultHandle != 0)
-                    {
-                        QryBaseCoreInterop.qb_cursor_free(resultHandle);
+                        if (resultHandle != 0)
+                        {
+                            QryBaseCoreInterop.qb_cursor_free(resultHandle);
+                        }
                     }
                 }
             });
@@ -427,6 +643,7 @@ public sealed partial class MainWindow : Window
         {
             _ffiGate.Release();
         }
+        if (_closed) return;
 
         ResultPreview.Text = output.preview;
         FooterStatus.Text = statusOverride ?? output.status;
@@ -452,50 +669,66 @@ public sealed partial class MainWindow : Window
 
     private async void OnTableSelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (_rebuildingSidebar) return;
-        if (TablesList.SelectedItem is not SidebarItem item || item.Name == _activeTable) return;
-
-        if (_pendingCount > 0)
+        try
         {
-            var prevTable = _activeTable;
-            var confirmed = await ShowConfirmDialogAsync(
-                "Discard Staged Changes?",
-                $"You have {_pendingCount} uncommitted change(s) staged on `{prevTable}`.\nDiscard them and switch to `{item.Name}`?",
-                "Discard & Switch");
-            if (!confirmed)
+            if (_rebuildingSidebar || _closed) return;
+            var selIdx = TablesList.SelectedIndex;
+            if (selIdx < 0 || selIdx >= _visibleItems.Count) return;
+            var item = _visibleItems[selIdx];
+            if (item.Name == _activeTable) return;
+
+            if (_pendingCount > 0)
             {
-                _rebuildingSidebar = true;
+                var prevTable = _activeTable;
+                var confirmed = await ShowConfirmDialogAsync(
+                    "Discard Staged Changes?",
+                    $"You have {_pendingCount} uncommitted change(s) staged on `{prevTable}`.\nDiscard them and switch to `{item.Name}`?",
+                    "Discard & Switch");
+                if (_closed) return;
+                if (!confirmed)
+                {
+                    _rebuildingSidebar = true;
+                    try
+                    {
+                        TablesList.SelectedIndex = _visibleItems.FindIndex(i => i.Name == prevTable);
+                    }
+                    finally
+                    {
+                        _rebuildingSidebar = false;
+                    }
+                    return;
+                }
+                await _ffiGate.WaitAsync();
                 try
                 {
-                    TablesList.SelectedItem = _allItems.FirstOrDefault(i => i.Name == prevTable);
+                    if (!_closed && _sessionHandle != 0)
+                    {
+                        var handle = _sessionHandle;
+                        await Task.Run(() => QryBaseCoreInterop.DiscardStagedTable(handle, "", prevTable));
+                    }
                 }
                 finally
                 {
-                    _rebuildingSidebar = false;
+                    _ffiGate.Release();
                 }
-                return;
-            }
-            await _ffiGate.WaitAsync();
-            try
-            {
-                if (_sessionHandle != 0)
+                _ledgerRevision++;
+                if (prevTable == _activeTable)
                 {
-                    var handle = _sessionHandle;
-                    await Task.Run(() => QryBaseCoreInterop.DiscardStagedTable(handle, "", prevTable));
+                    UpdateStagedButtons(0);
                 }
             }
-            finally
-            {
-                _ffiGate.Release();
-            }
-            UpdateStagedButtons(0);
-        }
 
-        _activeTable = item.Name;
-        _activeIsView = item.IsView;
-        AddRowButton.IsEnabled = !_activeIsView;
-        await LoadActiveTableDataAsync();
-        await RefreshSchemaAndSidebarAsync();
+            if (_closed) return;
+            _activeTable = item.Name;
+            _activeIsView = item.IsView;
+            AddRowButton.IsEnabled = !_activeIsView;
+            await LoadActiveTableDataAsync();
+            await RefreshSchemaAndSidebarAsync();
+        }
+        catch (Exception ex)
+        {
+            if (!_closed) FooterStatus.Text = $"Switch table failed: {ex.Message}";
+        }
     }
 
     private void OnBeautifyClick(object sender, RoutedEventArgs e)
@@ -505,312 +738,462 @@ public sealed partial class MainWindow : Window
 
     private async void OnRunQueryClick(object sender, RoutedEventArgs e)
     {
-        var sql = SqlEditor.Text ?? "";
-        var safeJson = await Task.Run(() => QryBaseCoreInterop.EvaluateSafeModeJson(sql, ActiveSafeMode, "sqlite"));
-        using var sDoc = JsonDocument.Parse(safeJson);
-        var safetyClass = TryGetString(sDoc.RootElement, "safety_class");
-        var action = TryGetString(sDoc.RootElement, "action", "confirm");
-        var reason = TryGetString(sDoc.RootElement, "reason", "Safe Mode confirmation required");
-
-        if (action != "allow")
+        try
         {
-            var preview = sql.Length > 400 ? sql[..400] + "…" : sql;
-            var confirmed = await ShowConfirmDialogAsync(
-                "Safe Mode Confirmation Required",
-                $"{reason}\n\nSQL:\n{preview}",
-                "Execute Anyway");
-            if (!confirmed)
+            var sql = SqlEditor.Text ?? "";
+            var safeJson = await Task.Run(() => QryBaseCoreInterop.EvaluateSafeModeJson(sql, ActiveSafeMode, "sqlite"));
+            if (_closed) return;
+            if (!TryParseJson(safeJson, out var sDoc) || sDoc is null)
             {
-                FooterStatus.Text = "Cancelled by Safe Mode";
+                FooterStatus.Text = "Safe Mode evaluation failed (blocked for safety)";
                 return;
             }
-        }
+            string safetyClass;
+            string action;
+            string reason;
+            using (sDoc)
+            {
+                safetyClass = TryGetString(sDoc.RootElement, "safety_class");
+                action = TryGetString(sDoc.RootElement, "action", "confirm");
+                reason = TryGetString(sDoc.RootElement, "reason", "Safe Mode confirmation required");
+            }
 
-        await RunAndRenderQueryAsync(sql);
-        if (safetyClass != "read_only")
+            if (action == "require_biometric")
+            {
+                var verified = await VerifyWindowsHelloAsync($"Authorize QryBase Guarded Safe Mode SQL execution: {reason}");
+                if (_closed) return;
+                if (!verified)
+                {
+                    FooterStatus.Text = "Blocked: Windows Hello / biometric verification required by Guarded Safe Mode";
+                    return;
+                }
+            }
+            else if (action != "allow")
+            {
+                var preview = sql.Length > 400 ? sql[..400] + "…" : sql;
+                var confirmed = await ShowConfirmDialogAsync(
+                    "Safe Mode Confirmation Required",
+                    $"{reason}\n\nSQL:\n{preview}",
+                    "Execute Anyway");
+                if (_closed) return;
+                if (!confirmed)
+                {
+                    FooterStatus.Text = "Cancelled by Safe Mode";
+                    return;
+                }
+            }
+
+            await RunAndRenderQueryAsync(sql);
+            if (safetyClass != "read_only")
+            {
+                await RefreshSchemaAndSidebarAsync();
+            }
+        }
+        catch (Exception ex)
         {
-            await RefreshSchemaAndSidebarAsync();
+            if (!_closed) FooterStatus.Text = $"Query execution failed: {ex.Message}";
         }
     }
 
-    private async void OnDataModeClick(object sender, RoutedEventArgs e) => await LoadActiveTableDataAsync();
+    private async void OnDataModeClick(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            await LoadActiveTableDataAsync();
+        }
+        catch (Exception ex)
+        {
+            if (!_closed) FooterStatus.Text = $"Load data failed: {ex.Message}";
+        }
+    }
 
     private async void OnStructureModeClick(object sender, RoutedEventArgs e)
     {
-        string json;
-        await _ffiGate.WaitAsync();
         try
         {
-            var handle = _sessionHandle;
-            if (handle == 0) return;
-            json = await Task.Run(() => QryBaseCoreInterop.IntrospectSchemaJson(handle, "main"));
-        }
-        finally
-        {
-            _ffiGate.Release();
-        }
-
-        using var doc = JsonDocument.Parse(json);
-        if (_activeIsView)
-        {
-            if (doc.RootElement.TryGetProperty("views", out var views) && views.ValueKind == JsonValueKind.Array)
+            string json;
+            await _ffiGate.WaitAsync();
+            try
             {
-                foreach (var v in views.EnumerateArray())
+                var handle = _sessionHandle;
+                if (_closed || handle == 0) return;
+                json = await Task.Run(() => QryBaseCoreInterop.IntrospectSchemaJson(handle, "main"));
+            }
+            finally
+            {
+                _ffiGate.Release();
+            }
+            if (_closed) return;
+
+            if (!TryParseJson(json, out var doc) || doc is null)
+            {
+                ResultPreview.Text = "(schema inspection failed)";
+                return;
+            }
+            using (doc)
+            {
+                if (_activeIsView)
                 {
-                    if (TryGetString(v, "name") == _activeTable)
+                    if (doc.RootElement.TryGetProperty("views", out var views) && views.ValueKind == JsonValueKind.Array)
                     {
-                        ResultPreview.Text = TryGetString(v, "definition", "(view definition unavailable)");
-                        return;
+                        foreach (var v in views.EnumerateArray())
+                        {
+                            if (TryGetString(v, "name") == _activeTable)
+                            {
+                                ResultPreview.Text = TryGetString(v, "definition", "(view definition unavailable)");
+                                return;
+                            }
+                        }
+                    }
+                    ResultPreview.Text = "(view definition unavailable)";
+                    return;
+                }
+
+                if (!doc.RootElement.TryGetProperty("tables", out var tables) || tables.ValueKind != JsonValueKind.Array) return;
+                var sb = new StringBuilder();
+                foreach (var tbl in tables.EnumerateArray())
+                {
+                    if (TryGetString(tbl, "name") != _activeTable) continue;
+                    if (tbl.TryGetProperty("columns", out var cols) && cols.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (var col in cols.EnumerateArray())
+                        {
+                            var name = TryGetString(col, "name");
+                            var dtype = TryGetString(col, "data_type");
+                            var nullable = TryGetBool(col, "nullable") ? "NULL" : "NOT NULL";
+                            var pk = TryGetBool(col, "is_primary_key") ? "PK" : "";
+                            sb.AppendLine($"{name,-20} {dtype,-14} {nullable,-10} {pk}");
+                        }
                     }
                 }
+                ResultPreview.Text = sb.ToString();
             }
-            ResultPreview.Text = "(view definition unavailable)";
-            return;
         }
-
-        if (!doc.RootElement.TryGetProperty("tables", out var tables) || tables.ValueKind != JsonValueKind.Array) return;
-        var sb = new StringBuilder();
-        foreach (var tbl in tables.EnumerateArray())
+        catch (Exception ex)
         {
-            if (TryGetString(tbl, "name") != _activeTable) continue;
-            if (tbl.TryGetProperty("columns", out var cols) && cols.ValueKind == JsonValueKind.Array)
-            {
-                foreach (var col in cols.EnumerateArray())
-                {
-                    var name = TryGetString(col, "name");
-                    var dtype = TryGetString(col, "data_type");
-                    var nullable = TryGetBool(col, "nullable") ? "NULL" : "NOT NULL";
-                    var pk = TryGetBool(col, "is_primary_key") ? "PK" : "";
-                    sb.AppendLine($"{name,-20} {dtype,-14} {nullable,-10} {pk}");
-                }
-            }
+            if (!_closed) FooterStatus.Text = $"Structure view failed: {ex.Message}";
         }
-        ResultPreview.Text = sb.ToString();
     }
 
     private async void OnIndexModeClick(object sender, RoutedEventArgs e)
     {
-        if (_activeIsView)
-        {
-            ResultPreview.Text = "(views do not have table indexes)";
-            return;
-        }
-        string json;
-        await _ffiGate.WaitAsync();
         try
         {
-            var handle = _sessionHandle;
-            if (handle == 0) return;
-            json = await Task.Run(() => QryBaseCoreInterop.IntrospectSchemaJson(handle, "main"));
-        }
-        finally
-        {
-            _ffiGate.Release();
-        }
-
-        using var doc = JsonDocument.Parse(json);
-        if (!doc.RootElement.TryGetProperty("tables", out var tables) || tables.ValueKind != JsonValueKind.Array) return;
-        var sb = new StringBuilder();
-        foreach (var tbl in tables.EnumerateArray())
-        {
-            if (TryGetString(tbl, "name") != _activeTable) continue;
-            if (tbl.TryGetProperty("indexes", out var idxs) && idxs.ValueKind == JsonValueKind.Array && idxs.GetArrayLength() > 0)
+            if (_activeIsView)
             {
-                foreach (var idx in idxs.EnumerateArray())
+                ResultPreview.Text = "(views do not have table indexes)";
+                return;
+            }
+            string json;
+            await _ffiGate.WaitAsync();
+            try
+            {
+                var handle = _sessionHandle;
+                if (_closed || handle == 0) return;
+                json = await Task.Run(() => QryBaseCoreInterop.IntrospectSchemaJson(handle, "main"));
+            }
+            finally
+            {
+                _ffiGate.Release();
+            }
+            if (_closed) return;
+
+            if (!TryParseJson(json, out var doc) || doc is null)
+            {
+                ResultPreview.Text = "(index inspection failed)";
+                return;
+            }
+            using (doc)
+            {
+                if (!doc.RootElement.TryGetProperty("tables", out var tables) || tables.ValueKind != JsonValueKind.Array) return;
+                var sb = new StringBuilder();
+                foreach (var tbl in tables.EnumerateArray())
                 {
-                    var name = TryGetString(idx, "name");
-                    var colList = idx.TryGetProperty("columns", out var ic) && ic.ValueKind == JsonValueKind.Array
-                        ? string.Join(", ", ic.EnumerateArray().Select(c => c.GetString() ?? ""))
-                        : "";
-                    var uniq = TryGetBool(idx, "is_unique") ? "UNIQUE" : "";
-                    sb.AppendLine($"{name,-24} ({colList}) {uniq}");
+                    if (TryGetString(tbl, "name") != _activeTable) continue;
+                    if (tbl.TryGetProperty("indexes", out var idxs) && idxs.ValueKind == JsonValueKind.Array && idxs.GetArrayLength() > 0)
+                    {
+                        foreach (var idx in idxs.EnumerateArray())
+                        {
+                            var name = TryGetString(idx, "name");
+                            var colList = idx.TryGetProperty("columns", out var ic) && ic.ValueKind == JsonValueKind.Array
+                                ? string.Join(", ", ic.EnumerateArray().Select(c => c.GetString() ?? ""))
+                                : "";
+                            var uniq = TryGetBool(idx, "is_unique") ? "UNIQUE" : "";
+                            sb.AppendLine($"{name,-24} ({colList}) {uniq}");
+                        }
+                    }
                 }
+                ResultPreview.Text = sb.Length > 0 ? sb.ToString() : "(no explicit secondary indexes)";
             }
         }
-        ResultPreview.Text = sb.Length > 0 ? sb.ToString() : "(no explicit secondary indexes)";
+        catch (Exception ex)
+        {
+            if (!_closed) FooterStatus.Text = $"Index view failed: {ex.Message}";
+        }
     }
 
     private async void OnStageInsertClick(object sender, RoutedEventArgs e)
     {
-        if (_activeIsView || string.IsNullOrWhiteSpace(_activeTable))
-        {
-            FooterStatus.Text = "Cannot insert rows into a read-only view";
-            return;
-        }
-        var seq = _nextRowSeq++;
-        var tblName = _activeTable;
-
-        string snapJson;
-        await _ffiGate.WaitAsync();
         try
         {
-            var handle = _sessionHandle;
-            if (handle == 0) return;
-            snapJson = await Task.Run(() =>
+            if (_activeIsView || string.IsNullOrWhiteSpace(_activeTable))
             {
-                var dict = new Dictionary<string, string?>();
-                var schemaJson = QryBaseCoreInterop.IntrospectSchemaJson(handle, "main");
-                using var sDoc = JsonDocument.Parse(schemaJson);
-                if (sDoc.RootElement.TryGetProperty("tables", out var tables) && tables.ValueKind == JsonValueKind.Array)
-                {
-                    foreach (var tbl in tables.EnumerateArray())
-                    {
-                        if (TryGetString(tbl, "name") != tblName) continue;
-                        if (tbl.TryGetProperty("columns", out var cols) && cols.ValueKind == JsonValueKind.Array)
-                        {
-                            foreach (var col in cols.EnumerateArray())
-                            {
-                                var colName = TryGetString(col, "name");
-                                if (string.IsNullOrEmpty(colName)) continue;
-                                var dtype = TryGetString(col, "data_type");
-                                var nullable = TryGetBool(col, "nullable");
-                                var isPk = TryGetBool(col, "is_primary_key");
+                FooterStatus.Text = "Cannot insert rows into a read-only view";
+                return;
+            }
+            var seq = _nextRowSeq++;
+            var tblName = _activeTable;
 
-                                if (nullable && !isPk)
-                                    dict[colName] = null;
-                                else if (MatchesTypeToken(dtype, IntegerTypeTokens))
-                                    dict[colName] = $"{100 + seq}";
-                                else if (MatchesTypeToken(dtype, FloatTypeTokens))
-                                    dict[colName] = $"{seq}.0";
-                                else if (colName.Equals("email", StringComparison.OrdinalIgnoreCase))
-                                    dict[colName] = $"win{seq}@pixelhaven.dev";
-                                else if (isPk)
-                                    dict[colName] = $"win-staged-{seq}";
-                                else
-                                    dict[colName] = $"{colName}-{seq}";
+            string snapJson;
+            await _ffiGate.WaitAsync();
+            try
+            {
+                var handle = _sessionHandle;
+                if (_closed || handle == 0) return;
+                snapJson = await Task.Run(() =>
+                {
+                    var dict = new Dictionary<string, string?>();
+                    var schemaJson = QryBaseCoreInterop.IntrospectSchemaJson(handle, "main");
+                    if (TryParseJson(schemaJson, out var sDoc) && sDoc is not null)
+                    {
+                        using (sDoc)
+                        {
+                            if (sDoc.RootElement.TryGetProperty("tables", out var tables) && tables.ValueKind == JsonValueKind.Array)
+                            {
+                                foreach (var tbl in tables.EnumerateArray())
+                                {
+                                    if (TryGetString(tbl, "name") != tblName) continue;
+                                    if (tbl.TryGetProperty("columns", out var cols) && cols.ValueKind == JsonValueKind.Array)
+                                    {
+                                        foreach (var col in cols.EnumerateArray())
+                                        {
+                                            var colName = TryGetString(col, "name");
+                                            if (string.IsNullOrEmpty(colName)) continue;
+                                            var extra = TryGetString(col, "extra");
+                                            if (extra.StartsWith("GENERATED", StringComparison.OrdinalIgnoreCase)) continue;
+                                            var dtype = TryGetString(col, "data_type");
+                                            var nullable = TryGetBool(col, "nullable");
+                                            var isPk = TryGetBool(col, "is_primary_key");
+
+                                            if (nullable && !isPk)
+                                                dict[colName] = null;
+                                            else if (MatchesTypeToken(dtype, IntegerTypeTokens))
+                                                dict[colName] = $"{100 + seq}";
+                                            else if (MatchesTypeToken(dtype, FloatTypeTokens))
+                                                dict[colName] = $"{seq}.0";
+                                            else if (colName.Equals("email", StringComparison.OrdinalIgnoreCase))
+                                                dict[colName] = $"win{seq}@pixelhaven.dev";
+                                            else if (isPk)
+                                                dict[colName] = $"win-staged-{seq}";
+                                            else
+                                                dict[colName] = $"{colName}-{seq}";
+                                        }
+                                    }
+                                    break;
+                                }
                             }
                         }
-                        break;
                     }
-                }
-                if (dict.Count == 0) dict["id"] = $"{100 + seq}";
-                var rowJson = SerializeRowJson(dict);
-                return QryBaseCoreInterop.StageInsertTableJson(handle, "", tblName, $"tmp-{seq}", rowJson);
-            });
-        }
-        finally
-        {
-            _ffiGate.Release();
-        }
+                    if (dict.Count == 0) dict["id"] = $"{100 + seq}";
+                    var rowJson = SerializeRowJson(dict);
+                    return QryBaseCoreInterop.StageInsertTableJson(handle, "", tblName, $"tmp-{seq}", rowJson);
+                });
+            }
+            finally
+            {
+                _ffiGate.Release();
+            }
+            if (_closed) return;
 
-        using var doc = JsonDocument.Parse(snapJson);
-        if (TryExtractError(doc.RootElement) is string errMsg)
-        {
-            FooterStatus.Text = $"Stage failed: {errMsg}";
-            return;
+            if (!TryParseJson(snapJson, out var doc) || doc is null)
+            {
+                FooterStatus.Text = "Stage failed: invalid JSON from qrybase-core";
+                return;
+            }
+            using (doc)
+            {
+                if (TryExtractError(doc.RootElement) is string errMsg)
+                {
+                    FooterStatus.Text = $"Stage failed: {errMsg}";
+                    return;
+                }
+                _ledgerRevision++;
+                var count = TryGetInt32(doc.RootElement, "pending_count");
+                if (tblName == _activeTable)
+                {
+                    UpdateStagedButtons(count);
+                    FooterStatus.Text = $"{count} staged change(s) — click Commit or Ctrl+S to apply";
+                }
+            }
         }
-        var count = TryGetInt32(doc.RootElement, "pending_count");
-        UpdateStagedButtons(count);
-        FooterStatus.Text = $"{count} staged change(s) — click Commit or Ctrl+S to apply";
+        catch (Exception ex)
+        {
+            if (!_closed) FooterStatus.Text = $"Stage failed: {ex.Message}";
+        }
     }
 
     private async void OnDiscardClick(object sender, RoutedEventArgs e)
     {
-        var tblName = _activeTable;
-        await _ffiGate.WaitAsync();
         try
         {
-            var handle = _sessionHandle;
-            if (handle == 0) return;
-            await Task.Run(() => QryBaseCoreInterop.DiscardStagedTable(handle, "", tblName));
+            var tblName = _activeTable;
+            await _ffiGate.WaitAsync();
+            try
+            {
+                var handle = _sessionHandle;
+                if (_closed || handle == 0) return;
+                await Task.Run(() => QryBaseCoreInterop.DiscardStagedTable(handle, "", tblName));
+            }
+            finally
+            {
+                _ffiGate.Release();
+            }
+            if (_closed) return;
+            _ledgerRevision++;
+            if (tblName == _activeTable)
+            {
+                UpdateStagedButtons(0);
+            }
+            FooterStatus.Text = "Discarded all staged changes";
         }
-        finally
+        catch (Exception ex)
         {
-            _ffiGate.Release();
+            if (!_closed) FooterStatus.Text = $"Discard failed: {ex.Message}";
         }
-        UpdateStagedButtons(0);
-        FooterStatus.Text = "Discarded all staged changes";
     }
 
     private async void OnCommitClick(object sender, RoutedEventArgs e)
     {
-        if (string.IsNullOrWhiteSpace(_activeTable)) return;
-        var tblName = _activeTable;
-
-        string previewJson;
-        await _ffiGate.WaitAsync();
         try
         {
-            var handle = _sessionHandle;
-            if (handle == 0) return;
-            previewJson = await Task.Run(() =>
-                QryBaseCoreInterop.PreviewSqlJson(handle, "", tblName, ActiveSafeMode));
-        }
-        finally
-        {
-            _ffiGate.Release();
-        }
+            if (string.IsNullOrWhiteSpace(_activeTable) || _activeIsView) return;
+            var tblName = _activeTable;
+            var capturedRev = _ledgerRevision;
 
-        using var pDoc = JsonDocument.Parse(previewJson);
-        if (TryExtractError(pDoc.RootElement) is string pErr)
-        {
-            FooterStatus.Text = $"Preview failed: {pErr}";
-            return;
-        }
-
-        var action = "confirm";
-        var reason = "Confirm staged changes before committing.";
-        if (pDoc.RootElement.TryGetProperty("strictest_safe_mode", out var sm))
-        {
-            action = TryGetString(sm, "action", "confirm");
-            reason = TryGetString(sm, "reason", reason);
-        }
-
-        var stmts = new List<string>();
-        if (pDoc.RootElement.TryGetProperty("statements", out var sArr) && sArr.ValueKind == JsonValueKind.Array)
-        {
-            foreach (var s in sArr.EnumerateArray())
+            string previewJson;
+            await _ffiGate.WaitAsync();
+            try
             {
-                if (s.GetString() is string line) stmts.Add(line);
+                var handle = _sessionHandle;
+                if (_closed || handle == 0) return;
+                previewJson = await Task.Run(() =>
+                    QryBaseCoreInterop.PreviewSqlJson(handle, "", tblName, ActiveSafeMode));
             }
-        }
-        if (stmts.Count == 0)
-        {
-            FooterStatus.Text = "No staged changes to commit";
-            return;
-        }
-
-        var confirmed = true;
-        var biometricVerified = false;
-        if (action != "allow")
-        {
-            var sqlPreview = string.Join("\n", stmts);
-            if (sqlPreview.Length > 600) sqlPreview = sqlPreview[..600] + "…";
-            confirmed = await ShowConfirmDialogAsync(
-                "Confirm Staged Commit",
-                $"{reason}\n\nSQL ({stmts.Count} statement(s)):\n{sqlPreview}",
-                "Commit Changes");
-            if (!confirmed)
+            finally
             {
-                FooterStatus.Text = "Commit cancelled";
+                _ffiGate.Release();
+            }
+            if (_closed) return;
+
+            if (!TryParseJson(previewJson, out var pDoc) || pDoc is null)
+            {
+                FooterStatus.Text = "Preview failed: invalid JSON from qrybase-core";
                 return;
             }
-            biometricVerified = action == "require_biometric";
-        }
+            var action = "confirm";
+            var reason = "Confirm staged changes before committing.";
+            var stmts = new List<string>();
+            using (pDoc)
+            {
+                if (TryExtractError(pDoc.RootElement) is string pErr)
+                {
+                    FooterStatus.Text = $"Preview failed: {pErr}";
+                    return;
+                }
+                if (pDoc.RootElement.TryGetProperty("strictest_safe_mode", out var sm))
+                {
+                    action = TryGetString(sm, "action", "confirm");
+                    reason = TryGetString(sm, "reason", reason);
+                }
+                if (pDoc.RootElement.TryGetProperty("statements", out var sArr) && sArr.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var s in sArr.EnumerateArray())
+                    {
+                        if (s.ValueKind == JsonValueKind.String && s.GetString() is string line) stmts.Add(line);
+                    }
+                }
+            }
+            if (stmts.Count == 0)
+            {
+                FooterStatus.Text = "No staged changes to commit";
+                return;
+            }
 
-        string resJson;
-        await _ffiGate.WaitAsync();
-        try
-        {
-            var handle = _sessionHandle;
-            if (handle == 0) return;
-            resJson = await Task.Run(() =>
-                QryBaseCoreInterop.CommitStagedCheckedJson(handle, "", tblName, ActiveSafeMode, confirmed, biometricVerified));
-        }
-        finally
-        {
-            _ffiGate.Release();
-        }
+            var confirmed = true;
+            var biometricVerified = false;
+            if (action == "require_biometric")
+            {
+                biometricVerified = await VerifyWindowsHelloAsync($"Authorize QryBase Guarded Safe Mode commit: {reason}");
+                if (_closed) return;
+                if (!biometricVerified)
+                {
+                    FooterStatus.Text = "Commit blocked: Windows Hello / biometric verification required";
+                    return;
+                }
+            }
+            else if (action != "allow")
+            {
+                var sqlPreview = string.Join("\n", stmts);
+                if (sqlPreview.Length > 600) sqlPreview = sqlPreview[..600] + "…";
+                confirmed = await ShowConfirmDialogAsync(
+                    "Confirm Staged Commit",
+                    $"{reason}\n\nSQL ({stmts.Count} statement(s)):\n{sqlPreview}",
+                    "Commit Changes");
+                if (_closed) return;
+                if (!confirmed)
+                {
+                    FooterStatus.Text = "Commit cancelled";
+                    return;
+                }
+            }
 
-        using var doc = JsonDocument.Parse(resJson);
-        if (TryExtractError(doc.RootElement) is string cErr)
-        {
-            FooterStatus.Text = $"Commit failed: {cErr}";
-            return;
+            if (_ledgerRevision != capturedRev || _activeTable != tblName)
+            {
+                FooterStatus.Text = "Staged changes changed before confirmation; review and retry";
+                return;
+            }
+
+            string resJson;
+            await _ffiGate.WaitAsync();
+            try
+            {
+                var handle = _sessionHandle;
+                if (_closed || handle == 0) return;
+                resJson = await Task.Run(() =>
+                    QryBaseCoreInterop.CommitStagedCheckedJson(handle, "", tblName, ActiveSafeMode, confirmed, biometricVerified));
+            }
+            finally
+            {
+                _ffiGate.Release();
+            }
+            if (_closed) return;
+
+            if (!TryParseJson(resJson, out var doc) || doc is null)
+            {
+                FooterStatus.Text = "Commit failed: invalid JSON from qrybase-core";
+                return;
+            }
+            ulong affected;
+            using (doc)
+            {
+                if (TryExtractError(doc.RootElement) is string cErr)
+                {
+                    FooterStatus.Text = $"Commit failed: {cErr}";
+                    return;
+                }
+                affected = TryGetUInt64(doc.RootElement, "affected_rows");
+            }
+            _ledgerRevision++;
+            if (tblName == _activeTable)
+            {
+                UpdateStagedButtons(0);
+            }
+            await RefreshSchemaAndSidebarAsync();
+            await LoadActiveTableDataAsync($"Committed cleanly ({affected} row(s) affected)");
         }
-        var affected = TryGetUInt64(doc.RootElement, "affected_rows");
-        UpdateStagedButtons(0);
-        await RefreshSchemaAndSidebarAsync();
-        await LoadActiveTableDataAsync($"Committed cleanly ({affected} row(s) affected)");
+        catch (Exception ex)
+        {
+            if (!_closed) FooterStatus.Text = $"Commit failed: {ex.Message}";
+        }
     }
 }

@@ -167,7 +167,11 @@ fn run_import_tableplus(args: &[String]) -> ExitCode {
 
 fn open_sqlite_target(target: &str, read_only: bool) -> Result<SqliteDriver, String> {
     if target == ":memory:" {
-        SqliteDriver::open_in_memory().map_err(|e| e.to_string())
+        if read_only {
+            SqliteDriver::open_in_memory_read_only().map_err(|e| e.to_string())
+        } else {
+            SqliteDriver::open_in_memory().map_err(|e| e.to_string())
+        }
     } else if read_only {
         SqliteDriver::open_file_read_only(Path::new(target)).map_err(|e| e.to_string())
     } else {
@@ -177,11 +181,13 @@ fn open_sqlite_target(target: &str, read_only: bool) -> Result<SqliteDriver, Str
 
 fn percent_decode(raw: &str) -> Zeroizing<String> {
     let bytes = raw.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
+    let mut out = Zeroizing::new(Vec::with_capacity(bytes.len()));
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'%'
             && i + 2 < bytes.len()
+            && bytes[i + 1].is_ascii_hexdigit()
+            && bytes[i + 2].is_ascii_hexdigit()
             && let Ok(hex) = core::str::from_utf8(&bytes[i + 1..i + 3])
             && let Ok(val) = u8::from_str_radix(hex, 16)
         {
@@ -197,8 +203,9 @@ fn percent_decode(raw: &str) -> Zeroizing<String> {
 
 fn resolve_postgres_password(url: &str) -> Option<Zeroizing<String>> {
     let url_pw = (|| {
-        let rest = url.split_once("://")?.1;
-        let before_query = rest.split_once('?').map_or(rest, |(b, _)| b);
+        let rest = url.trim().split_once("://")?.1;
+        let before_frag = rest.split_once('#').map_or(rest, |(b, _)| b);
+        let before_query = before_frag.split_once('?').map_or(before_frag, |(b, _)| b);
         let authority = before_query
             .split_once('/')
             .map_or(before_query, |(a, _)| a);
@@ -220,7 +227,7 @@ fn resolve_postgres_password(url: &str) -> Option<Zeroizing<String>> {
 }
 
 fn is_postgres_target(target: &str) -> bool {
-    let low = target.to_ascii_lowercase();
+    let low = target.trim().to_ascii_lowercase();
     low.starts_with("postgres://") || low.starts_with("postgresql://")
 }
 
@@ -253,13 +260,13 @@ fn run_introspect(args: &[String]) -> ExitCode {
         i += 1;
     }
 
-    let target_owned: String;
+    let target_owned: Zeroizing<String>;
     let target = match positionals.as_slice() {
-        [t] => *t,
+        [t] => t.trim(),
         [] => match std::env::var("QRYBASE_DATABASE_URL") {
             Ok(v) if !v.trim().is_empty() => {
-                target_owned = v;
-                target_owned.as_str()
+                target_owned = Zeroizing::new(v);
+                target_owned.trim()
             }
             _ => {
                 eprintln!(
@@ -389,13 +396,13 @@ fn run_query(args: &[String]) -> ExitCode {
         i += 1;
     }
 
-    let target_owned: String;
+    let target_owned: Zeroizing<String>;
     let (target, sql) = match positionals.as_slice() {
-        [t, s] => (*t, *s),
+        [t, s] => (t.trim(), *s),
         [s] => match std::env::var("QRYBASE_DATABASE_URL") {
             Ok(v) if !v.trim().is_empty() => {
-                target_owned = v;
-                (target_owned.as_str(), *s)
+                target_owned = Zeroizing::new(v);
+                (target_owned.trim(), *s)
             }
             _ => {
                 eprintln!(
@@ -459,24 +466,49 @@ fn run_query(args: &[String]) -> ExitCode {
                 cfg.tls_ca_path.as_deref().map(Path::new),
             )
             .await?;
-            if stmts.len() == 1 {
+            if safe_mode {
+                // Defense-in-depth: enforce PostgreSQL session-level AND explicit single READ ONLY
+                // transaction so `set_config('default_transaction_read_only', 'off', false)` cannot
+                // upgrade a subsequent statement in a multi-statement script.
+                drv.execute_query("SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY", None)
+                    .await?;
+                drv.execute_query("BEGIN TRANSACTION READ ONLY", None)
+                    .await?;
+            }
+            let exec_res = if stmts.len() == 1 {
                 drv.execute_query(&stmts[0].text, Some(max_rows)).await
             } else {
                 let mut last_rs = ColumnarResultSet::new(Vec::new());
                 let mut total_affected = 0u64;
                 let mut total_ms = 0u64;
+                let mut err_out = None;
                 for stmt in &stmts {
-                    let r = drv.execute_query(&stmt.text, Some(max_rows)).await?;
-                    total_affected += r.affected_rows.unwrap_or(0);
-                    total_ms += r.execution_time_ms;
-                    last_rs = r;
+                    match drv.execute_query(&stmt.text, Some(max_rows)).await {
+                        Ok(r) => {
+                            total_affected += r.affected_rows.unwrap_or(0);
+                            total_ms += r.execution_time_ms;
+                            last_rs = r;
+                        }
+                        Err(e) => {
+                            err_out = Some(e);
+                            break;
+                        }
+                    }
                 }
-                last_rs.execution_time_ms = total_ms;
-                if last_rs.columns.is_empty() {
-                    last_rs.affected_rows = Some(total_affected);
+                if let Some(e) = err_out {
+                    Err(e)
+                } else {
+                    last_rs.execution_time_ms = total_ms;
+                    if last_rs.columns.is_empty() {
+                        last_rs.affected_rows = Some(total_affected);
+                    }
+                    Ok(last_rs)
                 }
-                Ok(last_rs)
+            };
+            if safe_mode {
+                let _ = drv.execute_query("ROLLBACK", None).await;
             }
+            exec_res
         }) {
             Ok(r) => r,
             Err(e) => {
@@ -550,10 +582,16 @@ fn run_query(args: &[String]) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+enum BoundedLine {
+    Ok(String),
+    TooLong,
+    InvalidUtf8(String),
+}
+
 fn read_bounded_line<R: BufRead>(
     reader: &mut R,
     max_bytes: usize,
-) -> io::Result<Option<Result<String, ()>>> {
+) -> io::Result<Option<BoundedLine>> {
     let mut buf = Vec::new();
     let mut limited = reader.by_ref().take((max_bytes + 1) as u64);
     let n = limited.read_until(b'\n', &mut buf)?;
@@ -574,10 +612,12 @@ fn read_bounded_line<R: BufRead>(
             let len = avail.len();
             reader.consume(len);
         }
-        return Ok(Some(Err(())));
+        return Ok(Some(BoundedLine::TooLong));
     }
-    let text = String::from_utf8(buf).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-    Ok(Some(Ok(text)))
+    match String::from_utf8(buf) {
+        Ok(text) => Ok(Some(BoundedLine::Ok(text))),
+        Err(e) => Ok(Some(BoundedLine::InvalidUtf8(e.to_string()))),
+    }
 }
 
 fn write_json_line(stdout: &mut io::Stdout, val: &Value) -> io::Result<()> {
@@ -608,7 +648,7 @@ fn run_mcp_stdio(args: &[String]) -> ExitCode {
     loop {
         match read_bounded_line(&mut reader, MAX_MCP_LINE_BYTES) {
             Ok(None) => break,
-            Ok(Some(Err(()))) => {
+            Ok(Some(BoundedLine::TooLong)) => {
                 let err_resp = JsonRpcResponse {
                     jsonrpc: "2.0",
                     id: Value::Null,
@@ -626,7 +666,23 @@ fn run_mcp_stdio(args: &[String]) -> ExitCode {
                     return ExitCode::FAILURE;
                 }
             }
-            Ok(Some(Ok(line))) => {
+            Ok(Some(BoundedLine::InvalidUtf8(err))) => {
+                let parse_err = JsonRpcResponse {
+                    jsonrpc: "2.0",
+                    id: Value::Null,
+                    result: None,
+                    error: Some(JsonRpcError {
+                        code: -32700,
+                        message: format!("parse error: invalid UTF-8 frame: {err}"),
+                    }),
+                };
+                if let Ok(v) = serde_json::to_value(&parse_err)
+                    && write_json_line(&mut stdout, &v).is_err()
+                {
+                    return ExitCode::FAILURE;
+                }
+            }
+            Ok(Some(BoundedLine::Ok(line))) => {
                 if line.trim().is_empty() {
                     continue;
                 }

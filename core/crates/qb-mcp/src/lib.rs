@@ -20,7 +20,10 @@ pub const MAX_MCP_QUERY_TIMEOUT: Duration = Duration::from_secs(5);
 /// Maximum number of rows permitted per MCP `run_read_query` call.
 pub const MAX_MCP_ROWS: usize = 1000;
 
-fn deserialize_explicit_id<'de, D>(deserializer: D) -> Result<Option<Value>, D::Error>
+/// Maximum number of entries allowed in a single JSON-RPC 2.0 batch request.
+pub const MAX_MCP_BATCH_ITEMS: usize = 64;
+
+fn deserialize_explicit_value<'de, D>(deserializer: D) -> Result<Option<Value>, D::Error>
 where
     D: Deserializer<'de>,
 {
@@ -32,11 +35,13 @@ pub struct JsonRpcRequest {
     pub jsonrpc: String,
     /// `None` when `"id"` is omitted (JSON-RPC notification).
     /// `Some(Value::Null)` when `"id": null` is explicitly present (request).
-    #[serde(default, deserialize_with = "deserialize_explicit_id")]
+    #[serde(default, deserialize_with = "deserialize_explicit_value")]
     pub id: Option<Value>,
     pub method: String,
-    #[serde(default)]
-    pub params: Value,
+    /// `None` when `"params"` is omitted; `Some(Value::Null)` when `"params": null` was
+    /// explicitly supplied (invalid per JSON-RPC 2.0 §4.2, which requires Object or Array).
+    #[serde(default, deserialize_with = "deserialize_explicit_value")]
+    pub params: Option<Value>,
 }
 
 #[derive(Debug, Serialize)]
@@ -59,8 +64,12 @@ fn is_valid_jsonrpc_id(id: &Value) -> bool {
     matches!(id, Value::Null | Value::String(_) | Value::Number(_))
 }
 
-fn is_valid_params_shape(params: &Value) -> bool {
-    matches!(params, Value::Null | Value::Object(_) | Value::Array(_))
+fn is_valid_params_shape(params: Option<&Value>) -> bool {
+    match params {
+        None => true,
+        Some(Value::Object(_) | Value::Array(_)) => true,
+        Some(_) => false,
+    }
 }
 
 /// Handle a raw parsed JSON-RPC 2.0 JSON value (single object or batch array) cleanly,
@@ -81,11 +90,34 @@ pub fn handle_mcp_json_value(driver: &SqliteDriver, raw: &Value) -> Option<Value
                 ))
                 .ok();
             }
+            if items.len() > MAX_MCP_BATCH_ITEMS {
+                return serde_json::to_value(rpc_err(
+                    Value::Null,
+                    -32600,
+                    format!(
+                        "invalid request: JSON-RPC batch exceeds {MAX_MCP_BATCH_ITEMS} item limit"
+                    ),
+                ))
+                .ok();
+            }
             let mut responses = Vec::new();
+            let mut batch_bytes = 2usize;
             for item in items {
                 if let Some(resp) = dispatch_single_value(driver, item)
                     && let Ok(v) = serde_json::to_value(resp)
                 {
+                    let entry_len = serde_json::to_string(&v).map_or(0, |s| s.len() + 1);
+                    batch_bytes = batch_bytes.saturating_add(entry_len);
+                    if batch_bytes > MAX_MCP_RESPONSE_BYTES {
+                        return serde_json::to_value(rpc_err(
+                            Value::Null,
+                            -32000,
+                            format!(
+                                "MCP batch response exceeds {MAX_MCP_RESPONSE_BYTES} byte safety limit"
+                            ),
+                        ))
+                        .ok();
+                    }
                     responses.push(v);
                 }
             }
@@ -169,7 +201,7 @@ pub fn handle_mcp_message(driver: &SqliteDriver, req: &JsonRpcRequest) -> Option
             "invalid request: id must be string, number, or null".to_owned(),
         ));
     }
-    if !is_valid_params_shape(&req.params) {
+    if !is_valid_params_shape(req.params.as_ref()) {
         let id = req.id.clone().unwrap_or(Value::Null);
         return Some(rpc_err(
             id,
@@ -203,7 +235,7 @@ pub fn handle_mcp_request(driver: &SqliteDriver, req: &JsonRpcRequest) -> JsonRp
             ),
         );
     }
-    if !is_valid_params_shape(&req.params) {
+    if !is_valid_params_shape(req.params.as_ref()) {
         return rpc_err(
             raw_id,
             -32600,
@@ -263,7 +295,7 @@ pub fn handle_mcp_request(driver: &SqliteDriver, req: &JsonRpcRequest) -> JsonRp
             })),
             error: None,
         },
-        "tools/call" => handle_tool_call(driver, id, &req.params),
+        "tools/call" => handle_tool_call(driver, id, req.params.as_ref().unwrap_or(&Value::Null)),
         _ => JsonRpcResponse {
             jsonrpc: "2.0",
             id,
@@ -433,17 +465,41 @@ fn handle_tool_call(driver: &SqliteDriver, id: Value, params: &Value) -> JsonRpc
                 );
             }
 
-            // Guard against runaway recursive CTEs / cross-joins with a bounded SQLite interrupt timer.
+            // Guard against runaway recursive CTEs / cross-joins with a bounded SQLite interrupt
+            // watchdog that keeps pulsing `interrupt()` until execution exits, plus SQLite-level
+            // read-only authorizer & streaming byte cap (`execute_query_bounded`).
             let interrupt = driver.interrupt_handle();
             let (done_tx, done_rx) = mpsc::channel::<()>();
-            let watchdog = std::thread::spawn(move || {
-                if done_rx.recv_timeout(MAX_MCP_QUERY_TIMEOUT)
-                    == Err(mpsc::RecvTimeoutError::Timeout)
-                {
-                    interrupt.interrupt();
+            let watchdog = match std::thread::Builder::new()
+                .name("qb-mcp-watchdog".to_owned())
+                .spawn(move || {
+                    if done_rx.recv_timeout(MAX_MCP_QUERY_TIMEOUT)
+                        == Err(mpsc::RecvTimeoutError::Timeout)
+                    {
+                        loop {
+                            interrupt.interrupt();
+                            match done_rx.recv_timeout(Duration::from_millis(50)) {
+                                Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                            }
+                        }
+                    }
+                }) {
+                Ok(handle) => handle,
+                Err(e) => {
+                    return rpc_err(
+                        id,
+                        -32000,
+                        format!("failed to start query timeout watchdog: {e}"),
+                    );
                 }
-            });
-            let exec_res = driver.execute_query(&stmts[0].text, Some(max_rows));
+            };
+            let exec_res = driver.execute_query_bounded(
+                &stmts[0].text,
+                Some(max_rows),
+                Some(MAX_MCP_RESPONSE_BYTES),
+                true,
+            );
             let _ = done_tx.send(());
             let _ = watchdog.join();
 
@@ -558,7 +614,7 @@ mod tests {
             jsonrpc: "2.0".to_owned(),
             id: Some(json!(1)),
             method: "tools/call".to_owned(),
-            params: json!({ "name": "list_tables", "arguments": {} }),
+            params: Some(json!({ "name": "list_tables", "arguments": {} })),
         };
         let res = handle_mcp_request(&drv, &list_req);
         assert!(res.error.is_none());
@@ -568,7 +624,9 @@ mod tests {
             jsonrpc: "2.0".to_owned(),
             id: Some(json!(2)),
             method: "tools/call".to_owned(),
-            params: json!({ "name": "run_read_query", "arguments": { "sql": "DROP TABLE users;" } }),
+            params: Some(
+                json!({ "name": "run_read_query", "arguments": { "sql": "DROP TABLE users;" } }),
+            ),
         };
         let blocked = handle_mcp_request(&drv, &drop_req);
         assert_eq!(blocked.error.unwrap().code, -32003);
@@ -578,7 +636,9 @@ mod tests {
             jsonrpc: "2.0".to_owned(),
             id: Some(json!(3)),
             method: "tools/call".to_owned(),
-            params: json!({ "name": "run_read_query", "arguments": { "sql": "SELECT 1; DROP TABLE users;" } }),
+            params: Some(
+                json!({ "name": "run_read_query", "arguments": { "sql": "SELECT 1; DROP TABLE users;" } }),
+            ),
         };
         let piggy_blocked = handle_mcp_request(&drv, &piggy_req);
         assert_eq!(piggy_blocked.error.unwrap().code, -32003);
@@ -588,11 +648,48 @@ mod tests {
             jsonrpc: "2.0".to_owned(),
             id: Some(json!(30)),
             method: "tools/call".to_owned(),
-            params: json!({ "name": "run_read_query", "arguments": { "sql": "PRAGMA journal_mode(wal);" } }),
+            params: Some(
+                json!({ "name": "run_read_query", "arguments": { "sql": "PRAGMA journal_mode(wal);" } }),
+            ),
         };
         assert_eq!(
             handle_mcp_request(&drv, &pragma_req).error.unwrap().code,
             -32003
+        );
+
+        // Explicit `"params": null` must be rejected with -32600 per JSON-RPC 2.0 §4.2.
+        let null_params = json!({"jsonrpc": "2.0", "id": 31, "method": "ping", "params": null});
+        assert_eq!(
+            handle_mcp_json_value(&drv, &null_params).unwrap()["error"]["code"],
+            -32600
+        );
+
+        // SQLite pragma_* TVF side-effect query blocked by Safe Mode AND SQLite authorizer!
+        let pragma_tvf = JsonRpcRequest {
+            jsonrpc: "2.0".to_owned(),
+            id: Some(json!(32)),
+            method: "tools/call".to_owned(),
+            params: Some(
+                json!({ "name": "run_read_query", "arguments": { "sql": "SELECT * FROM pragma_optimize();" } }),
+            ),
+        };
+        assert_eq!(
+            handle_mcp_request(&drv, &pragma_tvf).error.unwrap().code,
+            -32003
+        );
+
+        // Huge single-cell blob allocation capped BEFORE materialization by SQLite limits!
+        let huge_blob = JsonRpcRequest {
+            jsonrpc: "2.0".to_owned(),
+            id: Some(json!(33)),
+            method: "tools/call".to_owned(),
+            params: Some(
+                json!({ "name": "run_read_query", "arguments": { "sql": "SELECT zeroblob(5000000);" } }),
+            ),
+        };
+        assert_eq!(
+            handle_mcp_request(&drv, &huge_blob).error.unwrap().code,
+            -32000
         );
 
         // MCP notifications (omitted id) must produce NO response.
@@ -625,7 +722,9 @@ mod tests {
             jsonrpc: "2.0".to_owned(),
             id: Some(json!(5)),
             method: "tools/call".to_owned(),
-            params: json!({ "name": "describe_table", "arguments": { "table": "active_users (view)" } }),
+            params: Some(
+                json!({ "name": "describe_table", "arguments": { "table": "active_users (view)" } }),
+            ),
         };
         let view_res = handle_mcp_request(&drv, &desc_view);
         assert!(view_res.error.is_none());
@@ -643,7 +742,9 @@ mod tests {
                 jsonrpc: "2.0".to_owned(),
                 id: Some(json!(6)),
                 method: "tools/call".to_owned(),
-                params: json!({ "name": "run_read_query", "arguments": { "sql": "SELECT * FROM users;", "max_rows": bad_max } }),
+                params: Some(
+                    json!({ "name": "run_read_query", "arguments": { "sql": "SELECT * FROM users;", "max_rows": bad_max } }),
+                ),
             };
             assert_eq!(
                 handle_mcp_request(&drv, &bad_req).error.unwrap().code,
@@ -656,10 +757,10 @@ mod tests {
             jsonrpc: "2.0".to_owned(),
             id: Some(json!(7)),
             method: "tools/call".to_owned(),
-            params: json!({
+            params: Some(json!({
                 "name": "run_read_query",
                 "arguments": { "sql": "SELECT u1.id AS id, u2.id AS id, 99 AS id_2 FROM users u1 JOIN users u2 ON u1.id = u2.id;" }
-            }),
+            })),
         };
         let dup_res = handle_mcp_request(&drv, &dup_req);
         assert!(dup_res.error.is_none());

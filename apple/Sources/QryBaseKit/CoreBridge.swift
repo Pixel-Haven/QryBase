@@ -131,6 +131,7 @@ public struct CoreStagedEditEntry: Codable, Sendable {
     public let pk_key: String
     public let column: String
     public let new_value: String
+    public let is_null: Bool?
 }
 
 public struct CoreStagedInsertEntry: Codable, Identifiable, Sendable {
@@ -199,6 +200,7 @@ public struct CoreImportedConnection: Codable, Identifiable, Sendable {
     public let username: String?
     public let file_path: String?
     public let tls_mode: String?
+    public let tls_ca_path: String?
     public let safe_mode: String?
     public let ai_policy: String?
     public let read_only: Bool?

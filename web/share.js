@@ -14,6 +14,7 @@
   const reportBtn = document.getElementById("report-btn");
 
   let lastSnapshot = null;
+  let loadSeq = 0;
 
   function validateOrigin(raw) {
     const trimmed = (raw || "").trim().replace(/\/+$/, "");
@@ -36,7 +37,7 @@
 
   function defaultOriginForHost() {
     const host = window.location.hostname.toLowerCase();
-    if (host === "share.qrybase.dev" || host === "qrybase.dev") {
+    if (host === "share.qrybase.dev" || host === "account.qrybase.dev" || host === "qrybase.dev") {
       return "https://api.qrybase.dev";
     }
     if (window.location.protocol === "http:" || window.location.protocol === "https:") {
@@ -92,6 +93,7 @@
 
   async function loadSnapshot(event) {
     if (event) event.preventDefault();
+    const myLoadSeq = ++loadSeq;
     const origin = validateOrigin(originEl.value);
     if (!origin) {
       setStatus("API origin must use https:// (or loopback http://) with no path.", true);
@@ -114,6 +116,7 @@
     try {
       const resp = await fetch(`${origin}/v2/shared/${encodeURIComponent(token)}`, { headers });
       const data = await safeParseJSON(resp);
+      if (myLoadSeq !== loadSeq) return;
       if (!resp.ok || !data || !data.snapshot || !Array.isArray(data.snapshot.columns) || !Array.isArray(data.snapshot.rows)) {
         viewEl.style.display = "none";
         lastSnapshot = null;
@@ -129,14 +132,22 @@
         }
         return;
       }
-      lastSnapshot = data;
+      lastSnapshot = { origin, token, data };
       pwEl.value = "";
       renderSnapshot(data);
       setStatus(`Loaded ${data.snapshot.rows.length} rows (${data.snapshot.columns.length} columns).`);
     } catch (err) {
+      if (myLoadSeq !== loadSeq) return;
       viewEl.style.display = "none";
+      lastSnapshot = null;
       setStatus(`Network error: ${err.message}`, true);
     }
+  }
+
+  function safeIsoDate(raw) {
+    if (!raw) return null;
+    const dt = new Date(raw);
+    return Number.isFinite(dt.getTime()) ? dt.toISOString() : null;
   }
 
   function renderSnapshot(data) {
@@ -146,8 +157,10 @@
       `${data.snapshot.rows.length} rows`,
       `${data.snapshot.columns.length} columns`,
     ];
-    if (data.created_at) metaParts.push(`Created ${new Date(data.created_at).toISOString()}`);
-    if (data.expires_at) metaParts.push(`Expires ${new Date(data.expires_at).toISOString()}`);
+    const createdIso = safeIsoDate(data.created_at);
+    const expiresIso = safeIsoDate(data.expires_at);
+    if (createdIso) metaParts.push(`Created ${createdIso}`);
+    if (expiresIso) metaParts.push(`Expires ${expiresIso}`);
     metaEl.textContent = metaParts.join(" · ");
 
     sqlEl.textContent = data.sql_text || "";
@@ -165,7 +178,9 @@
     htr.appendChild(gutterTh);
     for (const col of data.snapshot.columns) {
       const th = document.createElement("th");
-      th.textContent = col.masked ? `${col.name} [masked]` : col.name;
+      const safeCol = col && typeof col === "object" ? col : { name: "" };
+      const colName = safeCol.name == null ? "" : String(safeCol.name);
+      th.textContent = safeCol.masked ? `${colName} [masked]` : colName;
       htr.appendChild(th);
     }
     thead.appendChild(htr);
@@ -176,7 +191,8 @@
       numTd.className = "null";
       numTd.textContent = String(idx + 1);
       tr.appendChild(numTd);
-      for (const cell of row) {
+      const cells = Array.isArray(row) ? row : [];
+      for (const cell of cells) {
         const td = document.createElement("td");
         if (cell === null || cell === undefined) {
           td.className = "null";
@@ -191,20 +207,22 @@
   }
 
   downloadBtn.addEventListener("click", () => {
-    if (!lastSnapshot || !lastSnapshot.allow_download) return;
+    const snap = lastSnapshot && lastSnapshot.data;
+    if (!snap || !snap.allow_download) return;
     const esc = (v) => {
       let s = v === null || v === undefined
         ? ""
         : (typeof v === "object" ? JSON.stringify(v) : String(v));
-      // Guard against CSV formula injection in spreadsheet tools while preserving finite negative numbers
-      if (/^[=+\-@\t\r]/.test(s) && !/^-\d+(\.\d+)?$/.test(s)) s = `'${s}`;
+      // Guard against CSV formula injection (including leading whitespace/BOM/newlines) while preserving finite negative numbers
+      if ((/^[\t\r\n]/.test(s) || /^[\s\uFEFF]*[=+\-@]/.test(s)) && !/^-\d+(\.\d+)?$/.test(s)) s = `'${s}`;
       return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
     };
-    const lines = [lastSnapshot.snapshot.columns.map((c) => esc(c.name)).join(",")];
-    for (const r of lastSnapshot.snapshot.rows) {
-      lines.push(r.map(esc).join(","));
+    const lines = [snap.snapshot.columns.map((c) => esc(c && typeof c === "object" ? c.name : "")).join(",")];
+    for (const r of snap.snapshot.rows) {
+      const cells = Array.isArray(r) ? r : [];
+      lines.push(cells.map(esc).join(","));
     }
-    const safeName = (lastSnapshot.title || "qrybase-share")
+    const safeName = (snap.title || "qrybase-share")
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, "-")
       .replace(/^-|-$/g, "") || "qrybase-share";
@@ -218,12 +236,13 @@
   });
 
   reportBtn.addEventListener("click", async () => {
-    const origin = validateOrigin(originEl.value);
-    const token = tokenEl.value.trim();
+    const origin = (lastSnapshot && lastSnapshot.origin) || validateOrigin(originEl.value);
+    const token = (lastSnapshot && lastSnapshot.token) || tokenEl.value.trim();
     if (!origin || !token) {
       setStatus("Provide a valid API origin and share token before reporting.", true);
       return;
     }
+    const myLoadSeq = loadSeq;
     reportBtn.disabled = true;
     try {
       const resp = await fetch(`${origin}/v2/shared/${encodeURIComponent(token)}/report`, {
@@ -231,6 +250,7 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ reason: "leaked_secret", details: "Reported via QryBase Share Viewer" }),
       });
+      if (myLoadSeq !== loadSeq) return;
       if (resp.ok) {
         setStatus("Report submitted for review.");
       } else {
@@ -238,6 +258,7 @@
         reportBtn.disabled = false;
       }
     } catch (err) {
+      if (myLoadSeq !== loadSeq) return;
       setStatus(`Report failed: ${err.message}`, true);
       reportBtn.disabled = false;
     }

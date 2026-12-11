@@ -36,7 +36,13 @@ func TestMergePatchAndSecretKeyGuard(t *testing.T) {
 	if bad, found := qbsync.ContainsSecretKey(map[string]any{"ssh": map[string]any{"private_key": "-----BEGIN"}}); !found || bad != "private_key" {
 		t.Fatalf("expected private_key to trigger secret_key guard")
 	}
-	if bad, found := qbsync.ContainsSecretKey(map[string]any{"secret_envelope_id": "env-123", "has_password": true}); found {
+	if bad, found := qbsync.ContainsSecretKey(map[string]any{"secret_envelope_id": "env-123", "secret_kind": "db_password", "has_password": true}); found {
 		t.Fatalf("unexpected rejection of safe reference field %q", bad)
+	}
+	// Non-canonical punctuation / fullwidth variants must be rejected just like Rust qb-records.
+	for _, tricky := range []string{"secret-envelope-id", "ｈａｓ_ｐａｓｓｗｏｒｄ", "db_pａｓｓｗｏｒｄ"} {
+		if _, found := qbsync.ContainsSecretKey(map[string]any{tricky: "x"}); !found {
+			t.Fatalf("expected obfuscated secret key %q to be rejected", tricky)
+		}
 	}
 }

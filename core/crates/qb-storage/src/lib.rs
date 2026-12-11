@@ -14,6 +14,22 @@ use std::io::Write;
 use std::path::Path;
 use uuid::Uuid;
 
+fn create_private_dir_all(dir: &Path) -> QbResult<()> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(dir).map_err(|e| {
+        QbError::new(
+            ErrorCode::StorageFailed,
+            format!("create private directory: {e}"),
+        )
+    })
+}
+
 /// Atomically write bytes to `path` with mode `0600` (on Unix), `sync_all`, parent dir fsync, and rename.
 pub fn atomic_write_0600(path: &Path, data: &[u8]) -> QbResult<()> {
     let parent_raw = path.parent().unwrap_or_else(|| Path::new("."));
@@ -23,17 +39,7 @@ pub fn atomic_write_0600(path: &Path, data: &[u8]) -> QbResult<()> {
         parent_raw
     };
     if parent != Path::new(".") {
-        fs::create_dir_all(parent).map_err(|e| {
-            QbError::new(
-                ErrorCode::StorageFailed,
-                format!("create parent directory: {e}"),
-            )
-        })?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
-        }
+        create_private_dir_all(parent)?;
     }
 
     let tmp_name = format!(".{}.tmp.{}", Uuid::new_v4().simple(), std::process::id());
@@ -50,16 +56,16 @@ pub fn atomic_write_0600(path: &Path, data: &[u8]) -> QbResult<()> {
     let mut file = opts
         .open(&tmp_path)
         .map_err(|e| QbError::new(ErrorCode::StorageFailed, format!("open temp file: {e}")))?;
-    file.write_all(data)
-        .and_then(|()| file.sync_all())
-        .map_err(|e| {
-            let _ = fs::remove_file(&tmp_path);
-            QbError::new(
-                ErrorCode::StorageFailed,
-                format!("write/fsync temp file: {e}"),
-            )
-        })?;
+    let write_res = file.write_all(data).and_then(|()| file.sync_all());
+    // Always close the file handle before attempting remove_file (required on Windows).
     drop(file);
+    if let Err(e) = write_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(QbError::new(
+            ErrorCode::StorageFailed,
+            format!("write/fsync temp file: {e}"),
+        ));
+    }
 
     fs::rename(&tmp_path, path).map_err(|e| {
         let _ = fs::remove_file(&tmp_path);
@@ -146,37 +152,64 @@ impl LocalStore {
         if let Some(parent) = path.parent()
             && !parent.as_os_str().is_empty()
         {
-            fs::create_dir_all(parent).map_err(|e| {
-                QbError::new(ErrorCode::StorageFailed, format!("create store dir: {e}"))
-            })?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
-            }
+            create_private_dir_all(parent)?;
         }
         #[cfg(unix)]
         {
             use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-            if !path.exists() {
-                OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .mode(0o600)
-                    .open(path)
-                    .map_err(|e| {
+            if let Ok(meta) = fs::symlink_metadata(path)
+                && meta.file_type().is_symlink()
+            {
+                return Err(QbError::new(
+                    ErrorCode::StorageFailed,
+                    "refusing to open symlinked local store file",
+                ));
+            }
+            match OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(path)
+            {
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    let meta = fs::symlink_metadata(path).map_err(|me| {
                         QbError::new(
                             ErrorCode::StorageFailed,
-                            format!("pre-create 0600 store file: {e}"),
+                            format!("stat existing store file: {me}"),
                         )
                     })?;
-            } else {
-                fs::set_permissions(path, fs::Permissions::from_mode(0o600)).map_err(|e| {
-                    QbError::new(
+                    if meta.file_type().is_symlink() {
+                        return Err(QbError::new(
+                            ErrorCode::StorageFailed,
+                            "refusing to open symlinked local store file",
+                        ));
+                    }
+                    let existing = OpenOptions::new()
+                        .read(true)
+                        .write(true)
+                        .open(path)
+                        .map_err(|oe| {
+                            QbError::new(
+                                ErrorCode::StorageFailed,
+                                format!("open existing store file: {oe}"),
+                            )
+                        })?;
+                    existing
+                        .set_permissions(fs::Permissions::from_mode(0o600))
+                        .map_err(|pe| {
+                            QbError::new(
+                                ErrorCode::StorageFailed,
+                                format!("chmod 0600 store file: {pe}"),
+                            )
+                        })?;
+                }
+                Err(e) => {
+                    return Err(QbError::new(
                         ErrorCode::StorageFailed,
-                        format!("chmod 0600 store file: {e}"),
-                    )
-                })?;
+                        format!("pre-create 0600 store file: {e}"),
+                    ));
+                }
             }
         }
         let conn = Connection::open(path).map_err(|e| {
@@ -191,8 +224,11 @@ impl LocalStore {
                 let mut sidecar = path.as_os_str().to_os_string();
                 sidecar.push(suffix);
                 let sidecar_path = Path::new(&sidecar);
-                if sidecar_path.exists() {
-                    let _ = fs::set_permissions(sidecar_path, fs::Permissions::from_mode(0o600));
+                if let Ok(meta) = fs::symlink_metadata(sidecar_path)
+                    && !meta.file_type().is_symlink()
+                    && let Ok(f) = OpenOptions::new().read(true).open(sidecar_path)
+                {
+                    let _ = f.set_permissions(fs::Permissions::from_mode(0o600));
                 }
             }
         }
@@ -218,7 +254,34 @@ impl LocalStore {
                 PRAGMA journal_mode = WAL;
                 PRAGMA synchronous = NORMAL;
                 PRAGMA foreign_keys = ON;
+                ",
+            )
+            .map_err(|e| QbError::new(ErrorCode::StorageFailed, format!("init pragmas: {e}")))?;
 
+        let user_version: i64 = self
+            .conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .map_err(|e| {
+                QbError::new(
+                    ErrorCode::StorageFailed,
+                    format!("read schema user_version: {e}"),
+                )
+            })?;
+        if user_version > 2 {
+            return Err(QbError::new(
+                ErrorCode::StorageFailed,
+                format!(
+                    "local store schema user_version {user_version} is newer than supported version 2"
+                ),
+            ));
+        }
+        if user_version == 2 {
+            return Ok(());
+        }
+
+        self.conn
+            .execute_batch(
+                "
                 CREATE TABLE IF NOT EXISTS connections (
                     id TEXT PRIMARY KEY,
                     config_json TEXT NOT NULL,
@@ -615,15 +678,34 @@ impl LocalStore {
         cursor: &str,
         now_unix: i64,
     ) -> QbResult<()> {
-        self.conn
+        if epoch < 1
+            || origin.trim().is_empty()
+            || account_id.trim().is_empty()
+            || scope.trim().is_empty()
+            || cursor.trim().is_empty()
+        {
+            return Err(QbError::new(
+                ErrorCode::InvalidArgument,
+                "save_sync_cursor requires epoch >= 1 and non-empty origin, account_id, scope, cursor",
+            ));
+        }
+        let affected = self
+            .conn
             .execute(
                 "INSERT INTO sync_cursors_v2 (origin, account_id, scope, epoch, cursor, updated_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6)
                  ON CONFLICT(origin, account_id, scope)
-                 DO UPDATE SET epoch=excluded.epoch, cursor=excluded.cursor, updated_at=excluded.updated_at",
+                 DO UPDATE SET epoch=excluded.epoch, cursor=excluded.cursor, updated_at=excluded.updated_at
+                 WHERE excluded.epoch >= sync_cursors_v2.epoch",
                 params![origin, account_id, scope, epoch, cursor, now_unix],
             )
             .map_err(|e| QbError::new(ErrorCode::StorageFailed, e.to_string()))?;
+        if affected == 0 {
+            return Err(QbError::new(
+                ErrorCode::Conflict,
+                "refused to downgrade sync cursor to a lower epoch",
+            ));
+        }
         Ok(())
     }
 

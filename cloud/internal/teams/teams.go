@@ -288,7 +288,7 @@ func (s *Service) UpdateMember(
 
 	// Lock parent team row FIRST to match RemoveMember / CreateInvitation lock order.
 	var seatLimit *int
-	if err := tx.QueryRow(ctx, `SELECT seat_limit FROM teams WHERE id = $1 FOR UPDATE`, teamID).Scan(&seatLimit); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT seat_limit FROM teams WHERE id = $1 FOR NO KEY UPDATE`, teamID).Scan(&seatLimit); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return api.TeamMember{}, ErrNotFound
 		}
@@ -395,7 +395,7 @@ func (s *Service) RemoveMember(ctx context.Context, caller auth.Principal, teamI
 
 	// Lock the parent team row first to serialize concurrent owner removals and avoid deadlocks.
 	var lockedTeamID uuid.UUID
-	if err := tx.QueryRow(ctx, `SELECT id FROM teams WHERE id = $1 FOR UPDATE`, teamID).Scan(&lockedTeamID); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT id FROM teams WHERE id = $1 FOR NO KEY UPDATE`, teamID).Scan(&lockedTeamID); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNotFound
 		}
@@ -516,7 +516,7 @@ func (s *Service) CreateInvitation(
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	var seatLimit *int
-	if err := tx.QueryRow(ctx, `SELECT seat_limit FROM teams WHERE id = $1 FOR UPDATE`, teamID).Scan(&seatLimit); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT seat_limit FROM teams WHERE id = $1 FOR NO KEY UPDATE`, teamID).Scan(&seatLimit); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return api.TeamInvitation{}, ErrNotFound
 		}
@@ -611,7 +611,7 @@ func (s *Service) RevokeInvitation(ctx context.Context, callerID, teamID, invita
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	var lockedTeamID uuid.UUID
-	if err := tx.QueryRow(ctx, `SELECT id FROM teams WHERE id = $1 FOR UPDATE`, teamID).Scan(&lockedTeamID); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT id FROM teams WHERE id = $1 FOR NO KEY UPDATE`, teamID).Scan(&lockedTeamID); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNotFound
 		}
@@ -669,7 +669,7 @@ func (s *Service) ResendInvitation(ctx context.Context, callerID, teamID, invita
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	var lockedTeamID uuid.UUID
-	if err := tx.QueryRow(ctx, `SELECT id FROM teams WHERE id = $1 FOR UPDATE`, teamID).Scan(&lockedTeamID); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT id FROM teams WHERE id = $1 FOR NO KEY UPDATE`, teamID).Scan(&lockedTeamID); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return api.TeamInvitation{}, ErrNotFound
 		}
@@ -685,7 +685,7 @@ func (s *Service) ResendInvitation(ctx context.Context, callerID, teamID, invita
 	}
 	var invRole string
 	if err := tx.QueryRow(ctx, `
-		SELECT role FROM team_invitations WHERE team_id = $1 AND id = $2 AND accepted_at IS NULL FOR UPDATE
+		SELECT role FROM team_invitations WHERE team_id = $1 AND id = $2 AND accepted_at IS NULL AND expires_at > NOW() FOR UPDATE
 	`, teamID, invitationID).Scan(&invRole); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return api.TeamInvitation{}, ErrNotFound
@@ -705,7 +705,7 @@ func (s *Service) ResendInvitation(ctx context.Context, callerID, teamID, invita
 	row := tx.QueryRow(ctx, `
 		UPDATE team_invitations
 		SET token_hash = $3, expires_at = $4
-		WHERE team_id = $1 AND id = $2 AND accepted_at IS NULL
+		WHERE team_id = $1 AND id = $2 AND accepted_at IS NULL AND expires_at > NOW()
 		RETURNING id, team_id, email, role, expires_at, accepted_at, created_at
 	`, teamID, invitationID, tokenHash, expiresAt)
 	inv, err := scanInvitation(row)
@@ -741,7 +741,7 @@ func (s *Service) AddMember(ctx context.Context, teamID, accountID uuid.UUID, ro
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	var seatLimit *int
-	if err := tx.QueryRow(ctx, `SELECT seat_limit FROM teams WHERE id = $1 FOR UPDATE`, teamID).Scan(&seatLimit); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT seat_limit FROM teams WHERE id = $1 FOR NO KEY UPDATE`, teamID).Scan(&seatLimit); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return api.TeamMember{}, ErrNotFound
 		}

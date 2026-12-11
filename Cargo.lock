@@ -978,6 +978,7 @@ dependencies = [
 name = "qb-driver-postgres"
 version = "0.1.0"
 dependencies = [
+ "aws-lc-rs",
  "futures-util",
  "postgres-protocol",
  "qb-core",

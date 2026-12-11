@@ -2,6 +2,7 @@
 package audit
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"log/slog"
@@ -47,12 +48,32 @@ var redactedKeys = []string{
 	"passphrase",
 	"secret",
 	"token",
-	"private_key",
 	"privatekey",
-	"api_key",
+	"sshkey",
+	"signingkey",
 	"apikey",
-	"recovery_key",
+	"accesskey",
+	"recoverykey",
+	"authorization",
+	"bearer",
 	"credential",
+}
+
+func normalizeAuditKey(key string) string {
+	var b strings.Builder
+	b.Grow(len(key))
+	for _, r := range key {
+		if r >= 0xFF01 && r <= 0xFF5E {
+			r -= 0xFEE0
+		}
+		if r >= 'A' && r <= 'Z' {
+			r += 'a' - 'A'
+		}
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
 }
 
 func sanitizeMetadata(val any) any {
@@ -60,11 +81,13 @@ func sanitizeMetadata(val any) any {
 	case map[string]any:
 		out := make(map[string]any, len(v))
 		for k, child := range v {
-			norm := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(k), "-", "_"))
-			// Allow benign boolean indicators while redacting any actual secret/token values.
-			isAllowedBool := norm == "password_protected" || norm == "password_sync" || norm == "password_sync_enabled"
+			exact := strings.ToLower(strings.TrimSpace(k))
+			// Allow benign boolean indicators while redacting any non-boolean or secret/token values.
+			_, isBool := child.(bool)
+			isAllowedBool := isBool && (exact == "password_protected" || exact == "password_changed" || exact == "password_sync" || exact == "password_sync_enabled")
 			redact := false
 			if !isAllowedBool {
+				norm := normalizeAuditKey(k)
 				for _, sub := range redactedKeys {
 					if strings.Contains(norm, sub) {
 						redact = true
@@ -97,7 +120,21 @@ func (l *Logger) Record(ctx context.Context, ev Event) error {
 	if meta == nil {
 		meta = map[string]any{}
 	}
-	safeMeta := sanitizeMetadata(meta)
+	// Normalize arbitrary nested Go maps, slices, and structs through JSON before redaction
+	// so typed values (e.g. map[string]string, structs) can never bypass sanitizeMetadata.
+	rawJSON, err := json.Marshal(meta)
+	if err != nil {
+		l.logger.Error("audit_marshal_failed", "action", ev.Action, "error", err.Error())
+		return err
+	}
+	dec := json.NewDecoder(bytes.NewReader(rawJSON))
+	dec.UseNumber()
+	var normalized any
+	if err := dec.Decode(&normalized); err != nil {
+		l.logger.Error("audit_normalize_failed", "action", ev.Action, "error", err.Error())
+		return err
+	}
+	safeMeta := sanitizeMetadata(normalized)
 	metaJSON, err := json.Marshal(safeMeta)
 	if err != nil {
 		l.logger.Error("audit_marshal_failed", "action", ev.Action, "error", err.Error())

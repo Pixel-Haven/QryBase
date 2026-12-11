@@ -29,7 +29,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::runtime::Runtime;
-use zeroize::Zeroize;
+use zeroize::Zeroizing;
 
 static NEXT_HANDLE: AtomicU64 = AtomicU64::new(1);
 const MAX_OPEN_CURSORS: usize = 512;
@@ -47,6 +47,7 @@ struct SessionState {
     database: String,
     active_schema: String,
     active_table: String,
+    read_only: bool,
     driver: ActiveDriver,
     /// Per-(schema, table) staged edit ledgers so edits on table A can never commit to table B.
     ledgers: BTreeMap<TableKey, PendingChangeLedger>,
@@ -67,13 +68,6 @@ impl SessionState {
         }
     }
 
-    fn active_key(&self) -> TableKey {
-        (
-            self.normalize_schema(&self.active_schema),
-            self.active_table.clone(),
-        )
-    }
-
     fn table_key(&self, schema: &str, table: &str) -> TableKey {
         (self.normalize_schema(schema), table.to_owned())
     }
@@ -82,20 +76,49 @@ impl SessionState {
         self.ledgers.entry(key).or_default()
     }
 
-    /// Resolve a table's ledger for preview/commit/snapshot, falling back ONLY to the
-    /// legacy untargeted `(schema, "")` bucket if no edits exist yet under `(schema, table)`.
+    /// Read-only ledger lookup returning both the matched key and ledger without mutating session state.
+    fn resolve_ledger_ref_with_key(
+        &self,
+        schema: &str,
+        table: &str,
+    ) -> Option<(TableKey, &PendingChangeLedger)> {
+        let key = self.table_key(schema, table);
+        if let Some(ledger) = self.ledgers.get(&key)
+            && (ledger.pending_count() > 0 || ledger.can_undo() || ledger.can_redo())
+        {
+            return Some((key, ledger));
+        }
+        if !table.is_empty() {
+            let legacy_key = (key.0.clone(), String::new());
+            if let Some(legacy) = self.ledgers.get(&legacy_key)
+                && (legacy.pending_count() > 0 || legacy.can_undo() || legacy.can_redo())
+            {
+                return Some((legacy_key, legacy));
+            }
+        }
+        self.ledgers.get(&key).map(|l| (key, l))
+    }
+
+    /// Read-only ledger lookup for snapshot/preview without mutating session state or ledgers.
+    fn resolve_ledger_ref(&self, schema: &str, table: &str) -> Option<&PendingChangeLedger> {
+        self.resolve_ledger_ref_with_key(schema, table)
+            .map(|(_, l)| l)
+    }
+
+    /// Resolve a table's ledger for mutation/commit/undo/redo, falling back ONLY to the
+    /// legacy untargeted `(schema, "")` bucket if `(schema, table)` has no edits or undo/redo history.
     fn resolve_ledger_mut(&mut self, schema: &str, table: &str) -> &mut PendingChangeLedger {
         let key = self.table_key(schema, table);
         let has_target = self
             .ledgers
             .get(&key)
-            .is_some_and(|l| l.pending_count() > 0);
+            .is_some_and(|l| l.pending_count() > 0 || l.can_undo() || l.can_redo());
         if !has_target && !table.is_empty() {
             let legacy_key = (key.0.clone(), String::new());
             if self
                 .ledgers
                 .get(&legacy_key)
-                .is_some_and(|l| l.pending_count() > 0)
+                .is_some_and(|l| l.pending_count() > 0 || l.can_undo() || l.can_redo())
                 && let Some(legacy) = self.ledgers.remove(&legacy_key)
             {
                 self.ledgers.insert(key.clone(), legacy);
@@ -110,20 +133,19 @@ impl SessionState {
         } else {
             table
         };
-        let norm_schema = self.normalize_schema(if schema.is_empty() {
-            &self.active_schema
+        let norm_schema = if table.is_empty() && schema.is_empty() {
+            self.normalize_schema(&self.active_schema)
         } else {
-            schema
-        });
-        if !target_table.is_empty()
-            && let Some(cols) = self
+            self.normalize_schema(schema)
+        };
+        if !target_table.is_empty() {
+            return self
                 .table_column_types
                 .get(&(norm_schema, target_table.to_owned()))
-            && let Some(ty) = cols.get(col_name)
-        {
-            return Some(ty.as_str());
+                .and_then(|cols| cols.get(col_name))
+                .map(String::as_str);
         }
-        // Fallback only when column type is unambiguous across all introspected tables.
+        // Fallback across introspected tables ONLY when no table name is known (legacy untargeted APIs).
         let mut found: Option<&str> = None;
         for cols in self.table_column_types.values() {
             if let Some(ty) = cols.get(col_name) {
@@ -260,13 +282,14 @@ fn parse_safe_mode(raw: &str) -> SafeModeLevel {
     }
 }
 
-fn parse_tls_mode(raw: &str) -> TlsMode {
+fn parse_tls_mode(raw: &str) -> Result<TlsMode, String> {
     match raw.trim().to_ascii_lowercase().as_str() {
-        "disable" | "disabled" | "off" | "none" | "false" => TlsMode::Disable,
-        "require" | "required" | "true" => TlsMode::Require,
-        "verify_ca" | "verify-ca" => TlsMode::VerifyCa,
-        "verify_full" | "verify-full" => TlsMode::VerifyFull,
-        _ => TlsMode::Prefer,
+        "" | "prefer" | "preferred" | "allow" => Ok(TlsMode::Prefer),
+        "disable" | "disabled" | "off" | "none" | "false" | "0" => Ok(TlsMode::Disable),
+        "require" | "required" | "true" | "1" => Ok(TlsMode::Require),
+        "verify_ca" | "verify-ca" => Ok(TlsMode::VerifyCa),
+        "verify_full" | "verify-full" | "verify_identity" => Ok(TlsMode::VerifyFull),
+        other => Err(format!("unsupported tls_mode '{other}'")),
     }
 }
 
@@ -338,8 +361,10 @@ pub extern "C" fn qb_last_error() -> *mut c_char {
     })
 }
 
+/// # Safety
+/// Every non-null `*const c_char` argument must point to a valid NUL-terminated C string.
 #[unsafe(no_mangle)]
-pub extern "C" fn qb_sql_highlight_tokens_json(
+pub unsafe extern "C" fn qb_sql_highlight_tokens_json(
     sql: *const c_char,
     dialect: *const c_char,
 ) -> *mut c_char {
@@ -351,8 +376,10 @@ pub extern "C" fn qb_sql_highlight_tokens_json(
     })
 }
 
+/// # Safety
+/// Every non-null `*const c_char` argument must point to a valid NUL-terminated C string.
 #[unsafe(no_mangle)]
-pub extern "C" fn qb_sql_split_statements_json(
+pub unsafe extern "C" fn qb_sql_split_statements_json(
     sql: *const c_char,
     dialect: *const c_char,
 ) -> *mut c_char {
@@ -364,8 +391,10 @@ pub extern "C" fn qb_sql_split_statements_json(
     })
 }
 
+/// # Safety
+/// Every non-null `*const c_char` argument must point to a valid NUL-terminated C string.
 #[unsafe(no_mangle)]
-pub extern "C" fn qb_sql_statement_at_cursor_json(
+pub unsafe extern "C" fn qb_sql_statement_at_cursor_json(
     sql: *const c_char,
     cursor_byte: usize,
     dialect: *const c_char,
@@ -378,8 +407,13 @@ pub extern "C" fn qb_sql_statement_at_cursor_json(
     })
 }
 
+/// # Safety
+/// Every non-null `*const c_char` argument must point to a valid NUL-terminated C string.
 #[unsafe(no_mangle)]
-pub extern "C" fn qb_sql_beautify(sql: *const c_char, dialect: *const c_char) -> *mut c_char {
+pub unsafe extern "C" fn qb_sql_beautify(
+    sql: *const c_char,
+    dialect: *const c_char,
+) -> *mut c_char {
     ffi_guard_ptr(|| {
         let s = c_str_to_rust(sql);
         let d = parse_dialect(&c_str_to_rust(dialect));
@@ -387,8 +421,10 @@ pub extern "C" fn qb_sql_beautify(sql: *const c_char, dialect: *const c_char) ->
     })
 }
 
+/// # Safety
+/// Every non-null `*const c_char` argument must point to a valid NUL-terminated C string.
 #[unsafe(no_mangle)]
-pub extern "C" fn qb_sql_evaluate_safe_mode_json(
+pub unsafe extern "C" fn qb_sql_evaluate_safe_mode_json(
     sql: *const c_char,
     level: *const c_char,
     dialect: *const c_char,
@@ -402,8 +438,10 @@ pub extern "C" fn qb_sql_evaluate_safe_mode_json(
     })
 }
 
+/// # Safety
+/// Every non-null `*const c_char` argument must point to a valid NUL-terminated C string.
 #[unsafe(no_mangle)]
-pub extern "C" fn qb_sql_evaluate_redis_safe_mode_json(
+pub unsafe extern "C" fn qb_sql_evaluate_redis_safe_mode_json(
     command: *const c_char,
     level: *const c_char,
 ) -> *mut c_char {
@@ -417,8 +455,10 @@ pub extern "C" fn qb_sql_evaluate_redis_safe_mode_json(
     })
 }
 
+/// # Safety
+/// Every non-null `*const c_char` argument must point to a valid NUL-terminated C string.
 #[unsafe(no_mangle)]
-pub extern "C" fn qb_sql_complete_json(
+pub unsafe extern "C" fn qb_sql_complete_json(
     sql: *const c_char,
     cursor_byte: usize,
     tables_json: *const c_char,
@@ -447,7 +487,11 @@ fn open_sqlite_inner(path: *const c_char, read_only: bool) -> u64 {
     clear_last_error();
     let raw = c_str_to_rust(path);
     let drv = if raw.is_empty() || raw == ":memory:" {
-        SqliteDriver::open_in_memory()
+        if read_only {
+            SqliteDriver::open_in_memory_read_only()
+        } else {
+            SqliteDriver::open_in_memory()
+        }
     } else if read_only {
         SqliteDriver::open_file_read_only(Path::new(&raw))
     } else {
@@ -474,6 +518,7 @@ fn open_sqlite_inner(path: *const c_char, read_only: bool) -> u64 {
         },
         active_schema: "main".to_owned(),
         active_table: String::new(),
+        read_only,
         driver: ActiveDriver::Sqlite(driver),
         ledgers: BTreeMap::new(),
         table_column_types: HashMap::new(),
@@ -487,18 +532,24 @@ fn open_sqlite_inner(path: *const c_char, read_only: bool) -> u64 {
     }
 }
 
+/// # Safety
+/// `path` must be null or point to a valid NUL-terminated C string.
 #[unsafe(no_mangle)]
-pub extern "C" fn qb_sqlite_open(path: *const c_char) -> u64 {
+pub unsafe extern "C" fn qb_sqlite_open(path: *const c_char) -> u64 {
     ffi_guard_u64(|| open_sqlite_inner(path, false))
 }
 
+/// # Safety
+/// `path` must be null or point to a valid NUL-terminated C string.
 #[unsafe(no_mangle)]
-pub extern "C" fn qb_sqlite_open_read_only(path: *const c_char) -> u64 {
+pub unsafe extern "C" fn qb_sqlite_open_read_only(path: *const c_char) -> u64 {
     ffi_guard_u64(|| open_sqlite_inner(path, true))
 }
 
+/// # Safety
+/// Every non-null `*const c_char` argument must point to a valid NUL-terminated C string.
 #[unsafe(no_mangle)]
-pub extern "C" fn qb_postgres_open(
+pub unsafe extern "C" fn qb_postgres_open(
     host: *const c_char,
     port: u16,
     user: *const c_char,
@@ -518,8 +569,10 @@ pub extern "C" fn qb_postgres_open(
     })
 }
 
+/// # Safety
+/// Every non-null `*const c_char` argument must point to a valid NUL-terminated C string.
 #[unsafe(no_mangle)]
-pub extern "C" fn qb_postgres_open_tls(
+pub unsafe extern "C" fn qb_postgres_open_tls(
     host: *const c_char,
     port: u16,
     user: *const c_char,
@@ -529,7 +582,13 @@ pub extern "C" fn qb_postgres_open_tls(
     ca_pem_path: *const c_char,
 ) -> u64 {
     ffi_guard_u64(|| {
-        let mode = parse_tls_mode(&c_str_to_rust(tls_mode));
+        let mode = match parse_tls_mode(&c_str_to_rust(tls_mode)) {
+            Ok(m) => m,
+            Err(e) => {
+                set_last_error(e);
+                return 0;
+            }
+        };
         open_postgres_inner(host, port, user, password, database, mode, ca_pem_path)
     })
 }
@@ -550,7 +609,7 @@ fn open_postgres_inner(
     };
     let h = c_str_to_rust(host);
     let u = c_str_to_rust(user);
-    let mut pw_raw = c_str_to_rust(password);
+    let pw_raw = Zeroizing::new(c_str_to_rust(password));
     let db = c_str_to_rust(database);
     let ca_raw = c_str_to_rust(ca_pem_path);
     let ca_opt = if ca_raw.trim().is_empty() {
@@ -575,7 +634,7 @@ fn open_postgres_inner(
             ca_opt.map(Path::new),
         ))
     };
-    pw_raw.zeroize();
+    drop(pw_raw);
 
     let driver = match connect_res {
         Ok(d) => d,
@@ -590,6 +649,7 @@ fn open_postgres_inner(
         database: db,
         active_schema: "public".to_owned(),
         active_table: String::new(),
+        read_only: false,
         driver: ActiveDriver::Postgres(driver),
         ledgers: BTreeMap::new(),
         table_column_types: HashMap::new(),
@@ -603,8 +663,14 @@ fn open_postgres_inner(
     }
 }
 
+/// # Safety
+/// Every non-null `*const c_char` argument must point to a valid NUL-terminated C string.
 #[unsafe(no_mangle)]
-pub extern "C" fn qb_redis_open(host: *const c_char, port: u16, password: *const c_char) -> u64 {
+pub unsafe extern "C" fn qb_redis_open(
+    host: *const c_char,
+    port: u16,
+    password: *const c_char,
+) -> u64 {
     ffi_guard_u64(|| {
         open_redis_inner(
             host,
@@ -617,8 +683,10 @@ pub extern "C" fn qb_redis_open(host: *const c_char, port: u16, password: *const
     })
 }
 
+/// # Safety
+/// Every non-null `*const c_char` argument must point to a valid NUL-terminated C string.
 #[unsafe(no_mangle)]
-pub extern "C" fn qb_redis_open_tls(
+pub unsafe extern "C" fn qb_redis_open_tls(
     host: *const c_char,
     port: u16,
     username: *const c_char,
@@ -627,7 +695,13 @@ pub extern "C" fn qb_redis_open_tls(
     ca_pem_path: *const c_char,
 ) -> u64 {
     ffi_guard_u64(|| {
-        let mode = parse_tls_mode(&c_str_to_rust(tls_mode));
+        let mode = match parse_tls_mode(&c_str_to_rust(tls_mode)) {
+            Ok(m) => m,
+            Err(e) => {
+                set_last_error(e);
+                return 0;
+            }
+        };
         open_redis_inner(host, port, username, password, mode, ca_pem_path)
     })
 }
@@ -647,7 +721,7 @@ fn open_redis_inner(
     };
     let h = c_str_to_rust(host);
     let u_raw = c_str_to_rust(username);
-    let mut pw_raw = c_str_to_rust(password);
+    let pw_raw = Zeroizing::new(c_str_to_rust(password));
     let ca_raw = c_str_to_rust(ca_pem_path);
 
     let connect_res = {
@@ -675,7 +749,7 @@ fn open_redis_inner(
             ca.map(Path::new),
         ))
     };
-    pw_raw.zeroize();
+    drop(pw_raw);
 
     let driver = match connect_res {
         Ok(d) => d,
@@ -690,6 +764,7 @@ fn open_redis_inner(
         database: "db0".to_owned(),
         active_schema: "db0".to_owned(),
         active_table: "keys".to_owned(),
+        read_only: false,
         driver: ActiveDriver::Redis(driver),
         ledgers: BTreeMap::new(),
         table_column_types: HashMap::new(),
@@ -769,8 +844,10 @@ pub extern "C" fn qb_session_list_schemas_json(handle: u64) -> *mut c_char {
     })
 }
 
+/// # Safety
+/// `schema` must be null or point to a valid NUL-terminated C string.
 #[unsafe(no_mangle)]
-pub extern "C" fn qb_session_introspect_schema_json(
+pub unsafe extern "C" fn qb_session_introspect_schema_json(
     handle: u64,
     schema: *const c_char,
 ) -> *mut c_char {
@@ -838,7 +915,10 @@ pub extern "C" fn qb_session_introspect_schema_json(
         match res {
             Ok(info) => {
                 let norm_schema = sess.normalize_schema(&info.name);
-                sess.active_schema.clone_from(&norm_schema);
+                if sess.active_schema != norm_schema {
+                    sess.active_schema.clone_from(&norm_schema);
+                    sess.active_table.clear();
+                }
                 // Replace only this schema's column types so multi-schema PG caches stay intact.
                 sess.table_column_types
                     .retain(|(s, _), _| s != &norm_schema);
@@ -982,6 +1062,14 @@ fn format_resp_value(v: &RespValue) -> String {
 
 fn store_result_cursor(owner_session: u64, rs: ColumnarResultSet) -> Result<u64, &'static str> {
     let result_handle = NEXT_HANDLE.fetch_add(1, Ordering::Relaxed);
+    // Lock `sessions()` BEFORE `results()` (same lock order as `qb_session_close`) so a
+    // concurrent close can neither deadlock nor leave an orphaned result cursor behind.
+    let Ok(smap) = sessions().lock() else {
+        return Err("session lock poisoned");
+    };
+    if !smap.contains_key(&owner_session) {
+        return Err("session closed while query was running");
+    }
     let Ok(mut rmap) = results().lock() else {
         return Err("results lock poisoned");
     };
@@ -1000,8 +1088,10 @@ fn store_result_cursor(owner_session: u64, rs: ColumnarResultSet) -> Result<u64,
     Ok(result_handle)
 }
 
+/// # Safety
+/// `sql` must be null or point to a valid NUL-terminated C string.
 #[unsafe(no_mangle)]
-pub extern "C" fn qb_session_execute_query_json(
+pub unsafe extern "C" fn qb_session_execute_query_json(
     handle: u64,
     sql: *const c_char,
     max_rows: usize,
@@ -1037,17 +1127,18 @@ pub extern "C" fn qb_session_execute_query_json(
             },
             ActiveDriver::Sqlite(d) => {
                 let stmts = split_statements(&sql_str, dialect);
+                let ro = d.is_read_only();
                 if stmts.is_empty() {
                     Ok(ColumnarResultSet::new(Vec::new()))
                 } else if stmts.len() == 1 {
-                    d.execute_query(&stmts[0].text, limit)
+                    d.execute_query_bounded(&stmts[0].text, limit, None, ro)
                 } else {
                     let mut last_rs = ColumnarResultSet::new(Vec::new());
                     let mut total_affected = 0u64;
                     let mut total_ms = 0u64;
                     let mut err_out = None;
                     for stmt in &stmts {
-                        match d.execute_query(&stmt.text, limit) {
+                        match d.execute_query_bounded(&stmt.text, limit, None, ro) {
                             Ok(rs) => {
                                 total_affected += rs.affected_rows.unwrap_or(0);
                                 total_ms += rs.execution_time_ms;
@@ -1114,6 +1205,8 @@ pub extern "C" fn qb_session_execute_query_json(
             sess.database.clone_from(&new_db);
             sess.active_schema = new_db;
         }
+        // Release per-session lock before locking `sessions()` -> `results()` in `store_result_cursor`.
+        drop(sess);
 
         match res {
             Ok(rs) => {
@@ -1142,8 +1235,11 @@ pub extern "C" fn qb_session_execute_query_json(
 }
 
 /// Build a dialect-safe paginated table browse query via `qb_session::try_build_table_browse_query`.
+///
+/// # Safety
+/// Every non-null `*const c_char` argument must point to a valid NUL-terminated C string.
 #[unsafe(no_mangle)]
-pub extern "C" fn qb_session_build_browse_sql_json(
+pub unsafe extern "C" fn qb_session_build_browse_sql_json(
     handle: u64,
     schema: *const c_char,
     table: *const c_char,
@@ -1257,8 +1353,10 @@ pub extern "C" fn qb_cursor_free(result_handle: u64) {
     });
 }
 
+/// # Safety
+/// Every non-null `*const c_char` argument must point to a valid NUL-terminated C string.
 #[unsafe(no_mangle)]
-pub extern "C" fn qb_session_stage_edit_json(
+pub unsafe extern "C" fn qb_session_stage_edit_json(
     handle: u64,
     pk_col: *const c_char,
     pk_val: *const c_char,
@@ -1291,15 +1389,18 @@ pub extern "C" fn qb_session_stage_edit_json(
         let pk = PrimaryKeyRef::single(&pk_c, &pk_v);
         let old_cell = parse_typed_cell_legacy(&c_str_to_rust(old_val), col_type.as_deref());
         let new_cell = parse_typed_cell_legacy(&c_str_to_rust(new_val), col_type.as_deref());
-        let key = sess.active_key();
-        let ledger = sess.ledger_mut(key);
+        let active_schema = sess.active_schema.clone();
+        let active_table = sess.active_table.clone();
+        let ledger = sess.resolve_ledger_mut(&active_schema, &active_table);
         ledger.stage_edit(pk, vec![(pk_c, pk_v)], col_name, old_cell, new_cell);
         json_ok(&ledger.staged_snapshot())
     })
 }
 
+/// # Safety
+/// Every non-null `*const c_char` argument must point to a valid NUL-terminated C string.
 #[unsafe(no_mangle)]
-pub extern "C" fn qb_session_stage_edit_pk_json(
+pub unsafe extern "C" fn qb_session_stage_edit_pk_json(
     handle: u64,
     schema: *const c_char,
     table: *const c_char,
@@ -1376,21 +1477,24 @@ fn stage_insert_for(
         };
         row.insert(k, cell);
     }
-    let key = if table.is_empty() {
-        sess.active_key()
+    let ledger = if table.is_empty() {
+        let active_schema = sess.active_schema.clone();
+        let active_table = sess.active_table.clone();
+        sess.resolve_ledger_mut(&active_schema, &active_table)
     } else {
         let k = sess.table_key(schema, table);
         sess.active_schema.clone_from(&k.0);
         sess.active_table.clone_from(&k.1);
-        k
+        sess.ledger_mut(k)
     };
-    let ledger = sess.ledger_mut(key);
     ledger.stage_insert(temp_id, row);
     json_ok(&ledger.staged_snapshot())
 }
 
+/// # Safety
+/// Every non-null `*const c_char` argument must point to a valid NUL-terminated C string.
 #[unsafe(no_mangle)]
-pub extern "C" fn qb_session_stage_insert_json(
+pub unsafe extern "C" fn qb_session_stage_insert_json(
     handle: u64,
     temp_id: *const c_char,
     values_json: *const c_char,
@@ -1412,8 +1516,10 @@ pub extern "C" fn qb_session_stage_insert_json(
     })
 }
 
+/// # Safety
+/// Every non-null `*const c_char` argument must point to a valid NUL-terminated C string.
 #[unsafe(no_mangle)]
-pub extern "C" fn qb_session_stage_insert_table_json(
+pub unsafe extern "C" fn qb_session_stage_insert_table_json(
     handle: u64,
     schema: *const c_char,
     table: *const c_char,
@@ -1465,8 +1571,10 @@ fn parse_original_row(
     Ok(orig)
 }
 
+/// # Safety
+/// Every non-null `*const c_char` argument must point to a valid NUL-terminated C string.
 #[unsafe(no_mangle)]
-pub extern "C" fn qb_session_stage_delete_json(
+pub unsafe extern "C" fn qb_session_stage_delete_json(
     handle: u64,
     pk_col: *const c_char,
     pk_val: *const c_char,
@@ -1493,15 +1601,18 @@ pub extern "C" fn qb_session_stage_delete_json(
             Ok(m) => m,
             Err(msg) => return json_err("invalid_argument", &msg),
         };
-        let key = sess.active_key();
-        let ledger = sess.ledger_mut(key);
+        let active_schema = sess.active_schema.clone();
+        let active_table = sess.active_table.clone();
+        let ledger = sess.resolve_ledger_mut(&active_schema, &active_table);
         ledger.stage_delete(pk, vec![(pk_c, pk_v)], orig);
         json_ok(&ledger.staged_snapshot())
     })
 }
 
+/// # Safety
+/// Every non-null `*const c_char` argument must point to a valid NUL-terminated C string.
 #[unsafe(no_mangle)]
-pub extern "C" fn qb_session_stage_delete_pk_json(
+pub unsafe extern "C" fn qb_session_stage_delete_pk_json(
     handle: u64,
     schema: *const c_char,
     table: *const c_char,
@@ -1546,15 +1657,18 @@ pub extern "C" fn qb_session_undo_json(handle: u64) -> *mut c_char {
         let Ok(mut sess) = arc.lock() else {
             return json_err("internal", "session lock poisoned");
         };
-        let key = sess.active_key();
-        let ledger = sess.ledger_mut(key);
+        let active_schema = sess.active_schema.clone();
+        let active_table = sess.active_table.clone();
+        let ledger = sess.resolve_ledger_mut(&active_schema, &active_table);
         let _ = ledger.undo();
         json_ok(&ledger.staged_snapshot())
     })
 }
 
+/// # Safety
+/// Every non-null `*const c_char` argument must point to a valid NUL-terminated C string.
 #[unsafe(no_mangle)]
-pub extern "C" fn qb_session_undo_table_json(
+pub unsafe extern "C" fn qb_session_undo_table_json(
     handle: u64,
     schema: *const c_char,
     table: *const c_char,
@@ -1583,15 +1697,18 @@ pub extern "C" fn qb_session_redo_json(handle: u64) -> *mut c_char {
         let Ok(mut sess) = arc.lock() else {
             return json_err("internal", "session lock poisoned");
         };
-        let key = sess.active_key();
-        let ledger = sess.ledger_mut(key);
+        let active_schema = sess.active_schema.clone();
+        let active_table = sess.active_table.clone();
+        let ledger = sess.resolve_ledger_mut(&active_schema, &active_table);
         let _ = ledger.redo();
         json_ok(&ledger.staged_snapshot())
     })
 }
 
+/// # Safety
+/// Every non-null `*const c_char` argument must point to a valid NUL-terminated C string.
 #[unsafe(no_mangle)]
-pub extern "C" fn qb_session_redo_table_json(
+pub unsafe extern "C" fn qb_session_redo_table_json(
     handle: u64,
     schema: *const c_char,
     table: *const c_char,
@@ -1617,17 +1734,21 @@ pub extern "C" fn qb_session_staged_snapshot_json(handle: u64) -> *mut c_char {
         let Some(arc) = get_session(handle) else {
             return json_err("not_found", "invalid session handle");
         };
-        let Ok(mut sess) = arc.lock() else {
+        let Ok(sess) = arc.lock() else {
             return json_err("internal", "session lock poisoned");
         };
-        let key = sess.active_key();
-        let ledger = sess.ledger_mut(key);
-        json_ok(&ledger.staged_snapshot())
+        let snap = match sess.resolve_ledger_ref(&sess.active_schema, &sess.active_table) {
+            Some(ledger) => ledger.staged_snapshot(),
+            None => PendingChangeLedger::new().staged_snapshot(),
+        };
+        json_ok(&snap)
     })
 }
 
+/// # Safety
+/// Every non-null `*const c_char` argument must point to a valid NUL-terminated C string.
 #[unsafe(no_mangle)]
-pub extern "C" fn qb_session_staged_snapshot_table_json(
+pub unsafe extern "C" fn qb_session_staged_snapshot_table_json(
     handle: u64,
     schema: *const c_char,
     table: *const c_char,
@@ -1636,18 +1757,23 @@ pub extern "C" fn qb_session_staged_snapshot_table_json(
         let Some(arc) = get_session(handle) else {
             return json_err("not_found", "invalid session handle");
         };
-        let Ok(mut sess) = arc.lock() else {
+        let Ok(sess) = arc.lock() else {
             return json_err("internal", "session lock poisoned");
         };
         let sc = c_str_to_rust(schema);
         let tbl = c_str_to_rust(table);
-        let ledger = sess.resolve_ledger_mut(&sc, &tbl);
-        json_ok(&ledger.staged_snapshot())
+        let snap = sess.resolve_ledger_ref(&sc, &tbl).map_or_else(
+            || PendingChangeLedger::new().staged_snapshot(),
+            PendingChangeLedger::staged_snapshot,
+        );
+        json_ok(&snap)
     })
 }
 
+/// # Safety
+/// Every non-null `*const c_char` argument must point to a valid NUL-terminated C string.
 #[unsafe(no_mangle)]
-pub extern "C" fn qb_session_preview_sql_json(
+pub unsafe extern "C" fn qb_session_preview_sql_json(
     handle: u64,
     schema: *const c_char,
     table: *const c_char,
@@ -1657,7 +1783,7 @@ pub extern "C" fn qb_session_preview_sql_json(
         let Some(arc) = get_session(handle) else {
             return json_err("not_found", "invalid session handle");
         };
-        let Ok(mut sess) = arc.lock() else {
+        let Ok(sess) = arc.lock() else {
             return json_err("internal", "session lock poisoned");
         };
         let sc = c_str_to_rust(schema);
@@ -1665,13 +1791,11 @@ pub extern "C" fn qb_session_preview_sql_json(
         if tbl.trim().is_empty() {
             return json_err("invalid_argument", "table name cannot be empty");
         }
-        let norm_sc = sess.normalize_schema(&sc);
-        sess.active_schema = norm_sc;
-        sess.active_table.clone_from(&tbl);
         let database = sess.database.clone();
         let dialect = sess.dialect;
         let level = parse_safe_mode(&c_str_to_rust(safe_mode));
-        let ledger = sess.resolve_ledger_mut(&sc, &tbl);
+        let empty_ledger = PendingChangeLedger::new();
+        let ledger = sess.resolve_ledger_ref(&sc, &tbl).unwrap_or(&empty_ledger);
         let plan = ledger.build_commit_plan(
             CommitTarget {
                 connection_id: "ffi-session",
@@ -1710,25 +1834,40 @@ fn commit_staged_inner(
     if tbl.trim().is_empty() {
         return json_err("invalid_argument", "table name cannot be empty");
     }
+    if sess.read_only {
+        return json_err(
+            "permission_denied",
+            "cannot commit staged changes on a read-only session",
+        );
+    }
     let database = sess.database.clone();
     let dialect = sess.dialect;
-    let plan = {
-        let ledger = sess.resolve_ledger_mut(&sc, &tbl);
-        ledger.build_commit_plan(
-            CommitTarget {
-                connection_id: "ffi-session",
-                database_name: &database,
-                schema: if sc.trim().is_empty() {
-                    None
-                } else {
-                    Some(&sc)
-                },
-                table: &tbl,
-                dialect,
-                safe_mode,
-            },
-            unix_now_secs(),
-        )
+    let Some((matched_key, plan)) =
+        sess.resolve_ledger_ref_with_key(&sc, &tbl)
+            .map(|(k, ledger)| {
+                let plan = ledger.build_commit_plan(
+                    CommitTarget {
+                        connection_id: "ffi-session",
+                        database_name: &database,
+                        schema: if sc.trim().is_empty() {
+                            None
+                        } else {
+                            Some(&sc)
+                        },
+                        table: &tbl,
+                        dialect,
+                        safe_mode,
+                    },
+                    unix_now_secs(),
+                );
+                (k, plan)
+            })
+    else {
+        return json_ok(&serde_json::json!({
+            "committed_statements": 0,
+            "affected_rows": 0,
+            "rewind_entries": [],
+        }));
     };
 
     if plan.statements.is_empty() {
@@ -1774,8 +1913,7 @@ fn commit_staged_inner(
     };
     match exec_res {
         Ok(affected) => {
-            let key = sess.table_key(&sc, &tbl);
-            if let Some(ledger) = sess.ledgers.get_mut(&key) {
+            if let Some(ledger) = sess.ledgers.get_mut(&matched_key) {
                 ledger.discard_all();
             }
             json_ok(&serde_json::json!({
@@ -1788,8 +1926,10 @@ fn commit_staged_inner(
     }
 }
 
+/// # Safety
+/// Every non-null `*const c_char` argument must point to a valid NUL-terminated C string.
 #[unsafe(no_mangle)]
-pub extern "C" fn qb_session_commit_staged_json(
+pub unsafe extern "C" fn qb_session_commit_staged_json(
     handle: u64,
     schema: *const c_char,
     table: *const c_char,
@@ -1797,8 +1937,10 @@ pub extern "C" fn qb_session_commit_staged_json(
     ffi_guard_ptr(|| commit_staged_inner(handle, schema, table, SafeModeLevel::Off, true, true))
 }
 
+/// # Safety
+/// Every non-null `*const c_char` argument must point to a valid NUL-terminated C string.
 #[unsafe(no_mangle)]
-pub extern "C" fn qb_session_commit_staged_checked_json(
+pub unsafe extern "C" fn qb_session_commit_staged_checked_json(
     handle: u64,
     schema: *const c_char,
     table: *const c_char,
@@ -1830,8 +1972,10 @@ pub extern "C" fn qb_session_discard_staged(handle: u64) {
     });
 }
 
+/// # Safety
+/// Every non-null `*const c_char` argument must point to a valid NUL-terminated C string.
 #[unsafe(no_mangle)]
-pub extern "C" fn qb_session_discard_staged_table(
+pub unsafe extern "C" fn qb_session_discard_staged_table(
     handle: u64,
     schema: *const c_char,
     table: *const c_char,
@@ -1843,13 +1987,22 @@ pub extern "C" fn qb_session_discard_staged_table(
             let sc = c_str_to_rust(schema);
             let tbl = c_str_to_rust(table);
             let key = sess.table_key(&sc, &tbl);
-            sess.ledgers.remove(&key);
+            let removed_had_data = sess
+                .ledgers
+                .remove(&key)
+                .is_some_and(|l| l.pending_count() > 0 || l.can_undo() || l.can_redo());
+            if !removed_had_data && !tbl.is_empty() {
+                let legacy_key = (key.0, String::new());
+                sess.ledgers.remove(&legacy_key);
+            }
         }
     });
 }
 
+/// # Safety
+/// Every non-null `*const c_char` argument must point to a valid NUL-terminated C string.
 #[unsafe(no_mangle)]
-pub extern "C" fn qb_export_result(
+pub unsafe extern "C" fn qb_export_result(
     result_handle: u64,
     format: *const c_char,
     table: *const c_char,
@@ -1888,16 +2041,20 @@ pub extern "C" fn qb_export_result(
     })
 }
 
+/// # Safety
+/// `xml` must be null or point to a valid NUL-terminated C string.
 #[unsafe(no_mangle)]
-pub extern "C" fn qb_import_tableplus_plist_json(xml: *const c_char) -> *mut c_char {
+pub unsafe extern "C" fn qb_import_tableplus_plist_json(xml: *const c_char) -> *mut c_char {
     ffi_guard_ptr(|| match import_tableplus_plist_xml(&c_str_to_rust(xml)) {
         Ok(conns) => json_ok(&conns),
         Err(e) => json_err("import_failed", e.message()),
     })
 }
 
+/// # Safety
+/// Every non-null `*const c_char` argument must point to a valid NUL-terminated C string.
 #[unsafe(no_mangle)]
-pub extern "C" fn qb_import_connection_url_json(
+pub unsafe extern "C" fn qb_import_connection_url_json(
     url: *const c_char,
     name: *const c_char,
 ) -> *mut c_char {
@@ -1915,8 +2072,10 @@ pub extern "C" fn qb_import_connection_url_json(
     })
 }
 
+/// # Safety
+/// Every non-null `*const c_char` argument must point to a valid NUL-terminated C string.
 #[unsafe(no_mangle)]
-pub extern "C" fn qb_compare_schemas_json(
+pub unsafe extern "C" fn qb_compare_schemas_json(
     source_json: *const c_char,
     target_json: *const c_char,
     dialect: *const c_char,
@@ -2014,10 +2173,15 @@ fn parse_typed_cell(raw: &str, is_null: bool, col_type: Option<&str>) -> CellVal
         return CellValue::Text(raw.to_owned());
     }
 
-    // Fallback when schema has not been introspected yet: avoid stripping leading zeroes like "01234" or "-01234".
-    let digits = raw.strip_prefix(['+', '-']).unwrap_or(raw);
+    // Fallback when schema has not been introspected yet: avoid stripping leading zeroes
+    // ("01234", "-01234"), leading '+' (E.164 phone numbers like "+14155550199"), or "-0".
+    let digits = raw.strip_prefix('-').unwrap_or(raw);
     let has_leading_zero = digits.len() > 1 && digits.starts_with('0');
-    if !has_leading_zero && let Ok(i) = raw.parse::<i64>() {
+    if !raw.starts_with('+')
+        && raw != "-0"
+        && !has_leading_zero
+        && let Ok(i) = raw.parse::<i64>()
+    {
         return CellValue::Int64(i);
     }
     CellValue::Text(raw.to_owned())
@@ -2031,7 +2195,7 @@ mod tests {
     fn ffi_sqlite_lifecycle_insert_delete_undo_redo_and_browse_sql()
     -> Result<(), Box<dyn std::error::Error>> {
         let mem = CString::new(":memory:")?;
-        let h = qb_sqlite_open(mem.as_ptr());
+        let h = unsafe { qb_sqlite_open(mem.as_ptr()) };
         assert_ne!(h, 0);
 
         // Multi-statement script execution
@@ -2039,12 +2203,12 @@ mod tests {
             "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, zip TEXT, role TEXT);
              INSERT INTO users VALUES (1, 'Maya Lin', '01234', 'member');",
         )?;
-        let p = qb_session_execute_query_json(h, script.as_ptr(), 100);
+        let p = unsafe { qb_session_execute_query_json(h, script.as_ptr(), 100) };
         unsafe { qb_string_free(p) };
 
         // Introspect schema so column_types caches zip=TEXT and id=INTEGER
         let empty = CString::new("")?;
-        let intro = qb_session_introspect_schema_json(h, empty.as_ptr());
+        let intro = unsafe { qb_session_introspect_schema_json(h, empty.as_ptr()) };
         unsafe { qb_string_free(intro) };
 
         // Stage edit preserving leading zero on TEXT column `zip`
@@ -2053,21 +2217,24 @@ mod tests {
         let col = CString::new("zip")?;
         let old_v = CString::new("01234")?;
         let new_v = CString::new("02138")?;
-        let st = qb_session_stage_edit_json(
-            h,
-            pk_col.as_ptr(),
-            pk_val.as_ptr(),
-            col.as_ptr(),
-            old_v.as_ptr(),
-            new_v.as_ptr(),
-        );
+        let st = unsafe {
+            qb_session_stage_edit_json(
+                h,
+                pk_col.as_ptr(),
+                pk_val.as_ptr(),
+                col.as_ptr(),
+                old_v.as_ptr(),
+                new_v.as_ptr(),
+            )
+        };
         let st_str = c_str_to_rust(st);
         assert!(st_str.contains("\"pending_count\":1"));
         unsafe { qb_string_free(st) };
 
         let tbl = CString::new("users")?;
         let alert = CString::new("alert")?;
-        let prev = qb_session_preview_sql_json(h, empty.as_ptr(), tbl.as_ptr(), alert.as_ptr());
+        let prev =
+            unsafe { qb_session_preview_sql_json(h, empty.as_ptr(), tbl.as_ptr(), alert.as_ptr()) };
         let prev_str = c_str_to_rust(prev);
         assert!(
             prev_str.contains("'02138'"),
@@ -2078,7 +2245,7 @@ mod tests {
         // Stage insert + undo + redo
         let tid = CString::new("tmp-1")?;
         let ins_vals = CString::new(r#"{"id":"2","name":"Liam","zip":"09999","role":"admin"}"#)?;
-        let st_ins = qb_session_stage_insert_json(h, tid.as_ptr(), ins_vals.as_ptr());
+        let st_ins = unsafe { qb_session_stage_insert_json(h, tid.as_ptr(), ins_vals.as_ptr()) };
         assert!(c_str_to_rust(st_ins).contains("\"pending_count\":2"));
         unsafe { qb_string_free(st_ins) };
 
@@ -2091,14 +2258,16 @@ mod tests {
         unsafe { qb_string_free(redo_p) };
 
         // Safe Mode checked commit MUST refuse unconfirmed Alert commit!
-        let blocked_commit = qb_session_commit_staged_checked_json(
-            h,
-            empty.as_ptr(),
-            tbl.as_ptr(),
-            alert.as_ptr(),
-            0,
-            0,
-        );
+        let blocked_commit = unsafe {
+            qb_session_commit_staged_checked_json(
+                h,
+                empty.as_ptr(),
+                tbl.as_ptr(),
+                alert.as_ptr(),
+                0,
+                0,
+            )
+        };
         let blocked_str = c_str_to_rust(blocked_commit);
         assert!(
             blocked_str.contains("safe_mode_confirmation_required"),
@@ -2107,14 +2276,16 @@ mod tests {
         unsafe { qb_string_free(blocked_commit) };
 
         // Commit both edit & insert atomically with explicit confirmation
-        let commit_p = qb_session_commit_staged_checked_json(
-            h,
-            empty.as_ptr(),
-            tbl.as_ptr(),
-            alert.as_ptr(),
-            1,
-            0,
-        );
+        let commit_p = unsafe {
+            qb_session_commit_staged_checked_json(
+                h,
+                empty.as_ptr(),
+                tbl.as_ptr(),
+                alert.as_ptr(),
+                1,
+                0,
+            )
+        };
         let commit_str = c_str_to_rust(commit_p);
         assert!(commit_str.contains("\"affected_rows\":2"));
         assert!(commit_str.contains("\"rewind_entries\""));
@@ -2123,11 +2294,13 @@ mod tests {
         // Stage delete & commit
         let pk2 = CString::new("2")?;
         let orig2 = CString::new(r#"{"id":"2","name":"Liam","zip":"09999","role":"admin"}"#)?;
-        let del_p = qb_session_stage_delete_json(h, pk_col.as_ptr(), pk2.as_ptr(), orig2.as_ptr());
+        let del_p = unsafe {
+            qb_session_stage_delete_json(h, pk_col.as_ptr(), pk2.as_ptr(), orig2.as_ptr())
+        };
         assert!(c_str_to_rust(del_p).contains("\"pending_count\":1"));
         unsafe { qb_string_free(del_p) };
 
-        let commit_del = qb_session_commit_staged_json(h, empty.as_ptr(), tbl.as_ptr());
+        let commit_del = unsafe { qb_session_commit_staged_json(h, empty.as_ptr(), tbl.as_ptr()) };
         assert!(c_str_to_rust(commit_del).contains("\"affected_rows\":1"));
         unsafe { qb_string_free(commit_del) };
 
@@ -2135,48 +2308,80 @@ mod tests {
         let filters =
             CString::new(r#"[{"column":"zip","op":"contains","value":"021","join_or":false}]"#)?;
         let order_col = CString::new("id")?;
-        let browse_p = qb_session_build_browse_sql_json(
-            h,
-            empty.as_ptr(),
-            tbl.as_ptr(),
-            filters.as_ptr(),
-            empty.as_ptr(),
-            order_col.as_ptr(),
-            1,
-            50,
-            0,
-        );
+        let browse_p = unsafe {
+            qb_session_build_browse_sql_json(
+                h,
+                empty.as_ptr(),
+                tbl.as_ptr(),
+                filters.as_ptr(),
+                empty.as_ptr(),
+                order_col.as_ptr(),
+                1,
+                50,
+                0,
+            )
+        };
         let browse_str = c_str_to_rust(browse_p);
         assert!(browse_str.contains("ORDER BY \\\"id\\\" DESC LIMIT 50 OFFSET 0"));
         unsafe { qb_string_free(browse_p) };
 
         // Reject SQL injection in raw_where
         let evil_where = CString::new("1=1; DROP TABLE users")?;
-        let evil_browse = qb_session_build_browse_sql_json(
-            h,
-            empty.as_ptr(),
-            tbl.as_ptr(),
-            empty.as_ptr(),
-            evil_where.as_ptr(),
-            empty.as_ptr(),
-            0,
-            50,
-            0,
-        );
+        let evil_browse = unsafe {
+            qb_session_build_browse_sql_json(
+                h,
+                empty.as_ptr(),
+                tbl.as_ptr(),
+                empty.as_ptr(),
+                evil_where.as_ptr(),
+                empty.as_ptr(),
+                0,
+                50,
+                0,
+            )
+        };
         assert!(c_str_to_rust(evil_browse).contains("\"error\""));
         unsafe { qb_string_free(evil_browse) };
 
-        // Verify qb_last_error captures bad open diagnostics
+        // Read-only :memory: SQLite must reject writes (PRAGMA query_only = ON)!
+        let ro_h = unsafe { qb_sqlite_open_read_only(mem.as_ptr()) };
+        assert_ne!(ro_h, 0);
+        let ro_write = CString::new("CREATE TABLE nope (id INT);")?;
+        let ro_res = unsafe { qb_session_execute_query_json(ro_h, ro_write.as_ptr(), 10) };
+        assert!(c_str_to_rust(ro_res).contains("\"error\""));
+        unsafe { qb_string_free(ro_res) };
+        qb_session_close(ro_h);
+
+        // Verify qb_last_error captures bad open diagnostics & unknown tls_mode fails closed.
         let bad_host = CString::new("127.0.0.1")?;
         let bad_user = CString::new("nobody")?;
         let bad_db = CString::new("missing")?;
-        let bad_h = qb_postgres_open(
-            bad_host.as_ptr(),
-            1,
-            bad_user.as_ptr(),
-            empty.as_ptr(),
-            bad_db.as_ptr(),
-        );
+        let bad_tls = CString::new("verify-typo")?;
+        let bad_tls_h = unsafe {
+            qb_postgres_open_tls(
+                bad_host.as_ptr(),
+                5432,
+                bad_user.as_ptr(),
+                empty.as_ptr(),
+                bad_db.as_ptr(),
+                bad_tls.as_ptr(),
+                empty.as_ptr(),
+            )
+        };
+        assert_eq!(bad_tls_h, 0);
+        let tls_err_p = qb_last_error();
+        assert!(c_str_to_rust(tls_err_p).contains("unsupported tls_mode"));
+        unsafe { qb_string_free(tls_err_p) };
+
+        let bad_h = unsafe {
+            qb_postgres_open(
+                bad_host.as_ptr(),
+                1,
+                bad_user.as_ptr(),
+                empty.as_ptr(),
+                bad_db.as_ptr(),
+            )
+        };
         assert_eq!(bad_h, 0);
         let err_p = qb_last_error();
         assert!(!c_str_to_rust(err_p).is_empty());
@@ -2190,7 +2395,7 @@ mod tests {
     fn ffi_composite_pk_per_table_ledgers_and_literal_null_text()
     -> Result<(), Box<dyn std::error::Error>> {
         let mem = CString::new(":memory:")?;
-        let h = qb_sqlite_open(mem.as_ptr());
+        let h = unsafe { qb_sqlite_open(mem.as_ptr()) };
         assert_ne!(h, 0);
 
         let setup = CString::new(
@@ -2199,10 +2404,10 @@ mod tests {
              INSERT INTO memberships VALUES (10, 1, 'alpha'), (10, 2, 'beta');
              INSERT INTO audit VALUES (1, 'keep');",
         )?;
-        let p = qb_session_execute_query_json(h, setup.as_ptr(), 100);
+        let p = unsafe { qb_session_execute_query_json(h, setup.as_ptr(), 100) };
         unsafe { qb_string_free(p) };
         let empty = CString::new("")?;
-        let intro = qb_session_introspect_schema_json(h, empty.as_ptr());
+        let intro = unsafe { qb_session_introspect_schema_json(h, empty.as_ptr()) };
         unsafe { qb_string_free(intro) };
 
         // Stage edit using composite PK and literal text value "NULL" (is_null = 0).
@@ -2214,28 +2419,32 @@ mod tests {
         let col = CString::new("label")?;
         let old_v = CString::new("beta")?;
         let new_v = CString::new("NULL")?;
-        let st = qb_session_stage_edit_pk_json(
-            h,
-            empty.as_ptr(),
-            tbl_m.as_ptr(),
-            pk_json.as_ptr(),
-            col.as_ptr(),
-            old_v.as_ptr(),
-            0,
-            new_v.as_ptr(),
-            0,
-        );
+        let st = unsafe {
+            qb_session_stage_edit_pk_json(
+                h,
+                empty.as_ptr(),
+                tbl_m.as_ptr(),
+                pk_json.as_ptr(),
+                col.as_ptr(),
+                old_v.as_ptr(),
+                0,
+                new_v.as_ptr(),
+                0,
+            )
+        };
         assert!(c_str_to_rust(st).contains("\"pending_count\":1"));
         unsafe { qb_string_free(st) };
 
         // Preview on unrelated table `audit` MUST have 0 statements (no cross-table contamination!).
         let off = CString::new("off")?;
-        let prev_a = qb_session_preview_sql_json(h, empty.as_ptr(), tbl_a.as_ptr(), off.as_ptr());
+        let prev_a =
+            unsafe { qb_session_preview_sql_json(h, empty.as_ptr(), tbl_a.as_ptr(), off.as_ptr()) };
         assert!(c_str_to_rust(prev_a).contains("\"statements\":[]"));
         unsafe { qb_string_free(prev_a) };
 
         // Preview on `memberships` MUST include BOTH PK columns and quoted literal `'NULL'`.
-        let prev_m = qb_session_preview_sql_json(h, empty.as_ptr(), tbl_m.as_ptr(), off.as_ptr());
+        let prev_m =
+            unsafe { qb_session_preview_sql_json(h, empty.as_ptr(), tbl_m.as_ptr(), off.as_ptr()) };
         let prev_m_str = c_str_to_rust(prev_m);
         assert!(prev_m_str.contains("\\\"org_id\\\" = 10"));
         assert!(prev_m_str.contains("\\\"user_id\\\" = 2"));
@@ -2246,7 +2455,7 @@ mod tests {
         unsafe { qb_string_free(prev_m) };
 
         // Commit and verify only row (10, 2) updated to literal "NULL".
-        let comm = qb_session_commit_staged_json(h, empty.as_ptr(), tbl_m.as_ptr());
+        let comm = unsafe { qb_session_commit_staged_json(h, empty.as_ptr(), tbl_m.as_ptr()) };
         assert!(c_str_to_rust(comm).contains("\"affected_rows\":1"));
         unsafe { qb_string_free(comm) };
 
@@ -2254,7 +2463,8 @@ mod tests {
         let bad_json = CString::new("{not-json")?;
         let empty_arr = CString::new("[]")?;
         let pg = CString::new("postgres")?;
-        let cmp = qb_compare_schemas_json(bad_json.as_ptr(), empty_arr.as_ptr(), pg.as_ptr());
+        let cmp =
+            unsafe { qb_compare_schemas_json(bad_json.as_ptr(), empty_arr.as_ptr(), pg.as_ptr()) };
         assert!(c_str_to_rust(cmp).contains("\"error\""));
         unsafe { qb_string_free(cmp) };
 

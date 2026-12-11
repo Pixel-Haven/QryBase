@@ -32,25 +32,21 @@ func ApplyMergePatch(target, patch map[string]any) map[string]any {
 
 // forbiddenSecretSubstrings implements server-side defense-in-depth rejecting
 // plaintext credential-like field names outside `secret_envelope` records
-// (CLOUD_AND_SYNC_SPEC.md §3.2).
+// (CLOUD_AND_SYNC_SPEC.md §3.2). Synchronized with Rust `qb-records::is_forbidden_secret_key`.
 var forbiddenSecretSubstrings = []string{
 	"password",
 	"passwd",
 	"passphrase",
-	"private_key",
 	"privatekey",
-	"ssh_key",
 	"sshkey",
 	"secret",
-	"access_token",
-	"refresh_token",
-	"auth_token",
-	"api_key",
-	"apikey",
 	"token",
+	"apikey",
+	"accesskey",
 	"bearer",
-	"signing_key",
-	"recovery_key",
+	"signingkey",
+	"recoverykey",
+	"credential",
 }
 
 // ContainsSecretKey recursively checks whether any JSON object key looks like a plaintext credential.
@@ -79,12 +75,31 @@ func ContainsSecretKey(val any) (string, bool) {
 	return "", false
 }
 
+func normalizeSecretKey(key string) string {
+	var b strings.Builder
+	b.Grow(len(key))
+	for _, r := range key {
+		// Fold fullwidth ASCII letters/digits/symbols (U+FF01..U+FF5E) to ASCII.
+		if r >= 0xFF01 && r <= 0xFF5E {
+			r -= 0xFEE0
+		}
+		if r >= 'A' && r <= 'Z' {
+			r += 'a' - 'A'
+		}
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
 func isForbiddenSecretKey(key string) bool {
-	norm := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(key), "-", "_"))
-	// Allow explicit non-secret envelope reference identifiers (`secret_envelope_id`).
-	if norm == "secret_envelope_id" || norm == "has_password" || norm == "password_sync" || norm == "password_sync_enabled" {
+	// Exact canonical non-secret metadata fields synchronized 1:1 with core/crates/qb-records/src/lib.rs.
+	switch strings.ToLower(strings.TrimSpace(key)) {
+	case "secret_envelope_id", "secret_kind", "has_password", "password_sync", "password_sync_enabled":
 		return false
 	}
+	norm := normalizeSecretKey(key)
 	for _, sub := range forbiddenSecretSubstrings {
 		if strings.Contains(norm, sub) {
 			return true

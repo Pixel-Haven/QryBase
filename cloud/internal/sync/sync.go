@@ -43,6 +43,7 @@ var (
 	ErrEpochMismatch       = errors.New("sync push epoch does not match server scope epoch")
 	ErrIdempotencyConflict = errors.New("Idempotency-Key reused with different request payload")
 	ErrInvalidRequest      = errors.New("invalid sync request")
+	ErrDeviceRevoked       = errors.New("device has been revoked")
 )
 
 var allowedKinds = map[string]bool{
@@ -142,7 +143,12 @@ func (s *Service) ListScopes(ctx context.Context, accountID uuid.UUID, deviceID 
 	teamRows, err := s.pool.Query(ctx, `
 		SELECT t.id, tm.role, sc.epoch, sc.head_revision,
 		       EXISTS(
-		           SELECT 1 FROM sync_stopped_devices sd
+		           SELECT 1
+		           FROM sync_stopped_devices sd
+		           JOIN devices d
+		             ON d.id = sd.device_id
+		            AND d.revoked_at IS NULL
+		            AND d.dsk_public_key IS NOT NULL
 		           WHERE sd.team_id = t.id AND sd.account_id = $1
 		             AND ($2::uuid IS NULL OR sd.device_id = $2)
 		       ) AS stopped
@@ -219,11 +225,24 @@ func (s *Service) resolveScope(ctx context.Context, accountID uuid.UUID, scopePa
 	case scopeParam == "personal" || scopeParam == "history":
 		var rs resolvedScope
 		err := s.pool.QueryRow(ctx, `
-			INSERT INTO sync_scopes (scope_type, owner_id, epoch, epoch_revision, head_revision)
-			VALUES ($1, $2, 1, 1, 0)
-			ON CONFLICT (scope_type, owner_id) DO UPDATE SET scope_type = EXCLUDED.scope_type
-			RETURNING id, scope_type, epoch, epoch_revision, head_revision
+			SELECT id, scope_type, epoch, epoch_revision, head_revision
+			FROM sync_scopes
+			WHERE scope_type = $1 AND owner_id = $2
 		`, scopeParam, accountID).Scan(&rs.ID, &rs.ScopeType, &rs.Epoch, &rs.EpochRevision, &rs.HeadRevision)
+		if errors.Is(err, pgx.ErrNoRows) {
+			if _, insErr := s.pool.Exec(ctx, `
+				INSERT INTO sync_scopes (scope_type, owner_id, epoch, epoch_revision, head_revision)
+				VALUES ($1, $2, 1, 1, 0)
+				ON CONFLICT (scope_type, owner_id) DO NOTHING
+			`, scopeParam, accountID); insErr != nil {
+				return resolvedScope{}, insErr
+			}
+			err = s.pool.QueryRow(ctx, `
+				SELECT id, scope_type, epoch, epoch_revision, head_revision
+				FROM sync_scopes
+				WHERE scope_type = $1 AND owner_id = $2
+			`, scopeParam, accountID).Scan(&rs.ID, &rs.ScopeType, &rs.Epoch, &rs.EpochRevision, &rs.HeadRevision)
+		}
 		if err != nil {
 			return resolvedScope{}, err
 		}
@@ -289,7 +308,7 @@ func (s *Service) PullChanges(ctx context.Context, accountID uuid.UUID, scopePar
 
 	switch cur.Mode {
 	case "snap":
-		if cur.HWM < 0 || cur.HWM > sc.HeadRevision {
+		if cur.HWM < 0 || cur.HWM < sc.EpochRevision-1 || cur.HWM > sc.HeadRevision {
 			return api.SyncPullResponse{}, ErrCursorExpired
 		}
 		return s.pullSnapshotPage(ctx, sc, cur.HWM, cur.AfterKind, cur.AfterID, limit)
@@ -415,8 +434,24 @@ func (s *Service) PushChanges(
 	if len(idempotencyKey) < 8 || len(idempotencyKey) > 128 {
 		return api.SyncPushResponse{}, fmt.Errorf("%w: Idempotency-Key header must be 8..128 characters", ErrInvalidRequest)
 	}
+	for i := 0; i < len(idempotencyKey); i++ {
+		if idempotencyKey[i] < 0x21 || idempotencyKey[i] > 0x7E {
+			return api.SyncPushResponse{}, fmt.Errorf("%w: Idempotency-Key header must contain only printable ASCII characters", ErrInvalidRequest)
+		}
+	}
 	if len(req.Changes) == 0 || len(req.Changes) > MaxChangesPerPush {
 		return api.SyncPushResponse{}, fmt.Errorf("%w: changes batch must contain 1..%d items", ErrInvalidRequest, MaxChangesPerPush)
+	}
+	seenKeys := make(map[string]struct{}, len(req.Changes))
+	for _, item := range req.Changes {
+		if item.BaseVersion < 0 {
+			return api.SyncPushResponse{}, fmt.Errorf("%w: base_version must be >= 0", ErrInvalidRequest)
+		}
+		k := item.Kind + "\x00" + item.RecordId
+		if _, dup := seenKeys[k]; dup {
+			return api.SyncPushResponse{}, fmt.Errorf("%w: duplicate (kind, record_id) %q/%q in single push batch", ErrInvalidRequest, item.Kind, item.RecordId)
+		}
+		seenKeys[k] = struct{}{}
 	}
 
 	sc, err := s.resolveScope(ctx, accountID, scopeParam)
@@ -445,13 +480,18 @@ func (s *Service) PushChanges(
 		return api.SyncPushResponse{}, err
 	}
 
+	// Lock in strict global acyclic order:
+	// `sync_scopes (FOR UPDATE)` -> `team_members (FOR SHARE OF tm)` -> `devices (FOR SHARE)` -> `sync_stopped_devices`.
+	var teamID uuid.UUID
 	if sc.ScopeType == "team" {
-		teamID, parseErr := uuid.Parse(strings.TrimPrefix(sc.CanonicalName, "team:"))
+		var parseErr error
+		teamID, parseErr = uuid.Parse(strings.TrimPrefix(sc.CanonicalName, "team:"))
 		if parseErr != nil {
 			return api.SyncPushResponse{}, ErrNotFound
 		}
-		// Re-verify membership, role, and team password_sync policy inside the locked transaction
-		// to eliminate TOCTOU races with concurrent member removal/demotion.
+		// Re-verify membership, role, and team password_sync policy with FOR SHARE OF tm
+		// inside the locked transaction to eliminate READ COMMITTED TOCTOU races with
+		// concurrent member removal or demotion.
 		var curRole string
 		var teamPasswordSync bool
 		err := tx.QueryRow(ctx, `
@@ -459,6 +499,7 @@ func (s *Service) PushChanges(
 			FROM team_members tm
 			JOIN teams t ON t.id = tm.team_id
 			WHERE tm.team_id = $1 AND tm.account_id = $2
+			FOR SHARE OF tm
 		`, teamID, accountID).Scan(&curRole, &teamPasswordSync)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return api.SyncPushResponse{}, ErrNotFound
@@ -471,7 +512,23 @@ func (s *Service) PushChanges(
 		if sc.Role == api.Viewer {
 			return api.SyncPushResponse{}, ErrForbidden
 		}
+	}
 
+	// Re-verify the DPoP-authenticated device is still active (unrevoked with an active DSK)
+	// inside the transaction so concurrent device revocation or stopped+revoked races cannot commit writes.
+	var devActive int
+	if err := tx.QueryRow(ctx, `
+		SELECT 1 FROM devices
+		WHERE id = $1 AND account_id = $2 AND revoked_at IS NULL AND dsk_public_key IS NOT NULL
+		FOR SHARE
+	`, deviceID, accountID).Scan(&devActive); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return api.SyncPushResponse{}, ErrDeviceRevoked
+		}
+		return api.SyncPushResponse{}, err
+	}
+
+	if sc.ScopeType == "team" {
 		var isStopped bool
 		if err := tx.QueryRow(ctx, `
 			SELECT EXISTS(
@@ -514,9 +571,10 @@ func (s *Service) PushChanges(
 
 	results := make([]api.SyncChangeResult, 0, len(req.Changes))
 	headRev := sc.HeadRevision
+	conflictPayloadBytes := 0
 
 	for _, item := range req.Changes {
-		res, nextHead, err := s.applySingleChangeTx(ctx, tx, sc, accountID, deviceID, headRev, item)
+		res, nextHead, err := s.applySingleChangeTx(ctx, tx, sc, accountID, deviceID, headRev, item, &conflictPayloadBytes)
 		if err != nil {
 			return api.SyncPushResponse{}, err
 		}
@@ -545,25 +603,35 @@ func (s *Service) PushChanges(
 	}
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO idempotency_keys (account_id, scope_id, key, request_sha256, status_code, response_body, expires_at)
-		VALUES ($1, $2, $3, $4, 200, $5::jsonb, $6)
+		VALUES ($1, $2, $3, $4, 200, $5::jsonb, NOW() + ($6 * INTERVAL '1 second'))
 		ON CONFLICT (account_id, scope_id, key) DO UPDATE
 		SET request_sha256 = EXCLUDED.request_sha256,
 		    status_code    = EXCLUDED.status_code,
 		    response_body  = EXCLUDED.response_body,
 		    expires_at     = EXCLUDED.expires_at
-	`, accountID, sc.ID, idempotencyKey, reqHash, respBytes, time.Now().UTC().Add(IdempotencyRetentionSeconds*time.Second)); err != nil {
+	`, accountID, sc.ID, idempotencyKey, reqHash, respBytes, IdempotencyRetentionSeconds); err != nil {
 		return api.SyncPushResponse{}, err
 	}
 
 	if err := tx.Commit(ctx); err != nil {
 		return api.SyncPushResponse{}, err
 	}
-	// Bounded best-effort pruning of expired idempotency entries.
+	// Bounded best-effort pruning of expired idempotency entries with SKIP LOCKED + outer expiry guard
+	// so concurrent pruning can never delete a freshly refreshed active key under READ COMMITTED.
 	_, _ = s.pool.Exec(ctx, `
-		DELETE FROM idempotency_keys
-		WHERE (account_id, scope_id, key) IN (
-			SELECT account_id, scope_id, key FROM idempotency_keys WHERE expires_at <= NOW() LIMIT 128
+		WITH expired AS (
+			SELECT account_id, scope_id, key
+			FROM idempotency_keys
+			WHERE expires_at <= NOW()
+			LIMIT 128
+			FOR UPDATE SKIP LOCKED
 		)
+		DELETE FROM idempotency_keys k
+		USING expired e
+		WHERE k.account_id = e.account_id
+		  AND k.scope_id = e.scope_id
+		  AND k.key = e.key
+		  AND k.expires_at <= NOW()
 	`)
 
 	_ = s.audit.Record(ctx, audit.Event{
@@ -586,6 +654,7 @@ func (s *Service) applySingleChangeTx(
 	accountID, deviceID uuid.UUID,
 	headRev int64,
 	item api.SyncChangeInput,
+	conflictPayloadBytes *int,
 ) (api.SyncChangeResult, int64, error) {
 	reject := func(reason api.SyncRejectReason, detail string) (api.SyncChangeResult, int64, error) {
 		r := reason
@@ -620,10 +689,15 @@ func (s *Service) applySingleChangeTx(
 		return reject(api.Policy, "password/secret sync is disabled by policy")
 	}
 
-	// Defense-in-depth: block plaintext credential keys outside secret_envelope.
-	if item.Kind != "secret_envelope" && item.Op == api.Patch && item.Patch != nil {
+	if item.Op != api.Patch && item.Op != api.Delete {
+		return reject(api.BadKind, fmt.Sprintf("unsupported op %q", item.Op))
+	}
+
+	// Defense-in-depth: block plaintext credential keys in any patch payload (including
+	// secret_envelope, whose sealed Suite qb1 payload only carries suite/kv/nonce/ciphertext).
+	if item.Patch != nil {
 		if badKey, found := ContainsSecretKey(*item.Patch); found {
-			return reject(api.SecretKey, fmt.Sprintf("plaintext secret-like field %q is forbidden outside secret_envelope", badKey))
+			return reject(api.SecretKey, fmt.Sprintf("plaintext secret-like field %q is forbidden in sync patches", badKey))
 		}
 	}
 
@@ -655,7 +729,7 @@ func (s *Service) applySingleChangeTx(
 	}
 
 	// Create-only records cannot be updated or deleted once created.
-	if createOnlyKinds[item.Kind] && (item.Op == api.Delete || exists || item.BaseVersion > 0) {
+	if createOnlyKinds[item.Kind] && (item.Op == api.Delete || exists || item.BaseVersion != 0) {
 		return reject(api.CreateOnly, fmt.Sprintf("record kind %q is create-only", item.Kind))
 	}
 
@@ -671,7 +745,8 @@ func (s *Service) applySingleChangeTx(
 	}
 	if item.BaseVersion != expectedVersion {
 		var serverRec *api.SyncRecord
-		if exists {
+		if exists && *conflictPayloadBytes+len(curFields)+512 <= MaxBodyBytes {
+			*conflictPayloadBytes += len(curFields) + 512
 			var fieldsMap map[string]any
 			_ = json.Unmarshal(curFields, &fieldsMap)
 			if fieldsMap == nil {
@@ -769,9 +844,6 @@ func (s *Service) applySingleChangeTx(
 
 // SetTeamStopped marks a team scope as verification-stopped for the DPoP-authenticated device.
 func (s *Service) SetTeamStopped(ctx context.Context, accountID, deviceID, teamID uuid.UUID, keyDeviceID *uuid.UUID, req api.SetScopeStoppedRequest) (api.ScopeStoppedState, error) {
-	if _, err := s.resolveScope(ctx, accountID, "team:"+teamID.String()); err != nil {
-		return api.ScopeStoppedState{}, err
-	}
 	if req.KeyDeviceId != nil && (keyDeviceID == nil || *req.KeyDeviceId != *keyDeviceID) {
 		return api.ScopeStoppedState{}, fmt.Errorf("%w: key_device_id does not match authenticated DPoP device", ErrInvalidRequest)
 	}
@@ -780,12 +852,48 @@ func (s *Service) SetTeamStopped(ctx context.Context, accountID, deviceID, teamI
 	if reason == "" {
 		return api.ScopeStoppedState{}, fmt.Errorf("%w: reason is required", ErrInvalidRequest)
 	}
-	if utf8.RuneCountInString(reason) > 200 {
-		return api.ScopeStoppedState{}, fmt.Errorf("%w: reason must be <= 200 characters", ErrInvalidRequest)
+	if utf8.RuneCountInString(reason) > 256 {
+		return api.ScopeStoppedState{}, fmt.Errorf("%w: reason must be <= 256 characters", ErrInvalidRequest)
+	}
+
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return api.ScopeStoppedState{}, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	// Lock in strict acyclic order (`teams` -> `team_members` -> `devices` -> `sync_stopped_devices`)
+	// to serialize cleanly against concurrent member removal or device revocation.
+	var teamExists int
+	if err := tx.QueryRow(ctx, `SELECT 1 FROM teams WHERE id = $1 FOR SHARE`, teamID).Scan(&teamExists); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return api.ScopeStoppedState{}, ErrNotFound
+		}
+		return api.ScopeStoppedState{}, err
+	}
+	var memberExists int
+	if err := tx.QueryRow(ctx, `
+		SELECT 1 FROM team_members WHERE team_id = $1 AND account_id = $2 FOR SHARE
+	`, teamID, accountID).Scan(&memberExists); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return api.ScopeStoppedState{}, ErrNotFound
+		}
+		return api.ScopeStoppedState{}, err
+	}
+	var devExists int
+	if err := tx.QueryRow(ctx, `
+		SELECT 1 FROM devices
+		WHERE id = $1 AND account_id = $2 AND revoked_at IS NULL AND dsk_public_key IS NOT NULL
+		FOR SHARE
+	`, deviceID, accountID).Scan(&devExists); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return api.ScopeStoppedState{}, ErrDeviceRevoked
+		}
+		return api.ScopeStoppedState{}, err
 	}
 
 	var updatedAt time.Time
-	err := s.pool.QueryRow(ctx, `
+	err = tx.QueryRow(ctx, `
 		INSERT INTO sync_stopped_devices (team_id, account_id, device_id, key_device_id, reason, updated_at)
 		VALUES ($1, $2, $3, $4, $5, NOW())
 		ON CONFLICT (team_id, device_id) DO UPDATE
@@ -793,6 +901,9 @@ func (s *Service) SetTeamStopped(ctx context.Context, accountID, deviceID, teamI
 		RETURNING updated_at
 	`, teamID, accountID, deviceID, keyDeviceID, reason).Scan(&updatedAt)
 	if err != nil {
+		return api.ScopeStoppedState{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
 		return api.ScopeStoppedState{}, err
 	}
 	return api.ScopeStoppedState{
@@ -875,6 +986,9 @@ func decodeCursor(raw string) (opaqueCursor, error) {
 	var c opaqueCursor
 	if err := json.Unmarshal(b, &c); err != nil {
 		return opaqueCursor{}, err
+	}
+	if strings.ContainsRune(c.AfterKind, 0) || strings.ContainsRune(c.AfterID, 0) {
+		return opaqueCursor{}, errors.New("invalid NUL byte in sync cursor")
 	}
 	return c, nil
 }

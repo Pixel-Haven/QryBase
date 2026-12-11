@@ -214,7 +214,7 @@ impl TypedColumnLane {
         }
     }
 
-    fn widen_to_mixed(&mut self) {
+    fn widen_to_mixed(&mut self, col_type: ColumnType) {
         let converted: Vec<CellValue> = match self {
             Self::Mixed { .. } => return,
             Self::Int64 { values, nulls } => values
@@ -257,7 +257,12 @@ impl TypedColumnLane {
                     if n {
                         CellValue::Null
                     } else {
-                        CellValue::Text(v)
+                        match col_type {
+                            ColumnType::Decimal => CellValue::Decimal(v),
+                            ColumnType::Timestamp => CellValue::Timestamp(v),
+                            ColumnType::Json => CellValue::Json(v),
+                            _ => CellValue::Text(v),
+                        }
                     }
                 })
                 .collect(),
@@ -278,6 +283,12 @@ impl TypedColumnLane {
 
     /// Push a [`CellValue`] into this typed column lane.
     pub fn push(&mut self, cell: CellValue) {
+        self.push_typed(cell, ColumnType::Text);
+    }
+
+    /// Push a [`CellValue`] into this typed column lane while preserving semantic `ColumnType`
+    /// (`Decimal`, `Timestamp`, `Json`) if the lane widens to `Mixed`.
+    pub fn push_typed(&mut self, cell: CellValue, col_type: ColumnType) {
         match (self, cell) {
             (Self::Mixed { values }, cell) => {
                 values.push(cell);
@@ -294,7 +305,9 @@ impl TypedColumnLane {
                 values.push(v);
                 nulls.push(false);
             }
-            (Self::Float64 { values, nulls }, CellValue::Int64(v)) => {
+            (Self::Float64 { values, nulls }, CellValue::Int64(v))
+                if v.unsigned_abs() <= (1u64 << 53) =>
+            {
                 values.push(v as f64);
                 nulls.push(false);
             }
@@ -353,7 +366,7 @@ impl TypedColumnLane {
                 // Dynamically typed engines (SQLite) or computed expressions (e.g., BLOB or Int64
                 // in an untyped column): widen to `Mixed` so values are never silently zeroed
                 // or truncated to a 16-byte preview.
-                lane.widen_to_mixed();
+                lane.widen_to_mixed(col_type);
                 if let Self::Mixed { values } = lane {
                     values.push(other);
                 }
@@ -477,7 +490,11 @@ impl ColumnarResultSet {
     pub fn push_row(&mut self, row: Vec<CellValue>) {
         for (idx, lane) in self.lanes.iter_mut().enumerate() {
             let val = row.get(idx).cloned().unwrap_or(CellValue::Null);
-            lane.push(val);
+            let col_type = self
+                .columns
+                .get(idx)
+                .map_or(ColumnType::Text, |c| c.col_type);
+            lane.push_typed(val, col_type);
         }
         self.row_count += 1;
     }

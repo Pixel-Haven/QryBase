@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"path"
 	"strconv"
 	"strings"
 	"sync"
@@ -225,13 +226,14 @@ func (sr *statusRecorder) WriteHeader(code int) {
 // Always sets Vary: Origin on CORS-eligible routes (even when Origin is absent) to prevent CDN cache poisoning.
 // Returns true if an OPTIONS preflight request was handled directly.
 func applyCORS(w http.ResponseWriter, r *http.Request, cfg config.Config) bool {
-	isShareRoute := strings.HasPrefix(r.URL.Path, "/v2/shared/")
-	isPortalRoute := strings.HasPrefix(r.URL.Path, "/v2/") ||
-		strings.HasPrefix(r.URL.Path, "/oauth/") ||
-		strings.HasPrefix(r.URL.Path, "/.well-known/") ||
-		r.URL.Path == "/bootstrap/redeem" ||
-		r.URL.Path == "/healthz" ||
-		r.URL.Path == "/readyz"
+	cleanPath := path.Clean("/" + r.URL.Path)
+	isShareRoute := strings.HasPrefix(cleanPath, "/v2/shared/")
+	isPortalRoute := strings.HasPrefix(cleanPath, "/v2/") ||
+		strings.HasPrefix(cleanPath, "/oauth/") ||
+		strings.HasPrefix(cleanPath, "/.well-known/") ||
+		cleanPath == "/bootstrap/redeem" ||
+		cleanPath == "/healthz" ||
+		cleanPath == "/readyz"
 
 	if !isShareRoute && !isPortalRoute {
 		return false
@@ -281,12 +283,33 @@ func applyCORS(w http.ResponseWriter, r *http.Request, cfg config.Config) bool {
 	return false
 }
 
+// sanitizeLogPath canonicalizes and redacts raw 43-char capability share tokens in
+// `/v2/shared/<token>[/...]` (including non-canonical paths like `/v2/shared//<tok>`,
+// `//v2/shared/<tok>`, `/v2/./shared/<tok>`, or traversal segments) so bearer share links
+// never appear in HTTP access logs.
+func sanitizeLogPath(p string) string {
+	const prefix = "/v2/shared/"
+	clean := path.Clean("/" + p)
+	if !strings.HasPrefix(clean, prefix) {
+		return clean
+	}
+	rest := clean[len(prefix):]
+	if rest == "" {
+		return clean
+	}
+	if slash := strings.IndexByte(rest, '/'); slash >= 0 {
+		return prefix + "[REDACTED]" + rest[slash:]
+	}
+	return prefix + "[REDACTED]"
+}
+
 // Middleware wraps an http.Handler with structured JSON access logging, baseline security headers,
 // strict CORS, and rate limiting.
-// Never logs Authorization, DPoP, X-Share-Password, cookies, or query strings containing codes/tokens.
+// Never logs Authorization, DPoP, X-Share-Password, raw share tokens, cookies, or query strings.
 func Middleware(logger *slog.Logger, cfg config.Config, limiter *RateLimiter, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
+		logPath := sanitizeLogPath(r.URL.Path)
 		ip := ExtractClientIP(r, cfg)
 		ipKey := "unknown"
 		if ip != nil {
@@ -304,7 +327,7 @@ func Middleware(logger *slog.Logger, cfg config.Config, limiter *RateLimiter, ne
 		if applyCORS(rec, r, cfg) {
 			logger.Info("http_request",
 				"method", r.Method,
-				"path", r.URL.Path,
+				"path", logPath,
 				"status", rec.status,
 				"duration_ms", time.Since(start).Milliseconds(),
 				"client_ip", ipKey,
@@ -319,7 +342,7 @@ func Middleware(logger *slog.Logger, cfg config.Config, limiter *RateLimiter, ne
 				WriteProblem(rec, http.StatusTooManyRequests, "rate_limited", "Too Many Requests", "Rate limit exceeded; retry after the Retry-After interval.")
 				logger.Info("http_request",
 					"method", r.Method,
-					"path", r.URL.Path,
+					"path", logPath,
 					"status", rec.status,
 					"duration_ms", time.Since(start).Milliseconds(),
 					"client_ip", ipKey,
@@ -332,7 +355,7 @@ func Middleware(logger *slog.Logger, cfg config.Config, limiter *RateLimiter, ne
 
 		logger.Info("http_request",
 			"method", r.Method,
-			"path", r.URL.Path,
+			"path", logPath,
 			"status", rec.status,
 			"duration_ms", time.Since(start).Milliseconds(),
 			"client_ip", ipKey,

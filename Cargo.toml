@@ -53,7 +53,7 @@ base64 = "0.22"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 postgres-protocol = "0.6"
 reqwest = { version = "0.12", default-features = false, features = ["json", "http2", "charset", "rustls-tls-native-roots-no-provider"] }
-rusqlite = { version = "0.35", features = ["bundled", "column_decltype"] }
+rusqlite = { version = "0.35", features = ["bundled", "column_decltype", "hooks", "limits"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 rustls-native-certs = "0.8"
 rustls-pki-types = "1.12"

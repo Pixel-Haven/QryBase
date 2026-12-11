@@ -38,7 +38,7 @@
 
 **Goal:** Complete UI-free engine powering every OS shell.
 
-- [x] `qb-core`, `qb-net` / transport specs (`rustls`/`aws-lc-rs`), and clean-room driver trait boundaries.
+- [x] `qb-core` (domain traits, types, keymaps, Safe Mode rules & TLS/transport specs over `rustls`/`aws-lc-rs`).
 - [x] Tier-1 Drivers: **PostgreSQL** (live PG 18 tested), **SQLite** (bundled WAL-safe), and **Redis/Valkey** (RESP2 Key-Value model) compiled into `qrybase-core`.
 - [x] `qb-sql`: Per-dialect lexer (UTF-16 spans + dollar-quotes), script/batch splitter, Safe Mode 3-level gate, schema-aware fuzzy autocomplete, and `Beautify` SQL formatter.
 - [x] `qb-session` & `qb-storage`: Columnar typed `ResultSet` with `ByteLimitSink`, Primary-Key staged change ledger (Undo/Redo + SQL Preview), SQLite WAL FTS5 history & saved queries, Data Rewind & Query Insights telemetry, and **TablePlus `Connections.plist` importer** (`qb-foreign-import`).
@@ -51,7 +51,7 @@
 
 ## Milestone 3: macOS Flagship App — 1:1 TablePlus Parity (`M3`)
 
-**Goal:** Ship the daily-driver macOS reference app (`apple/QryBase`) matching `docs/DESIGN_SYSTEM.md` pixel-for-pixel.
+**Goal:** Ship the daily-driver macOS reference app (`apple/Sources/QryBaseMac`) matching `docs/DESIGN_SYSTEM.md` pixel-for-pixel.
 
 - [x] Pure-neutral charcoal Dark & Light themes (`#191919`–`#232323` / `#FFFFFF`–`#F5F5F5`) + dynamic environment chrome (`PRODUCTION`, `STAGING`, `LOCAL`) (`apple/Sources/QryBaseKit/Theme.swift`).
 - [x] Compact 2-column Welcome / Connection Manager with `Account` / `Self-Host` server switcher, `Import from TablePlus`, and Create Connection workflows (`apple/Sources/QryBaseMac/WelcomeView.swift`, `Modals.swift`).

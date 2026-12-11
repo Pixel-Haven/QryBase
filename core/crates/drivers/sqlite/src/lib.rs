@@ -5,6 +5,8 @@ use qb_core::{
     DriverCapabilities, ErrorCode, ForeignKeyInfo, IndexInfo, QbError, QbResult, SchemaInfo,
     TableInfo, TableStats, ViewInfo,
 };
+use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+use rusqlite::limits::Limit;
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OpenFlags};
 use std::path::Path;
@@ -14,12 +16,14 @@ use std::time::Instant;
 pub struct SqliteDriver {
     conn: Connection,
     db_name: String,
+    read_only: bool,
 }
 
 impl std::fmt::Debug for SqliteDriver {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SqliteDriver")
             .field("db_name", &self.db_name)
+            .field("read_only", &self.read_only)
             .finish()
     }
 }
@@ -35,11 +39,15 @@ impl SqliteDriver {
             .and_then(|n| n.to_str())
             .unwrap_or("main")
             .to_owned();
-        Ok(Self { conn, db_name })
+        Ok(Self {
+            conn,
+            db_name,
+            read_only: false,
+        })
     }
 
-    /// Open a SQLite database file strictly read-only (`SQLITE_OPEN_READ_ONLY` + `PRAGMA query_only = ON`)
-    /// without creating a new file on typos (used by `qb-mcp` and read-only CLI inspection).
+    /// Open a SQLite database file strictly read-only (`SQLITE_OPEN_READ_ONLY` + `PRAGMA query_only = ON`
+    /// + engine-level C authorizer enforced on every query and transaction).
     pub fn open_file_read_only(path: &Path) -> QbResult<Self> {
         let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
         let conn = Connection::open_with_flags(path, flags).map_err(|e| {
@@ -51,7 +59,11 @@ impl SqliteDriver {
             .and_then(|n| n.to_str())
             .unwrap_or("main")
             .to_owned();
-        Ok(Self { conn, db_name })
+        Ok(Self {
+            conn,
+            db_name,
+            read_only: true,
+        })
     }
 
     /// Open an in-memory SQLite database.
@@ -66,7 +78,23 @@ impl SqliteDriver {
         Ok(Self {
             conn,
             db_name: "main".to_owned(),
+            read_only: false,
         })
+    }
+
+    /// Open an in-memory SQLite database in strict read-only mode (`PRAGMA query_only = ON`
+    /// + engine-level C authorizer enforced on every query and transaction).
+    pub fn open_in_memory_read_only() -> QbResult<Self> {
+        let mut drv = Self::open_in_memory()?;
+        let _ = drv.conn.execute_batch("PRAGMA query_only = ON;");
+        drv.read_only = true;
+        Ok(drv)
+    }
+
+    /// Returns true if this handle was opened in strict read-only mode.
+    #[must_use]
+    pub const fn is_read_only(&self) -> bool {
+        self.read_only
     }
 
     /// Return a thread-safe SQLite interrupt handle for query cancellation & timeouts.
@@ -280,18 +308,29 @@ impl SqliteDriver {
             let ref_column = match ref_col_opt {
                 Some(c) if !c.is_empty() => c,
                 _ => {
-                    // SQLite shorthand `REFERENCES parent_table` targets the parent's PK column(s) by seq.
-                    let parent_pks: Vec<String> = self
-                        .introspect_columns(&ref_table)
+                    // SQLite shorthand `REFERENCES parent_table` targets the parent's PK column(s)
+                    // ordered strictly by SQLite's `pk` ordinal (`1, 2, ...`), NOT table column order!
+                    let ref_esc = ref_table.replace('"', "\"\"");
+                    let mut pk_cols: Vec<(i64, String)> = self
+                        .conn
+                        .prepare(&format!("PRAGMA table_xinfo(\"{ref_esc}\")"))
+                        .and_then(|mut s| {
+                            let mapped = s.query_map([], |r| {
+                                let name: String = r.get(1)?;
+                                let pk: i64 = r.get(5)?;
+                                Ok((pk, name))
+                            })?;
+                            mapped.collect::<Result<Vec<_>, _>>()
+                        })
                         .unwrap_or_default()
                         .into_iter()
-                        .filter(|c| c.is_primary_key)
-                        .map(|c| c.name)
+                        .filter(|(pk, _)| *pk > 0)
                         .collect();
-                    parent_pks
+                    pk_cols.sort_by_key(|(pk, _)| *pk);
+                    pk_cols
                         .get(seq)
-                        .or_else(|| parent_pks.first())
-                        .cloned()
+                        .or_else(|| pk_cols.first())
+                        .map(|(_, name)| name.clone())
                         .unwrap_or_default()
                 }
             };
@@ -310,6 +349,63 @@ impl SqliteDriver {
 
     /// Execute a SQL query and stream rows into typed columnar lanes.
     pub fn execute_query(&self, sql: &str, max_rows: Option<usize>) -> QbResult<ColumnarResultSet> {
+        self.execute_query_bounded(sql, max_rows, None, false)
+    }
+
+    /// Execute a SQL query with optional streaming byte budget (`max_bytes` + `SQLITE_LIMIT_LENGTH`)
+    /// and optional engine-level SQLite read-only authorizer (blocks `PRAGMA`, `ATTACH`, writes,
+    /// and `load_extension` even inside `SELECT * FROM pragma_optimize(...)`).
+    pub fn execute_query_bounded(
+        &self,
+        sql: &str,
+        max_rows: Option<usize>,
+        max_bytes: Option<usize>,
+        read_only_authorizer: bool,
+    ) -> QbResult<ColumnarResultSet> {
+        struct QueryGuard<'a> {
+            conn: &'a Connection,
+            restore_limit: Option<i32>,
+            clear_authorizer: bool,
+        }
+        impl Drop for QueryGuard<'_> {
+            fn drop(&mut self) {
+                if self.clear_authorizer {
+                    self.conn
+                        .authorizer(None::<fn(AuthContext<'_>) -> Authorization>);
+                }
+                if let Some(prev) = self.restore_limit {
+                    let _ = self.conn.set_limit(Limit::SQLITE_LIMIT_LENGTH, prev);
+                }
+            }
+        }
+
+        let restore_limit = max_bytes.and_then(|cap| {
+            let cap_i32 = i32::try_from(cap.clamp(1024, i32::MAX as usize)).unwrap_or(i32::MAX);
+            self.conn
+                .set_limit(Limit::SQLITE_LIMIT_LENGTH, cap_i32)
+                .ok()
+        });
+        let enforce_ro = read_only_authorizer || self.read_only;
+        if enforce_ro {
+            self.conn
+                .authorizer(Some(|ctx: AuthContext<'_>| match ctx.action {
+                    AuthAction::Select | AuthAction::Read { .. } | AuthAction::Recursive => {
+                        Authorization::Allow
+                    }
+                    AuthAction::Function { function_name }
+                        if !function_name.eq_ignore_ascii_case("load_extension") =>
+                    {
+                        Authorization::Allow
+                    }
+                    _ => Authorization::Deny,
+                }));
+        }
+        let _guard = QueryGuard {
+            conn: &self.conn,
+            restore_limit,
+            clear_authorizer: enforce_ro,
+        };
+
         let start = Instant::now();
         let mut stmt = self
             .conn
@@ -351,6 +447,7 @@ impl SqliteDriver {
         let mut rows = stmt
             .query([])
             .map_err(|e| QbError::new(ErrorCode::InvalidArgument, e.to_string()))?;
+        let mut approx_bytes = 0usize;
 
         while let Some(row) = rows
             .next()
@@ -363,6 +460,7 @@ impl SqliteDriver {
                 break;
             }
             let mut vals = Vec::with_capacity(col_count);
+            let mut row_bytes = 0usize;
             for i in 0..col_count {
                 let cell = match row
                     .get_ref(i)
@@ -372,11 +470,45 @@ impl SqliteDriver {
                     ValueRef::Integer(v) => CellValue::Int64(v),
                     ValueRef::Real(v) => CellValue::Float64(v),
                     ValueRef::Text(bytes) => {
+                        if let Some(byte_cap) = max_bytes
+                            && approx_bytes
+                                .saturating_add(row_bytes)
+                                .saturating_add(bytes.len())
+                                > byte_cap
+                        {
+                            return Err(QbError::new(
+                                ErrorCode::InvalidArgument,
+                                format!("query result exceeds {byte_cap}-byte memory budget"),
+                            ));
+                        }
                         CellValue::Text(String::from_utf8_lossy(bytes).into_owned())
                     }
-                    ValueRef::Blob(bytes) => CellValue::Binary(bytes.to_vec()),
+                    ValueRef::Blob(bytes) => {
+                        if let Some(byte_cap) = max_bytes
+                            && approx_bytes
+                                .saturating_add(row_bytes)
+                                .saturating_add(bytes.len())
+                                > byte_cap
+                        {
+                            return Err(QbError::new(
+                                ErrorCode::InvalidArgument,
+                                format!("query result exceeds {byte_cap}-byte memory budget"),
+                            ));
+                        }
+                        CellValue::Binary(bytes.to_vec())
+                    }
                 };
+                row_bytes = row_bytes.saturating_add(cell.approx_bytes());
                 vals.push(cell);
+            }
+            approx_bytes = approx_bytes.saturating_add(row_bytes);
+            if let Some(byte_cap) = max_bytes
+                && approx_bytes > byte_cap
+            {
+                return Err(QbError::new(
+                    ErrorCode::InvalidArgument,
+                    format!("query result exceeds {byte_cap}-byte memory budget"),
+                ));
             }
             rs.push_row(vals);
         }
@@ -388,6 +520,12 @@ impl SqliteDriver {
     /// Execute staged commit statements inside a single atomic SQLite transaction
     /// (supporting `RETURNING` clauses and reporting statement index instead of raw SQL literals).
     pub fn execute_transaction(&mut self, statements: &[String]) -> QbResult<u64> {
+        if self.read_only {
+            return Err(QbError::new(
+                ErrorCode::PermissionDenied,
+                "cannot execute write transaction on a read-only SQLite connection",
+            ));
+        }
         let tx = self
             .conn
             .transaction()
@@ -409,6 +547,7 @@ impl SqliteDriver {
                 })?;
                 total_affected += n as u64;
             } else {
+                let before = tx.total_changes();
                 let mut rows = stmt.query([]).map_err(|e| {
                     QbError::new(
                         ErrorCode::InvalidArgument,
@@ -425,7 +564,7 @@ impl SqliteDriver {
                     })?
                     .is_some()
                 {}
-                total_affected += tx.changes();
+                total_affected += tx.total_changes().saturating_sub(before);
             }
         }
         tx.commit()

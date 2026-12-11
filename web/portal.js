@@ -32,10 +32,21 @@
   const bannerEl = document.getElementById("portal-banner");
 
   let activeTeamId = null;
+  let requestedTeamId = null;
   let teamDetailSeq = 0;
+  let checkServerSeq = 0;
+  let authSessionSeq = 0;
+  let loadDataSeq = 0;
+  let entitlementSeq = 0;
   let unlockedFeatures = new Set();
   let isSignedIn = false;
   let refreshInFlight = null;
+
+  function formatUtcTimestamp(raw) {
+    if (!raw) return "—";
+    const dt = new Date(raw);
+    return Number.isFinite(dt.getTime()) ? dt.toISOString().slice(0, 19) + "Z" : "—";
+  }
 
   function validateOrigin(raw) {
     const trimmed = (raw || "").trim().replace(/\/+$/, "");
@@ -78,7 +89,10 @@
   const hasOAuthCallback = Boolean(urlParams.get("code") || urlParams.get("error"));
 
   let pendingUntrustedOrigin = null;
-  if (queryOrigin && queryOrigin !== defaultOrigin && queryOrigin !== savedOrigin && !hasOAuthCallback) {
+  if (hasOAuthCallback) {
+    // During an OAuth callback, ignore ?origin= completely; handleOAuthCallbackIfPresent binds to pkceOrigin
+    originInput.value = savedOrigin || defaultOrigin;
+  } else if (queryOrigin && queryOrigin !== defaultOrigin && queryOrigin !== savedOrigin) {
     // Require explicit user confirmation before connecting to an untrusted ?origin= URL parameter
     originInput.value = savedOrigin || defaultOrigin;
     pendingUntrustedOrigin = queryOrigin;
@@ -99,6 +113,8 @@
   }
 
   function clearTokens() {
+    authSessionSeq += 1;
+    refreshInFlight = null;
     sessionStorage.removeItem(STORAGE_ACCESS);
     sessionStorage.removeItem(STORAGE_REFRESH);
     sessionStorage.removeItem(STORAGE_TOKEN_ORIGIN);
@@ -110,11 +126,17 @@
     sessionStorage.removeItem(STORAGE_PKCE_ORIGIN);
   }
 
-  function storeTokens(origin, accessToken, refreshToken) {
+  function storeTokens(origin, accessToken, refreshToken, { isRefresh = false } = {}) {
+    if (!isRefresh) {
+      authSessionSeq += 1;
+      refreshInFlight = null;
+    }
     sessionStorage.setItem(STORAGE_TOKEN_ORIGIN, origin);
     sessionStorage.setItem(STORAGE_ACCESS, accessToken);
     if (typeof refreshToken === "string" && refreshToken.length > 0) {
       sessionStorage.setItem(STORAGE_REFRESH, refreshToken);
+    } else if (!isRefresh) {
+      sessionStorage.removeItem(STORAGE_REFRESH);
     }
   }
 
@@ -230,6 +252,7 @@
 
   // ================= Server Health & Discovery =================
   async function checkServer() {
+    const myCheckSeq = ++checkServerSeq;
     let origin;
     try {
       origin = getOrigin();
@@ -258,6 +281,7 @@
         apiFetch("/v2/entitlement-keys", { noAuth: true, originOverride: origin }),
         apiFetch("/v2/pricing", { noAuth: true, originOverride: origin }),
       ]);
+      if (myCheckSeq !== checkServerSeq) return false;
       const prof = (hz.data && hz.data.profile) || "unknown";
       const ver = (hz.data && hz.data.version) || "0.1.0";
       healthPill.className = "badge mono";
@@ -274,10 +298,16 @@
       renderPricing(pricing.data);
       return true;
     } catch (err) {
+      if (myCheckSeq !== checkServerSeq) return false;
       healthPill.className = "badge badge-danger mono";
       healthPill.textContent = "Unreachable";
       profileBadge.className = "badge badge-danger mono";
       profileBadge.textContent = "Offline";
+      document.getElementById("discovery-json").textContent = "Server unreachable.";
+      document.getElementById("ov-jwks-count").textContent = "—";
+      document.getElementById("ov-jwks-kid").textContent = "/v2/entitlement-keys";
+      document.getElementById("pricing-profile-pill").textContent = "—";
+      document.getElementById("pricing-plans-grid").innerHTML = "";
       showBanner(`Could not reach ${origin}: ${err.message}`, "error");
       return false;
     }
@@ -348,8 +378,12 @@
       showBanner(err.message, "error");
       return;
     }
-    const tokenOrigin = sessionStorage.getItem(STORAGE_TOKEN_ORIGIN);
-    if (tokenOrigin && tokenOrigin !== origin) {
+    const hasExistingSession = Boolean(
+      sessionStorage.getItem(STORAGE_TOKEN_ORIGIN)
+      || sessionStorage.getItem(STORAGE_ACCESS)
+      || sessionStorage.getItem(STORAGE_REFRESH)
+    );
+    if (hasExistingSession) {
       clearTokens();
       clearPkce();
       clearAuthenticatedDOM();
@@ -393,8 +427,13 @@
     clearPkce();
 
     if (oauthErr) {
-      const detail = oauthErrDesc ? `${oauthErr}: ${oauthErrDesc}` : oauthErr;
-      showBanner(`Sign-in declined or failed (${detail}).`, "error");
+      // Only trust attacker-controlled error_description text when CSRF state matches an active PKCE attempt
+      if (expectedState && state === expectedState) {
+        const detail = oauthErrDesc ? `${oauthErr}: ${oauthErrDesc}` : oauthErr;
+        showBanner(`Sign-in declined or failed (${detail}).`, "error");
+      } else {
+        showBanner("Ignored unverified OAuth error callback (state mismatch).", "error");
+      }
       return;
     }
 
@@ -446,12 +485,16 @@
 
   // Single-flight refresh-token rotation mutex prevents concurrent 401s from double-spending a single-use token
   async function performTokenRefresh(origin) {
-    if (refreshInFlight) return refreshInFlight;
+    const myAuthSeq = authSessionSeq;
+    if (refreshInFlight && refreshInFlight.origin === origin && refreshInFlight.authSeq === myAuthSeq) {
+      return refreshInFlight.promise;
+    }
     const rt = getRefreshToken(origin);
     if (!rt) {
       throw Object.assign(new Error("No refresh token available in current session."), { status: 401 });
     }
-    refreshInFlight = (async () => {
+    const flight = { origin, authSeq: myAuthSeq, promise: null };
+    flight.promise = (async () => {
       try {
         const form = new URLSearchParams({
           grant_type: "refresh_token",
@@ -465,16 +508,22 @@
           headers: { "Content-Type": "application/x-www-form-urlencoded" },
           body: form.toString(),
         });
+        if (myAuthSeq !== authSessionSeq) {
+          throw Object.assign(new Error("Session changed during token refresh."), { status: 401 });
+        }
         if (!data || typeof data.access_token !== "string" || data.access_token.length === 0) {
           throw Object.assign(new Error("Malformed token response during refresh."), { status: 401 });
         }
-        storeTokens(origin, data.access_token, data.refresh_token);
+        storeTokens(origin, data.access_token, data.refresh_token, { isRefresh: true });
         return data;
       } finally {
-        refreshInFlight = null;
+        if (refreshInFlight === flight) {
+          refreshInFlight = null;
+        }
       }
     })();
-    return refreshInFlight;
+    refreshInFlight = flight;
+    return flight.promise;
   }
 
   async function rotateRefreshToken() {
@@ -485,12 +534,15 @@
       showBanner(err.message, "error");
       return;
     }
+    const myAuthSeq = authSessionSeq;
     try {
       await performTokenRefresh(origin);
+      if (myAuthSeq !== authSessionSeq) return;
       showBanner("Rotated refresh token cleanly (single-use family preserved).", "ok");
       await loadAllAuthenticatedData(false);
     } catch (err) {
-      if (err.status === 401) {
+      if (myAuthSeq !== authSessionSeq) return;
+      if (err.status === 401 || err.status === 400) {
         clearTokens();
         clearAuthenticatedDOM();
         updateAuthChrome(null);
@@ -499,8 +551,20 @@
     }
   }
 
+  function clearTeamDetailDOM() {
+    document.getElementById("team-detail-panel").style.display = "none";
+    document.getElementById("team-detail-title").textContent = "Team Details";
+    document.getElementById("team-seats-line").textContent = "";
+    document.getElementById("team-members-tbody").innerHTML = "";
+    document.getElementById("team-invites-tbody").innerHTML = "";
+  }
+
   function clearAuthenticatedDOM() {
+    authSessionSeq += 1;
+    loadDataSeq += 1;
+    entitlementSeq += 1;
     activeTeamId = null;
+    requestedTeamId = null;
     teamDetailSeq += 1;
     isSignedIn = false;
     unlockedFeatures = new Set();
@@ -515,14 +579,18 @@
     document.getElementById("nav-share-count").textContent = "0";
     document.getElementById("devices-tbody").innerHTML = `<tr><td colspan="6" class="null">Sign in to view registered devices.</td></tr>`;
     document.getElementById("entitlement-inspector").style.display = "none";
+    document.getElementById("ent-kid-badge").textContent = "";
     document.getElementById("ent-jwt-json").textContent = "";
+    document.getElementById("sync-limits-line").textContent = "Sign in to inspect personal, history, and team scopes.";
     document.getElementById("sync-tbody").innerHTML = `<tr><td colspan="6" class="null">Sign in to inspect sync scopes.</td></tr>`;
     document.getElementById("sync-etag-badge").textContent = "ETag: —";
     document.getElementById("teams-tbody").innerHTML = `<tr><td colspan="6" class="null">Sign in to view or create teams.</td></tr>`;
-    document.getElementById("team-detail-panel").style.display = "none";
+    clearTeamDetailDOM();
+    document.getElementById("share-limits-badge").textContent = "Limits: —";
     document.getElementById("shares-tbody").innerHTML = `<tr><td colspan="6" class="null">Sign in to manage share links.</td></tr>`;
     document.getElementById("created-share-callout").style.display = "none";
     document.getElementById("created-share-token").textContent = "";
+    document.getElementById("created-share-viewer-link").href = "share.html";
     renderFeatureGrid();
     activatePane("overview");
   }
@@ -530,6 +598,11 @@
   async function signOut() {
     const tokenOrigin = sessionStorage.getItem(STORAGE_TOKEN_ORIGIN);
     const rt = tokenOrigin ? getRefreshToken(tokenOrigin) : "";
+    // Clear local session state first so in-flight requests/refreshes immediately observe the authSessionSeq bump
+    clearTokens();
+    clearPkce();
+    clearAuthenticatedDOM();
+    updateAuthChrome(null);
     let serverRevoked = !rt;
     if (rt && tokenOrigin) {
       try {
@@ -545,10 +618,6 @@
         serverRevoked = false;
       }
     }
-    clearTokens();
-    clearPkce();
-    clearAuthenticatedDOM();
-    updateAuthChrome(null);
     if (serverRevoked) {
       showBanner("Signed out and revoked refresh token family.", "ok");
     } else {
@@ -560,7 +629,7 @@
     const signedIn = Boolean(profile);
     isSignedIn = signedIn;
     signinCard.style.display = signedIn ? "none" : "block";
-    userPill.style.display = signedIn ? "inline-flex" : "none";
+    userPill.style.display = signedIn ? "inline-block" : "none";
     refreshBtn.style.display = signedIn && getRefreshToken() ? "inline-flex" : "none";
     signoutBtn.style.display = signedIn ? "inline-flex" : "none";
     if (signedIn) {
@@ -583,6 +652,8 @@
       updateAuthChrome(null);
       return;
     }
+    const myAuthSeq = authSessionSeq;
+    const myLoadSeq = ++loadDataSeq;
     try {
       const [meRes, devRes, syncRes, teamsRes, sharesRes, limRes] = await Promise.all([
         apiFetch("/v2/me", { originOverride: origin }),
@@ -592,6 +663,7 @@
         apiFetch("/v2/shares", { originOverride: origin }),
         apiFetch("/v2/share-limits", { originOverride: origin }),
       ]);
+      if (myAuthSeq !== authSessionSeq || myLoadSeq !== loadDataSeq) return;
 
       updateAuthChrome(meRes.data);
       renderOverview(meRes.data);
@@ -600,16 +672,23 @@
       renderTeams((teamsRes.data && teamsRes.data.teams) || []);
       renderShares((sharesRes.data && sharesRes.data.shares) || [], limRes.data);
     } catch (err) {
+      if (myAuthSeq !== authSessionSeq || myLoadSeq !== loadDataSeq) return;
       if (err.status === 401) {
         if (allowSilentRefresh && getRefreshToken(origin)) {
           try {
             await performTokenRefresh(origin);
             await loadAllAuthenticatedData(false);
             return;
-          } catch {
-            // Fall through to full sign-out state cleanup below.
+          } catch (refreshErr) {
+            if (myAuthSeq !== authSessionSeq) return;
+            if (refreshErr && refreshErr.status !== 401 && refreshErr.status !== 400) {
+              showBanner(`Failed to refresh session: ${refreshErr.message}`, "error");
+              return;
+            }
+            // Fall through to full sign-out state cleanup below for terminal 400/401 refresh rejection.
           }
         }
+        if (myAuthSeq !== authSessionSeq) return;
         clearTokens();
         clearAuthenticatedDOM();
         updateAuthChrome(null);
@@ -666,12 +745,13 @@
     }
     for (const d of devices) {
       const tr = document.createElement("tr");
+      const devId = String(d && d.device_id ? d.device_id : "");
       const cells = [
-        { text: d.name },
-        { text: d.platform },
-        { text: `${d.os_version} · v${d.app_version}` },
-        { text: d.device_id.slice(0, 13) + "…", title: d.device_id },
-        { text: d.last_seen_at ? new Date(d.last_seen_at).toISOString().slice(0, 19) + "Z" : "—" },
+        { text: (d && d.name) || "—" },
+        { text: (d && d.platform) || "—" },
+        { text: `${(d && d.os_version) || "—"} · v${(d && d.app_version) || "—"}` },
+        { text: devId ? devId.slice(0, 13) + "…" : "—", title: devId },
+        { text: formatUtcTimestamp(d && d.last_seen_at) },
       ];
       for (const c of cells) {
         const td = document.createElement("td");
@@ -687,13 +767,15 @@
       entBtn.className = "btn btn-sm";
       entBtn.type = "button";
       entBtn.textContent = "Issue JWT";
-      entBtn.addEventListener("click", () => inspectDeviceEntitlement(d.device_id));
+      entBtn.disabled = !devId;
+      entBtn.addEventListener("click", () => inspectDeviceEntitlement(devId));
 
       const revBtn = document.createElement("button");
       revBtn.className = "btn btn-sm btn-danger";
       revBtn.type = "button";
       revBtn.textContent = "Revoke";
-      revBtn.addEventListener("click", () => revokeDevice(d.device_id));
+      revBtn.disabled = !devId;
+      revBtn.addEventListener("click", () => revokeDevice(devId));
 
       actTd.append(entBtn, revBtn);
       tr.appendChild(actTd);
@@ -702,12 +784,23 @@
   }
 
   async function inspectDeviceEntitlement(deviceId) {
+    const myAuthSeq = authSessionSeq;
+    let reqOrigin;
+    try {
+      reqOrigin = getOrigin();
+    } catch (err) {
+      showBanner(err.message, "error");
+      return;
+    }
+    const myEntSeq = ++entitlementSeq;
     try {
       const { data } = await apiFetch(`/v2/devices/${encodeURIComponent(deviceId)}/entitlement`, {
         method: "POST",
+        originOverride: reqOrigin,
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ offline_requested: false }),
       });
+      if (myAuthSeq !== authSessionSeq || myEntSeq !== entitlementSeq) return;
       unlockedFeatures = new Set(data.features || []);
       renderFeatureGrid();
 
@@ -730,16 +823,31 @@
       }, null, 2);
       showBanner(`Issued Ed25519 entitlement JWT (${(data.features || []).length} features unlocked).`, "ok");
     } catch (err) {
+      if (myAuthSeq !== authSessionSeq || myEntSeq !== entitlementSeq) return;
       showBanner(`Entitlement issuance failed: ${err.message}`, "error");
     }
   }
 
   async function revokeDevice(deviceId) {
+    if (!deviceId) return;
+    const myAuthSeq = authSessionSeq;
+    let reqOrigin;
     try {
-      await apiFetch(`/v2/devices/${encodeURIComponent(deviceId)}`, { method: "DELETE" });
+      reqOrigin = getOrigin();
+    } catch (err) {
+      showBanner(err.message, "error");
+      return;
+    }
+    try {
+      await apiFetch(`/v2/devices/${encodeURIComponent(deviceId)}`, {
+        method: "DELETE",
+        originOverride: reqOrigin,
+      });
+      if (myAuthSeq !== authSessionSeq) return;
       showBanner(`Revoked device ${deviceId}.`, "ok");
       await loadAllAuthenticatedData();
     } catch (err) {
+      if (myAuthSeq !== authSessionSeq) return;
       showBanner(`Revoke device failed: ${err.message}`, "error");
     }
   }
@@ -767,6 +875,14 @@
 
   function renderTeams(teams) {
     document.getElementById("nav-team-count").textContent = String(teams.length);
+    if (activeTeamId && !teams.some((tm) => tm && tm.team_id === activeTeamId)) {
+      activeTeamId = null;
+      clearTeamDetailDOM();
+    }
+    if (requestedTeamId && !teams.some((tm) => tm && tm.team_id === requestedTeamId)) {
+      requestedTeamId = activeTeamId;
+      teamDetailSeq += 1;
+    }
     const tbody = document.getElementById("teams-tbody");
     tbody.innerHTML = "";
     if (teams.length === 0) {
@@ -799,15 +915,27 @@
   }
 
   async function loadTeamDetail(teamId) {
-    activeTeamId = teamId;
-    const reqSeq = ++teamDetailSeq;
+    const myAuthSeq = authSessionSeq;
+    let reqOrigin;
     try {
-      const detRes = await apiFetch(`/v2/teams/${encodeURIComponent(teamId)}`);
-      if (reqSeq !== teamDetailSeq) return;
+      reqOrigin = getOrigin();
+    } catch (err) {
+      showBanner(err.message, "error");
+      return;
+    }
+    const reqSeq = ++teamDetailSeq;
+    requestedTeamId = teamId;
+    try {
+      const detRes = await apiFetch(`/v2/teams/${encodeURIComponent(teamId)}`, {
+        originOverride: reqOrigin,
+      });
+      if (reqSeq !== teamDetailSeq || myAuthSeq !== authSessionSeq) return;
       let invs = [];
       let invForbidden = false;
       try {
-        const invRes = await apiFetch(`/v2/teams/${encodeURIComponent(teamId)}/invitations`);
+        const invRes = await apiFetch(`/v2/teams/${encodeURIComponent(teamId)}/invitations`, {
+          originOverride: reqOrigin,
+        });
         invs = (invRes.data && invRes.data.invitations) || [];
       } catch (invErr) {
         if (invErr.status === 403) {
@@ -816,8 +944,9 @@
           throw invErr;
         }
       }
-      if (reqSeq !== teamDetailSeq) return;
+      if (reqSeq !== teamDetailSeq || myAuthSeq !== authSessionSeq) return;
 
+      activeTeamId = teamId;
       const det = detRes.data;
       document.getElementById("team-detail-panel").style.display = "block";
       document.getElementById("team-detail-title").textContent = `${det.team.name} (${det.team.slug})`;
@@ -843,9 +972,11 @@
         iBody.innerHTML = `<tr><td colspan="4" class="null">No invitations.</td></tr>`;
       } else {
         for (const inv of invs) {
-          const invStatus = inv.accepted_at
+          const expDate = inv && inv.expires_at ? new Date(inv.expires_at) : null;
+          const isExpired = Boolean(expDate && Number.isFinite(expDate.getTime()) && expDate < new Date());
+          const invStatus = inv && inv.accepted_at
             ? "ACCEPTED"
-            : (new Date(inv.expires_at) < new Date() ? "EXPIRED" : "PENDING");
+            : (isExpired ? "EXPIRED" : "PENDING");
           const tr = document.createElement("tr");
           [inv.email, inv.role, invStatus].forEach((v) => {
             const td = document.createElement("td"); td.textContent = v; tr.appendChild(td);
@@ -857,11 +988,26 @@
             btn.type = "button";
             btn.textContent = "Revoke";
             btn.addEventListener("click", async () => {
+              const revAuthSeq = authSessionSeq;
+              let revOrigin;
               try {
-                await apiFetch(`/v2/teams/${encodeURIComponent(teamId)}/invitations/${encodeURIComponent(inv.invitation_id)}`, { method: "DELETE" });
-                showBanner(`Revoked invitation for ${inv.email}.`, "ok");
-                await loadTeamDetail(teamId);
+                revOrigin = getOrigin();
               } catch (err) {
+                showBanner(err.message, "error");
+                return;
+              }
+              try {
+                await apiFetch(`/v2/teams/${encodeURIComponent(teamId)}/invitations/${encodeURIComponent(inv.invitation_id)}`, {
+                  method: "DELETE",
+                  originOverride: revOrigin,
+                });
+                if (revAuthSeq !== authSessionSeq) return;
+                showBanner(`Revoked invitation for ${inv.email}.`, "ok");
+                if (requestedTeamId === teamId) {
+                  await loadTeamDetail(teamId);
+                }
+              } catch (err) {
+                if (revAuthSeq !== authSessionSeq) return;
                 showBanner(`Revoke invitation failed: ${err.message}`, "error");
               }
             });
@@ -874,7 +1020,8 @@
         }
       }
     } catch (err) {
-      if (reqSeq !== teamDetailSeq) return;
+      if (reqSeq !== teamDetailSeq || myAuthSeq !== authSessionSeq) return;
+      requestedTeamId = activeTeamId;
       showBanner(`Failed to load team details: ${err.message}`, "error");
     }
   }
@@ -894,12 +1041,14 @@
     }
     for (const s of shares) {
       const tr = document.createElement("tr");
-      const status = s.revoked_at ? "REVOKED" : (s.expires_at && new Date(s.expires_at) < new Date() ? "EXPIRED" : "ACTIVE");
+      const expDate = s && s.expires_at ? new Date(s.expires_at) : null;
+      const isExpired = Boolean(expDate && Number.isFinite(expDate.getTime()) && expDate < new Date());
+      const status = (s && s.revoked_at) ? "REVOKED" : (isExpired ? "EXPIRED" : "ACTIVE");
       [
-        s.title,
-        s.password_protected ? "Password" : "Public",
-        s.allow_download ? "Yes" : "No",
-        new Date(s.created_at).toISOString().slice(0, 19) + "Z",
+        (s && s.title) || "—",
+        s && s.password_protected ? "Password" : "Public",
+        s && s.allow_download ? "Yes" : "No",
+        formatUtcTimestamp(s && s.created_at),
         status,
       ].forEach((val, idx) => {
         const td = document.createElement("td");
@@ -914,11 +1063,24 @@
         btn.type = "button";
         btn.textContent = "Revoke";
         btn.addEventListener("click", async () => {
+          const myAuthSeq = authSessionSeq;
+          let reqOrigin;
           try {
-            await apiFetch(`/v2/shares/${encodeURIComponent(s.share_id)}`, { method: "DELETE" });
+            reqOrigin = getOrigin();
+          } catch (err) {
+            showBanner(err.message, "error");
+            return;
+          }
+          try {
+            await apiFetch(`/v2/shares/${encodeURIComponent(s.share_id)}`, {
+              method: "DELETE",
+              originOverride: reqOrigin,
+            });
+            if (myAuthSeq !== authSessionSeq) return;
             showBanner(`Revoked share "${s.title}". Public links now return 410 Gone.`, "ok");
             await loadAllAuthenticatedData();
           } catch (err) {
+            if (myAuthSeq !== authSessionSeq) return;
             showBanner(`Revoke share failed: ${err.message}`, "error");
           }
         });
@@ -934,12 +1096,14 @@
   // ================= Event Handlers =================
   document.getElementById("btn-use-cloud").addEventListener("click", () => {
     pendingUntrustedOrigin = null;
+    clearBanner();
     originInput.value = "https://api.qrybase.dev";
     checkServer();
   });
 
   document.getElementById("btn-check-server").addEventListener("click", () => {
     pendingUntrustedOrigin = null;
+    clearBanner();
     checkServer();
   });
   document.getElementById("btn-reload-all").addEventListener("click", () => loadAllAuthenticatedData(true));
@@ -955,6 +1119,14 @@
 
   document.getElementById("register-device-form").addEventListener("submit", async (e) => {
     e.preventDefault();
+    const myAuthSeq = authSessionSeq;
+    let reqOrigin;
+    try {
+      reqOrigin = getOrigin();
+    } catch (err) {
+      showBanner(err.message, "error");
+      return;
+    }
     try {
       const name = document.getElementById("dev-name").value.trim();
       const platform = document.getElementById("dev-platform").value;
@@ -969,32 +1141,47 @@
       };
       const { data } = await apiFetch("/v2/devices", {
         method: "POST",
+        originOverride: reqOrigin,
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       });
+      if (myAuthSeq !== authSessionSeq) return;
       showBanner(`Registered device "${data.name}" (${data.device_id}).`, "ok");
       await loadAllAuthenticatedData();
     } catch (err) {
+      if (myAuthSeq !== authSessionSeq) return;
       showBanner(`Register device failed: ${err.message}`, "error");
     }
   });
 
   document.getElementById("create-team-form").addEventListener("submit", async (e) => {
     e.preventDefault();
+    const myAuthSeq = authSessionSeq;
+    let reqOrigin;
+    try {
+      reqOrigin = getOrigin();
+    } catch (err) {
+      showBanner(err.message, "error");
+      return;
+    }
     try {
       const name = document.getElementById("team-name").value.trim();
       const slug = document.getElementById("team-slug").value.trim().toLowerCase();
       const { data } = await apiFetch("/v2/teams", {
         method: "POST",
+        originOverride: reqOrigin,
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ name, slug }),
       });
+      if (myAuthSeq !== authSessionSeq) return;
       document.getElementById("team-name").value = "";
       document.getElementById("team-slug").value = "";
       showBanner(`Created Team "${data.name}" with encrypted sync scope team:${data.team_id}.`, "ok");
       await loadAllAuthenticatedData();
+      if (myAuthSeq !== authSessionSeq) return;
       await loadTeamDetail(data.team_id);
     } catch (err) {
+      if (myAuthSeq !== authSessionSeq) return;
       showBanner(`Create team failed: ${err.message}`, "error");
     }
   });
@@ -1002,24 +1189,49 @@
   document.getElementById("invite-member-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     if (!activeTeamId) return;
+    const teamId = activeTeamId;
+    const myAuthSeq = authSessionSeq;
+    let reqOrigin;
+    try {
+      reqOrigin = getOrigin();
+    } catch (err) {
+      showBanner(err.message, "error");
+      return;
+    }
     try {
       const email = document.getElementById("invite-email").value.trim();
       const role = document.getElementById("invite-role").value;
-      await apiFetch(`/v2/teams/${encodeURIComponent(activeTeamId)}/invitations`, {
+      await apiFetch(`/v2/teams/${encodeURIComponent(teamId)}/invitations`, {
         method: "POST",
+        originOverride: reqOrigin,
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ email, role }),
       });
-      document.getElementById("invite-email").value = "";
+      if (myAuthSeq !== authSessionSeq) return;
       showBanner(`Invited ${email} as ${role}.`, "ok");
-      await loadTeamDetail(activeTeamId);
+      if (requestedTeamId === teamId) {
+        const emailInp = document.getElementById("invite-email");
+        if (emailInp.value.trim() === email) {
+          emailInp.value = "";
+        }
+        await loadTeamDetail(teamId);
+      }
     } catch (err) {
+      if (myAuthSeq !== authSessionSeq) return;
       showBanner(`Invite failed: ${err.message}`, "error");
     }
   });
 
   document.getElementById("create-share-form").addEventListener("submit", async (e) => {
     e.preventDefault();
+    const myAuthSeq = authSessionSeq;
+    let reqOrigin;
+    try {
+      reqOrigin = getOrigin();
+    } catch (err) {
+      showBanner(err.message, "error");
+      return;
+    }
     try {
       const title = document.getElementById("new-share-title").value.trim();
       const sqlText = document.getElementById("new-share-sql").value.trim();
@@ -1049,18 +1261,21 @@
 
       const { data } = await apiFetch("/v2/shares", {
         method: "POST",
+        originOverride: reqOrigin,
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
       });
+      if (myAuthSeq !== authSessionSeq) return;
       const callout = document.getElementById("created-share-callout");
       callout.style.display = "block";
       document.getElementById("created-share-token").textContent = data.token;
-      const viewerUrl = `share.html?token=${encodeURIComponent(data.token)}&origin=${encodeURIComponent(getOrigin())}`;
+      const viewerUrl = `share.html?origin=${encodeURIComponent(reqOrigin)}#token=${encodeURIComponent(data.token)}`;
       document.getElementById("created-share-viewer-link").href = viewerUrl;
       document.getElementById("new-share-pw").value = "";
       showBanner(`Created hosted share "${title}".`, "ok");
       await loadAllAuthenticatedData();
     } catch (err) {
+      if (myAuthSeq !== authSessionSeq) return;
       showBanner(`Create share failed: ${err.message}`, "error");
     }
   });

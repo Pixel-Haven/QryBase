@@ -18,7 +18,7 @@
 | :---: | :---: |
 | ![Concept A](../brand/mockups/icon-concept-a-chevron.jpg) | ![Concept B](../brand/mockups/icon-concept-b-isometric-q.jpg) |
 
-**Selected Master:** **Concept B** — pure anodized carbon (`#1A1A1A`) + brushed silver-white rim (`#F4F4F5`) + 3 stacked dark metallic isometric rounded-square tiers forming a `Q` pierced by a glowing **QryBase Emerald (`#22C55E`)** query beam, completely free of blue-grey haze. Master vectors and generated platform bundles live in `brand/icons/` (with a simplified flat monochrome glyph for `16px` / menu-bar / tray contexts).
+**Selected Master:** **Concept B** — pure anodized carbon (`#1A1A1A`) + brushed silver-white rim (`#F2F2F2`) + 3 stacked dark metallic isometric rounded-square tiers forming a `Q` pierced by a glowing **QryBase Emerald (`#22C55E`)** query beam, completely free of blue-grey haze. Master vectors and generated platform bundles live in `brand/icons/` (with a simplified flat monochrome glyph for `16px` / menu-bar / tray contexts).
 
 ### 1.2 Canonical Cross-Platform Design Tokens
 

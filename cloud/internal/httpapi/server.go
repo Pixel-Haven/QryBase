@@ -112,7 +112,11 @@ func (s *Server) Handler() http.Handler {
 		BaseRouter: mux,
 		ErrorHandlerFunc: func(w http.ResponseWriter, _ *http.Request, err error) {
 			var reqHdrErr *api.RequiredHeaderError
-			if errors.As(err, &reqHdrErr) && strings.EqualFold(reqHdrErr.ParamName, "DPoP") {
+			var fmtParamErr *api.InvalidParamFormatError
+			var tooManyErr *api.TooManyValuesForParamError
+			if (errors.As(err, &reqHdrErr) && strings.EqualFold(reqHdrErr.ParamName, "DPoP")) ||
+				(errors.As(err, &fmtParamErr) && strings.EqualFold(fmtParamErr.ParamName, "DPoP")) ||
+				(errors.As(err, &tooManyErr) && strings.EqualFold(tooManyErr.ParamName, "DPoP")) {
 				WriteProblem(w, http.StatusUnauthorized, "invalid_dpop_proof", "Unauthorized", err.Error())
 				return
 			}
@@ -167,6 +171,38 @@ func decodeOptionalJSONBody(w http.ResponseWriter, r *http.Request, maxBytes int
 	return decodeJSONBodyOpts(w, r, maxBytes, true, dst)
 }
 
+func containsJSONNul(raw []byte) bool {
+	if bytes.ContainsRune(raw, 0) {
+		return true
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	for {
+		tok, err := dec.Token()
+		if errors.Is(err, io.EOF) {
+			return false
+		}
+		if err != nil {
+			return false
+		}
+		if s, ok := tok.(string); ok && strings.ContainsRune(s, 0) {
+			return true
+		}
+	}
+}
+
+func (s *Server) verifyDPoP(w http.ResponseWriter, r *http.Request, p auth.Principal) (uuid.UUID, *uuid.UUID, bool) {
+	deviceID, keyDeviceID, err := s.tokens.VerifyDeviceDPoP(r.Context(), r, p, time.Now().UTC())
+	if err != nil {
+		if errors.Is(err, auth.ErrDPoPInvalid) || errors.Is(err, auth.ErrDPoPReplay) {
+			WriteProblem(w, http.StatusUnauthorized, "invalid_dpop_proof", "Unauthorized", err.Error())
+		} else {
+			WriteProblem(w, http.StatusServiceUnavailable, "database_unavailable", "Service Unavailable", "temporary DPoP verification error")
+		}
+		return uuid.Nil, nil, false
+	}
+	return deviceID, keyDeviceID, true
+}
+
 func decodeJSONBodyOpts(w http.ResponseWriter, r *http.Request, maxBytes int64, allowEmpty bool, dst any) ([]byte, bool) {
 	limited := io.LimitReader(r.Body, maxBytes+1)
 	raw, err := io.ReadAll(limited)
@@ -186,14 +222,13 @@ func decodeJSONBodyOpts(w http.ResponseWriter, r *http.Request, maxBytes int64, 
 		WriteProblem(w, http.StatusBadRequest, "invalid_json", "Bad Request", "JSON request body is required")
 		return nil, false
 	}
-	if ct := strings.TrimSpace(r.Header.Get("Content-Type")); ct != "" {
-		mediaType, _, err := mime.ParseMediaType(ct)
-		if err != nil || mediaType != "application/json" {
-			WriteProblem(w, http.StatusUnsupportedMediaType, "unsupported_media_type", "Unsupported Media Type", "Content-Type must be application/json")
-			return nil, false
-		}
+	ct := strings.TrimSpace(r.Header.Get("Content-Type"))
+	mediaType, _, ctErr := mime.ParseMediaType(ct)
+	if ct == "" || ctErr != nil || mediaType != "application/json" {
+		WriteProblem(w, http.StatusUnsupportedMediaType, "unsupported_media_type", "Unsupported Media Type", "Content-Type must be application/json")
+		return nil, false
 	}
-	if bytes.ContainsRune(raw, 0) || bytes.Equal(trimmed, []byte("null")) {
+	if bytes.Equal(trimmed, []byte("null")) || containsJSONNul(raw) {
 		WriteProblem(w, http.StatusBadRequest, "invalid_json", "Bad Request", "invalid JSON request payload")
 		return nil, false
 	}
@@ -249,6 +284,10 @@ func (s *Server) GetOpenIdConfiguration(w http.ResponseWriter, _ *http.Request) 
 func (s *Server) OauthAuthorize(w http.ResponseWriter, r *http.Request, params api.OauthAuthorizeParams) {
 	if params.ResponseType != api.Code {
 		WriteProblem(w, http.StatusBadRequest, "unsupported_response_type", "Bad Request", "response_type must be 'code'")
+		return
+	}
+	if params.MaxAge != nil && *params.MaxAge < 0 {
+		WriteProblem(w, http.StatusBadRequest, "invalid_request", "Bad Request", "max_age must be >= 0")
 		return
 	}
 	if err := s.oauth.ValidateAuthorizeParams(
@@ -386,8 +425,12 @@ func (s *Server) handleBootstrapRedeem(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case errors.Is(err, identity.ErrInvalidClaim):
 			WriteProblem(w, http.StatusUnauthorized, "invalid_bootstrap_claim", "Unauthorized", err.Error())
+		case errors.Is(err, identity.ErrBootstrapDenied):
+			WriteProblem(w, http.StatusForbidden, "bootstrap_denied", "Forbidden", err.Error())
 		case errors.Is(err, identity.ErrAccountLocked):
 			WriteProblem(w, http.StatusForbidden, "account_locked", "Forbidden", err.Error())
+		case errors.Is(err, identity.ErrEmailUnverified):
+			WriteProblem(w, http.StatusForbidden, "email_unverified", "Forbidden", err.Error())
 		case errors.Is(err, identity.ErrInvalidInput):
 			WriteProblem(w, http.StatusBadRequest, "invalid_request", "Bad Request", err.Error())
 		default:
@@ -550,10 +593,12 @@ func (s *Server) ListSyncScopes(w http.ResponseWriter, r *http.Request, params a
 		return
 	}
 	var devID *uuid.UUID
-	if strings.TrimSpace(r.Header.Get("DPoP")) != "" {
-		if id, _, dErr := s.tokens.VerifyDeviceDPoP(r.Context(), r, p, time.Now().UTC()); dErr == nil {
-			devID = &id
+	if params.DPoP != nil {
+		id, _, dOk := s.verifyDPoP(w, r, p)
+		if !dOk {
+			return
 		}
+		devID = &id
 	}
 	resp, etag, err := s.sync.ListScopes(r.Context(), p.AccountID, devID)
 	if err != nil {
@@ -604,9 +649,8 @@ func (s *Server) PushSyncChanges(w http.ResponseWriter, r *http.Request, scope a
 	if !ok {
 		return
 	}
-	deviceID, _, err := s.tokens.VerifyDeviceDPoP(r.Context(), r, p, time.Now().UTC())
-	if err != nil {
-		WriteProblem(w, http.StatusUnauthorized, "invalid_dpop_proof", "Unauthorized", err.Error())
+	deviceID, _, dOk := s.verifyDPoP(w, r, p)
+	if !dOk {
 		return
 	}
 
@@ -621,6 +665,8 @@ func (s *Server) PushSyncChanges(w http.ResponseWriter, r *http.Request, scope a
 		switch {
 		case errors.Is(err, qbsync.ErrInvalidRequest):
 			WriteProblem(w, http.StatusBadRequest, "invalid_request", "Bad Request", err.Error())
+		case errors.Is(err, qbsync.ErrDeviceRevoked):
+			WriteProblem(w, http.StatusUnauthorized, "invalid_dpop_proof", "Unauthorized", err.Error())
 		case errors.Is(err, qbsync.ErrForbidden):
 			WriteProblem(w, http.StatusForbidden, "forbidden", "Forbidden", err.Error())
 		case errors.Is(err, qbsync.ErrNotFound):
@@ -642,9 +688,8 @@ func (s *Server) SetTeamScopeStopped(w http.ResponseWriter, r *http.Request, tea
 	if !ok {
 		return
 	}
-	deviceID, keyDeviceID, err := s.tokens.VerifyDeviceDPoP(r.Context(), r, p, time.Now().UTC())
-	if err != nil {
-		WriteProblem(w, http.StatusUnauthorized, "invalid_dpop_proof", "Unauthorized", err.Error())
+	deviceID, keyDeviceID, dOk := s.verifyDPoP(w, r, p)
+	if !dOk {
 		return
 	}
 	var req api.SetScopeStoppedRequest
@@ -656,6 +701,8 @@ func (s *Server) SetTeamScopeStopped(w http.ResponseWriter, r *http.Request, tea
 		switch {
 		case errors.Is(err, qbsync.ErrInvalidRequest):
 			WriteProblem(w, http.StatusBadRequest, "invalid_request", "Bad Request", err.Error())
+		case errors.Is(err, qbsync.ErrDeviceRevoked):
+			WriteProblem(w, http.StatusUnauthorized, "invalid_dpop_proof", "Unauthorized", err.Error())
 		case errors.Is(err, qbsync.ErrForbidden):
 			WriteProblem(w, http.StatusForbidden, "forbidden", "Forbidden", err.Error())
 		case errors.Is(err, qbsync.ErrNotFound):
@@ -673,9 +720,8 @@ func (s *Server) ClearTeamScopeStopped(w http.ResponseWriter, r *http.Request, t
 	if !ok {
 		return
 	}
-	deviceID, _, err := s.tokens.VerifyDeviceDPoP(r.Context(), r, p, time.Now().UTC())
-	if err != nil {
-		WriteProblem(w, http.StatusUnauthorized, "invalid_dpop_proof", "Unauthorized", err.Error())
+	deviceID, _, dOk := s.verifyDPoP(w, r, p)
+	if !dOk {
 		return
 	}
 	if err := s.sync.ClearTeamStopped(r.Context(), p.AccountID, deviceID, teamId); err != nil {
@@ -697,12 +743,15 @@ func (s *Server) RevokeCurrentKeyDevice(w http.ResponseWriter, r *http.Request, 
 	if !ok {
 		return
 	}
-	deviceID, _, err := s.tokens.VerifyDeviceDPoP(r.Context(), r, p, time.Now().UTC())
-	if err != nil {
-		WriteProblem(w, http.StatusUnauthorized, "invalid_dpop_proof", "Unauthorized", err.Error())
+	deviceID, _, dOk := s.verifyDPoP(w, r, p)
+	if !dOk {
 		return
 	}
 	if err := s.devices.RevokeCurrentKeyDevice(r.Context(), p.AccountID, deviceID, ExtractClientIP(r, s.cfg)); err != nil {
+		if errors.Is(err, devices.ErrNotFound) {
+			WriteProblem(w, http.StatusUnauthorized, "invalid_dpop_proof", "Unauthorized", "device has been revoked")
+			return
+		}
 		WriteProblem(w, http.StatusInternalServerError, "internal_error", "Internal Server Error", "failed to revoke key device")
 		return
 	}
@@ -929,9 +978,13 @@ func (s *Server) CreateShare(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if !s.cfg.SharesEnabled {
+		writeShareError(w, shares.ErrDisabled)
+		return
+	}
 	var req api.CreateShareRequest
-	// Allow slight envelope headroom above 8 MiB raw snapshot for title/SQL/JSON keys.
-	if _, ok := decodeJSONBody(w, r, shares.MaxSnapshotBytes+256*1024, &req); !ok {
+	// Allow full 8 MiB snapshot + 1 MiB sql_text + 256 KiB JSON envelope headroom.
+	if _, ok := decodeJSONBody(w, r, shares.MaxSnapshotBytes+shares.MaxSQLTextBytes+256*1024, &req); !ok {
 		return
 	}
 	resp, err := s.shares.Create(r.Context(), p.AccountID, req, ExtractClientIP(r, s.cfg))
@@ -958,6 +1011,10 @@ func (s *Server) GetShare(w http.ResponseWriter, r *http.Request, shareId api.Sh
 func (s *Server) UpdateShare(w http.ResponseWriter, r *http.Request, shareId api.ShareIdParam) {
 	p, ok := s.requireAuth(w, r)
 	if !ok {
+		return
+	}
+	if !s.cfg.SharesEnabled {
+		writeShareError(w, shares.ErrDisabled)
 		return
 	}
 	var req api.UpdateShareRequest
@@ -995,6 +1052,10 @@ func (s *Server) GetPublicSharedSnapshot(w http.ResponseWriter, r *http.Request,
 }
 
 func (s *Server) ReportPublicShare(w http.ResponseWriter, r *http.Request, token api.ShareTokenParam) {
+	if !s.cfg.SharesEnabled {
+		writeShareError(w, shares.ErrDisabled)
+		return
+	}
 	var req api.ReportShareRequest
 	if _, ok := decodeJSONBody(w, r, 16*1024, &req); !ok {
 		return

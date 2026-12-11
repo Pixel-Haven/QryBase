@@ -31,9 +31,9 @@
   <main class="container" style="padding-top:28px;">
     <form id="share-form" class="card" style="margin-bottom:18px;">
       <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;">
-        <input id="api-origin" class="input mono" style="flex:1;min-width:220px;" value="https://api.qrybase.dev" placeholder="https://api.qrybase.dev or self-hosted origin" aria-label="QryBase API Origin">
-        <input id="share-token" class="input mono" style="flex:1;min-width:260px;" placeholder="43-char base62 share token" aria-label="Share Token">
-        <input id="share-password" type="password" class="input" style="width:180px;" placeholder="Password (optional)" aria-label="Share Password">
+        <input id="api-origin" class="input mono" style="flex:1;min-width:min(220px, 100%);" value="https://api.qrybase.dev" placeholder="https://api.qrybase.dev or self-hosted origin" aria-label="QryBase API Origin">
+        <input id="share-token" class="input mono" style="flex:1;min-width:min(260px, 100%);" placeholder="43-char base62 share token" aria-label="Share Token">
+        <input id="share-password" type="password" class="input" style="flex:0 1 180px;min-width:0;width:min(180px, 100%);" placeholder="Password (optional)" aria-label="Share Password">
         <button id="load-btn" class="btn btn-primary" type="submit">Load Snapshot</button>
       </div>
       <p id="status-line" class="mono" style="margin:10px 0 0;color:var(--qb-muted);font-size:12px;">

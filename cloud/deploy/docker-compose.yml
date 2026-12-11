@@ -33,6 +33,8 @@ services:
       postgres:
         condition: service_healthy
     restart: "no"
+    healthcheck:
+      disable: true
 
   qrybase-cloud:
     image: qrybase-cloud:local

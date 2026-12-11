@@ -212,12 +212,20 @@ func (s *TokenService) VerifyDeviceDPoP(ctx context.Context, r *http.Request, p 
 	if tag.RowsAffected() == 0 {
 		return uuid.Nil, nil, ErrDPoPReplay
 	}
-	// Bounded best-effort pruning of expired nonces (avoids full-table scans on every write).
+	// Bounded best-effort pruning of expired nonces using SKIP LOCKED + outer expiry guard
+	// so concurrent pruning can never delete a freshly refreshed active nonce under READ COMMITTED.
 	_, _ = s.pool.Exec(ctx, `
-		DELETE FROM dpop_replay_nonces
-		WHERE jti IN (
-			SELECT jti FROM dpop_replay_nonces WHERE expires_at <= NOW() LIMIT 256
+		WITH expired AS (
+			SELECT jti
+			FROM dpop_replay_nonces
+			WHERE expires_at <= NOW()
+			LIMIT 256
+			FOR UPDATE SKIP LOCKED
 		)
+		DELETE FROM dpop_replay_nonces d
+		USING expired e
+		WHERE d.jti = e.jti
+		  AND d.expires_at <= NOW()
 	`)
 
 	return deviceID, keyDeviceID, nil

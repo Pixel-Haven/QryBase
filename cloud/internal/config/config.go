@@ -108,6 +108,14 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	loaded := false
+	defer func() {
+		if !loaded {
+			for i := range signingKey {
+				signingKey[i] = 0
+			}
+		}
+	}()
 
 	ipMode := ClientIPMode(strings.ToLower(get("CLIENT_IP_MODE", string(ClientIPModeNone))))
 	var trustedCIDRs []netip.Prefix
@@ -212,6 +220,7 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 		AllowDevAuth:        allowDevAuth,
 	}
 
+	loaded = true
 	return cfg, nil
 }
 
@@ -281,8 +290,10 @@ func normalizeAndValidateOrigin(raw string, requireHTTPS bool) (string, error) {
 		if err != nil || pNum < 1 || pNum > 65535 {
 			return "", fmt.Errorf("invalid port %q", port)
 		}
-		if (scheme == "https" && port == "443") || (scheme == "http" && port == "80") {
+		if (scheme == "https" && pNum == 443) || (scheme == "http" && pNum == 80) {
 			port = ""
+		} else {
+			port = strconv.Itoa(pNum)
 		}
 	}
 	if strings.Contains(host, ":") {
@@ -306,8 +317,8 @@ func validateOIDCIssuer(raw string) error {
 	if scheme != "https" && (scheme != "http" || !isLoopbackHost(u.Hostname())) {
 		return errors.New("issuer URL must use https")
 	}
-	if u.Host == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
-		return errors.New("issuer URL must not include userinfo, query, or fragment")
+	if u.Host == "" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return errors.New("issuer URL must include a host and must not include userinfo, query, or fragment")
 	}
 	return nil
 }

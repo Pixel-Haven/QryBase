@@ -19,11 +19,18 @@ SELECT
   family_id,
   (ARRAY_AGG(account_id ORDER BY created_at ASC))[1],
   (ARRAY_AGG(client_id ORDER BY created_at ASC))[1],
-  CASE WHEN BOOL_AND(revoked_at IS NOT NULL) THEN MAX(revoked_at) ELSE NULL END,
+  MAX(revoked_at),
   MIN(created_at)
 FROM oauth_refresh_tokens
 GROUP BY family_id
 ON CONFLICT (id) DO NOTHING;
+
+UPDATE oauth_refresh_tokens t
+SET revoked_at = f.revoked_at
+FROM oauth_refresh_families f
+WHERE t.family_id = f.id
+  AND f.revoked_at IS NOT NULL
+  AND t.revoked_at IS NULL;
 
 ALTER TABLE oauth_refresh_tokens
   ADD CONSTRAINT fk_oauth_refresh_tokens_family

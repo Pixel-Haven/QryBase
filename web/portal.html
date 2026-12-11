@@ -71,7 +71,7 @@
       <!-- Runtime Server Switcher Bar (QryBase Cloud vs Any Self-Hosted Origin) -->
       <div class="portal-server-bar">
         <span class="mono" style="font-size:11.5px;color:var(--qb-muted);font-weight:600;">SERVER ORIGIN:</span>
-        <input id="portal-origin" class="input mono" style="flex:1;min-width:220px;" value="https://api.qrybase.dev" placeholder="https://api.qrybase.dev or https://qrybase.acme.internal" aria-label="QryBase Cloud API Origin">
+        <input id="portal-origin" class="input mono" style="flex:1;min-width:min(220px, 100%);" value="https://api.qrybase.dev" placeholder="https://api.qrybase.dev or https://qrybase.acme.internal" aria-label="QryBase Cloud API Origin">
         <button id="btn-use-cloud" class="btn btn-sm" type="button">QryBase Cloud</button>
         <button id="btn-check-server" class="btn btn-sm" type="button">Check Server</button>
         <span id="server-health-pill" class="badge badge-neutral mono">Checking…</span>
@@ -89,11 +89,11 @@
               Authenticate via your target server's OAuth 2.0 PKCE flow (<code>client_id=qrybase-portal</code>) to manage devices, Ed25519 entitlements, zero-knowledge sync scopes, Teams RBAC, and hosted Share Links.
             </p>
             <form id="signin-form" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
-              <input id="signin-email" class="input" type="email" style="flex:1;min-width:240px;" placeholder="email@company.com (login_hint)" value="maya@pixelhaven.dev" required>
+              <input id="signin-email" class="input" type="email" style="flex:1;min-width:min(240px, 100%);" placeholder="email@company.com (login_hint)" value="maya@pixelhaven.dev" required>
               <button id="btn-pkce-signin" class="btn btn-primary" type="submit">Sign In with OAuth2 PKCE</button>
             </form>
           </div>
-          <div style="min-width:240px;flex:1;background:var(--qb-canvas);border:1px solid var(--qb-border);border-radius:6px;padding:12px;font-size:12px;color:var(--qb-muted);">
+          <div style="min-width:min(240px, 100%);flex:1;background:var(--qb-canvas);border:1px solid var(--qb-border);border-radius:6px;padding:12px;font-size:12px;color:var(--qb-muted);">
             <div style="color:var(--qb-text-strong);font-weight:600;margin-bottom:6px;">Self-Hosting?</div>
             Point <strong>Server Origin</strong> above to your local or internal <code>qrybase-cloud</code> container (with <code>PUBLIC_ACCOUNT_ORIGIN</code> set) and sign in with zero calls to <code>*.qrybase.dev</code>.
           </div>
@@ -116,7 +116,7 @@
           <div class="card">
             <div class="wb-field-label mono">ENTITLEMENT SIGNING JWKS</div>
             <h3 id="ov-jwks-count" class="mono" style="margin:4px 0;">—</h3>
-            <p id="ov-jwks-kid" class="mono" style="font-size:11px;overflow:hidden;text-overflow:ellipsis;">/v2/entitlement-keys</p>
+            <p id="ov-jwks-kid" class="mono" style="font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">/v2/entitlement-keys</p>
           </div>
         </div>
 
@@ -137,14 +137,14 @@
         <div class="card" style="margin-bottom:16px;">
           <h3 style="margin-bottom:10px;">Register Device</h3>
           <form id="register-device-form" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
-            <input id="dev-name" class="input" style="flex:1;min-width:180px;" placeholder="Device Name (e.g. MacBook Pro M4)" value="Workstation MacBook Pro" required>
+            <input id="dev-name" class="input" style="flex:1;min-width:min(180px, 100%);" placeholder="Device Name (e.g. MacBook Pro M4)" value="Workstation MacBook Pro" required>
             <select id="dev-platform" class="select">
               <option value="macos">macOS</option>
               <option value="linux">Linux</option>
               <option value="windows">Windows</option>
               <option value="ios">iOS / iPadOS</option>
             </select>
-            <input id="dev-os" class="input" style="width:150px;" value="macOS 15.2" placeholder="OS Version">
+            <input id="dev-os" class="input" style="width:min(150px, 100%);" value="macOS 15.2" placeholder="OS Version">
             <button class="btn btn-primary" type="submit">Register Device</button>
           </form>
         </div>
@@ -164,7 +164,7 @@
         </div>
 
         <div id="entitlement-inspector" class="card" style="display:none;">
-          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+          <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
             <h3 style="margin:0;">Signed Ed25519 Entitlement JWT (<code>qrybase-entitlement+jwt</code>)</h3>
             <span id="ent-kid-badge" class="badge mono"></span>
           </div>
@@ -200,8 +200,8 @@
         <div class="card" style="margin-bottom:16px;">
           <h3 style="margin-bottom:10px;">Create Team Workspace</h3>
           <form id="create-team-form" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
-            <input id="team-name" class="input" style="flex:1;min-width:180px;" placeholder="Team Name (e.g. PixelHaven Core)" required>
-            <input id="team-slug" class="input mono" style="width:180px;" placeholder="slug (pixelhaven-core)" required>
+            <input id="team-name" class="input" style="flex:1;min-width:min(180px, 100%);" placeholder="Team Name (e.g. PixelHaven Core)" required>
+            <input id="team-slug" class="input mono" style="width:min(180px, 100%);" placeholder="slug (pixelhaven-core)" required>
             <button class="btn btn-primary" type="submit">Create Team</button>
           </form>
         </div>
@@ -225,7 +225,7 @@
           <p id="team-seats-line" class="mono" style="font-size:12px;margin-bottom:12px;"></p>
 
           <form id="invite-member-form" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:14px;">
-            <input id="invite-email" class="input" type="email" style="flex:1;min-width:220px;" placeholder="teammate@company.com" required>
+            <input id="invite-email" class="input" type="email" style="flex:1;min-width:min(220px, 100%);" placeholder="teammate@company.com" required>
             <select id="invite-role" class="select">
               <option value="editor">Editor</option>
               <option value="admin">Admin</option>
@@ -266,9 +266,9 @@
           </div>
           <form id="create-share-form" style="display:flex;flex-direction:column;gap:10px;">
             <div style="display:flex;flex-wrap:wrap;gap:8px;">
-              <input id="new-share-title" class="input" style="flex:2;min-width:200px;" placeholder="Snapshot Title (e.g. Monthly Revenue Summary)" value="Revenue Snapshot" required>
-              <input id="new-share-pw" class="input" type="password" style="flex:1;min-width:150px;" placeholder="Password (optional, >=4 chars)">
-              <input id="new-share-hours" class="input mono" type="number" style="width:110px;" value="24" min="1" max="720" title="Expires in hours">
+              <input id="new-share-title" class="input" style="flex:2;min-width:min(200px, 100%);" placeholder="Snapshot Title (e.g. Monthly Revenue Summary)" value="Revenue Snapshot" required>
+              <input id="new-share-pw" class="input" type="password" style="flex:1;min-width:min(150px, 100%);" placeholder="Password (optional, >=4 chars)">
+              <input id="new-share-hours" class="input mono" type="number" style="width:min(110px, 100%);" value="24" min="1" max="720" title="Expires in hours">
               <label style="display:inline-flex;align-items:center;gap:6px;font-size:12.5px;color:var(--qb-muted);">
                 <input id="new-share-dl" type="checkbox" checked> Allow CSV
               </label>
@@ -281,9 +281,9 @@
 
           <div id="created-share-callout" class="alert-banner alert-ok" style="display:none;margin-top:12px;margin-bottom:0;">
             <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;">
-              <div>
+              <div style="min-width:0;max-width:100%;">
                 <strong>Share Created (raw token shown once):</strong>
-                <div id="created-share-token" class="mono" style="margin-top:3px;font-size:12px;"></div>
+                <div id="created-share-token" class="mono" style="margin-top:3px;font-size:12px;overflow-wrap:anywhere;word-break:break-all;"></div>
               </div>
               <a id="created-share-viewer-link" class="btn btn-sm btn-primary" href="share.html" target="_blank" rel="noopener noreferrer">Open in Share Viewer</a>
             </div>
@@ -311,9 +311,9 @@
           <h3 style="margin-bottom:6px;">Redeem Self-Hosted Server Owner Bootstrap Claim</h3>
           <p style="margin-bottom:12px;">Run <code>/qrybase-cloud bootstrap</code> in your self-hosted container, then redeem the one-time claim code below to promote your account to Server Admin.</p>
           <form id="bootstrap-form" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
-            <input id="bs-code" class="input mono" style="flex:1;min-width:220px;" placeholder="One-time bootstrap claim code" required>
-            <input id="bs-email" class="input" type="email" style="flex:1;min-width:200px;" placeholder="admin@acme.internal" required>
-            <input id="bs-name" class="input" style="width:160px;" placeholder="Display Name">
+            <input id="bs-code" class="input mono" style="flex:1;min-width:min(220px, 100%);" placeholder="One-time bootstrap claim code" required>
+            <input id="bs-email" class="input" type="email" style="flex:1;min-width:min(200px, 100%);" placeholder="admin@acme.internal" required>
+            <input id="bs-name" class="input" style="width:min(160px, 100%);" placeholder="Display Name">
             <button class="btn btn-primary" type="submit">Claim Server Ownership</button>
           </form>
         </div>
@@ -327,7 +327,7 @@
       <!-- PANE 7: PLAN & PRICING -->
       <section id="pane-pricing" class="portal-pane">
         <div class="card">
-          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
+          <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:12px;">
             <h3 style="margin:0;">Live Server Plan Catalog (<code>GET /v2/pricing</code>)</h3>
             <span id="pricing-profile-pill" class="badge mono">—</span>
           </div>

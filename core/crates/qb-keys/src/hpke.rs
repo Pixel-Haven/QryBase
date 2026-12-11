@@ -213,17 +213,19 @@ fn seal_from_dh(
     let aead_nonce = Nonce::assume_unique_for_key(nonce);
     nonce.zeroize();
 
-    let mut buf = plaintext.to_vec();
-    if aead_key
-        .seal_in_place_append_tag(aead_nonce, Aad::from(aad), &mut buf)
-        .is_err()
-    {
-        buf.zeroize();
-        return Err(QbError::new(
-            ErrorCode::CryptoFailed,
-            "HPKE AEAD seal failed",
-        ));
-    }
+    let mut buf = Vec::with_capacity(plaintext.len().saturating_add(AES_256_GCM.tag_len()));
+    buf.extend_from_slice(plaintext);
+    let tag = match aead_key.seal_in_place_separate_tag(aead_nonce, Aad::from(aad), &mut buf) {
+        Ok(t) => t,
+        Err(_) => {
+            buf.zeroize();
+            return Err(QbError::new(
+                ErrorCode::CryptoFailed,
+                "HPKE AEAD seal failed",
+            ));
+        }
+    };
+    buf.extend_from_slice(tag.as_ref());
 
     Ok(HpkeCiphertext {
         enc: *enc,

@@ -51,13 +51,15 @@ pub const CONNECTION_RECORD_FIELDS: &[&str] = &[
 #[must_use]
 pub fn classify_known_connection_field(field: &str) -> Option<FieldApprovalClass> {
     match field {
-        "id" | "name" | "folder" | "tags" | "favorite" => Some(FieldApprovalClass::Inert),
+        "name" | "folder" | "tags" | "favorite" => Some(FieldApprovalClass::Inert),
 
-        "engine" | "environment" | "read_only" | "host" | "port" | "database" | "username"
-        | "file_path" | "tls_mode" | "tls_ca_path" | "ssh" | "safe_mode" | "ai_policy"
-        | "startup_sql" | "secret_envelope_id" => Some(FieldApprovalClass::ApprovalRequired),
+        "id" | "engine" | "environment" | "read_only" | "host" | "port" | "database"
+        | "username" | "file_path" | "tls_mode" | "tls_ca_path" | "ssh" | "safe_mode"
+        | "ai_policy" | "startup_sql" | "secret_envelope_id" => {
+            Some(FieldApprovalClass::ApprovalRequired)
+        }
 
-        "local_socket_override" | "last_opened_at" | "window_bounds" => {
+        "local_socket_override" | "last_opened_at" | "window_bounds" | "private_key_path" => {
             Some(FieldApprovalClass::DeviceOnly)
         }
 
@@ -81,11 +83,56 @@ pub fn strip_device_only_fields(fields: &Map<String, Value>) -> Map<String, Valu
         .collect()
 }
 
+/// Returns `true` if `fields` contains any `DeviceOnly` key at top level or nested inside objects/arrays.
+#[must_use]
+pub fn contains_device_only_fields(fields: &Map<String, Value>) -> bool {
+    for (k, v) in fields {
+        if classify_connection_field(k) == FieldApprovalClass::DeviceOnly {
+            return true;
+        }
+        if value_contains_device_only(v) {
+            return true;
+        }
+    }
+    false
+}
+
+fn value_contains_device_only(val: &Value) -> bool {
+    match val {
+        Value::Object(map) => contains_device_only_fields(map),
+        Value::Array(arr) => arr.iter().any(value_contains_device_only),
+        _ => false,
+    }
+}
+
 fn strip_device_only_value(val: &Value) -> Value {
     match val {
         Value::Object(map) => Value::Object(strip_device_only_fields(map)),
         Value::Array(arr) => Value::Array(arr.iter().map(strip_device_only_value).collect()),
         other => other.clone(),
+    }
+}
+
+/// Merge a sanitized `remote` value onto an existing `local` value while strictly stripping any
+/// remote `DeviceOnly` subfields and preserving existing local `DeviceOnly` subfields (such as
+/// `ssh.private_key_path`).
+fn apply_remote_preserving_device_only(local: Option<&Value>, remote: &Value) -> Value {
+    match (local, remote) {
+        (Some(Value::Object(lmap)), Value::Object(rmap)) => {
+            let mut out = strip_device_only_fields(rmap);
+            for (k, lv) in lmap {
+                if classify_connection_field(k) == FieldApprovalClass::DeviceOnly {
+                    out.insert(k.clone(), lv.clone());
+                } else if let Some(rv) = out.get(k).cloned() {
+                    out.insert(
+                        k.clone(),
+                        apply_remote_preserving_device_only(Some(lv), &rv),
+                    );
+                }
+            }
+            Value::Object(out)
+        }
+        (_, other) => strip_device_only_value(other),
     }
 }
 
@@ -95,34 +142,43 @@ const FORBIDDEN_SECRET_SUBSTRINGS: &[&str] = &[
     "passphrase",
     "privatekey",
     "sshkey",
-    "secretkey",
+    "secret",
+    "token",
+    "bearer",
+    "signingkey",
+    "recoverykey",
     "accesskey",
     "apikey",
-    "bearertoken",
-    "refreshtoken",
-    "authtoken",
-    "clientsecret",
+    "credential",
 ];
+
+fn fold_ascii_char(c: char) -> char {
+    match c {
+        // Fold fullwidth ASCII forms (`U+FF01..=U+FF5E`) to regular ASCII.
+        '\u{FF01}'..='\u{FF5E}' => char::from_u32(c as u32 - 0xFEE0).unwrap_or(c),
+        other => other,
+    }
+}
 
 fn is_forbidden_plaintext_secret_key(key: &str) -> bool {
     let lower = key.trim().to_ascii_lowercase();
-    // `secret_envelope_id` and `secret_kind` are non-secret metadata references.
+    // Exact canonical non-secret metadata fields synchronized with cloud/internal/sync/merge.go.
     if matches!(
         lower.as_str(),
-        "secret_envelope_id" | "secret_kind" | "private_key_path"
+        "secret_envelope_id"
+            | "secret_kind"
+            | "has_password"
+            | "password_sync"
+            | "password_sync_enabled"
     ) {
         return false;
     }
-    let norm: String = lower
+    let norm: String = key
         .chars()
-        .filter(|c| !matches!(c, '_' | '-' | ' '))
+        .map(fold_ascii_char)
+        .map(|c| c.to_ascii_lowercase())
+        .filter(|c| c.is_ascii_alphanumeric())
         .collect();
-    if matches!(
-        norm.as_str(),
-        "secret" | "token" | "credential" | "credentials"
-    ) {
-        return true;
-    }
     FORBIDDEN_SECRET_SUBSTRINGS
         .iter()
         .any(|needle| norm.contains(needle))
@@ -256,11 +312,17 @@ pub fn three_way_merge(
             continue;
         }
 
-        if l == r {
+        // Compare syncable representations modulo nested `DeviceOnly` subfields (e.g. `ssh.private_key_path`)
+        // so local device-only paths neither cause spurious conflicts nor get injected/overwritten by remote.
+        let b_clean = b.map(strip_device_only_value);
+        let l_clean = l.map(strip_device_only_value);
+        let r_clean = r.map(strip_device_only_value);
+
+        if l_clean == r_clean {
             if let Some(val) = l {
                 merged.insert(key.to_owned(), val.clone());
             }
-        } else if l == b {
+        } else if l_clean == b_clean {
             // Only remote changed this field.
             if class == FieldApprovalClass::ApprovalRequired {
                 // Fail closed: keep safe local value until user explicitly approves remote change!
@@ -271,12 +333,12 @@ pub fn three_way_merge(
                 pending_approvals.push(PendingFieldApproval {
                     field: key.to_owned(),
                     local_value: l.cloned(),
-                    remote_value: r.cloned(),
+                    remote_value: r_clean,
                 });
-            } else if let Some(val) = r {
-                merged.insert(key.to_owned(), val.clone());
+            } else if let Some(val) = r_clean {
+                merged.insert(key.to_owned(), apply_remote_preserving_device_only(l, &val));
             }
-        } else if r == b {
+        } else if r_clean == b_clean {
             // Only local changed this field.
             if let Some(val) = l {
                 merged.insert(key.to_owned(), val.clone());
@@ -289,9 +351,9 @@ pub fn three_way_merge(
             conflicts.push(FieldConflict {
                 field: key.to_owned(),
                 approval_class: class,
-                base_value: b.cloned(),
+                base_value: b_clean,
                 local_value: l.cloned(),
-                remote_value: r.cloned(),
+                remote_value: r_clean,
             });
         }
     }
@@ -304,11 +366,16 @@ pub fn three_way_merge(
     }
 }
 
-/// Apply an explicitly user-approved remote `ApprovalRequired` field change to `merged`.
+/// Apply an explicitly user-approved remote `ApprovalRequired` field change to `merged`,
+/// strictly preserving any local nested `DeviceOnly` subfields (such as `ssh.private_key_path`).
 pub fn apply_approved_change(merged: &mut Map<String, Value>, approval: &PendingFieldApproval) {
+    if classify_connection_field(&approval.field) == FieldApprovalClass::DeviceOnly {
+        return;
+    }
     match &approval.remote_value {
         Some(v) => {
-            merged.insert(approval.field.clone(), v.clone());
+            let preserved = apply_remote_preserving_device_only(merged.get(&approval.field), v);
+            merged.insert(approval.field.clone(), preserved);
         }
         None => {
             merged.remove(&approval.field);
@@ -316,23 +383,34 @@ pub fn apply_approved_change(merged: &mut Map<String, Value>, approval: &Pending
     }
 }
 
-/// Apply an explicit user conflict resolution (`KeepMine` / `KeepTheirs`) to `merged`.
+/// Apply an explicit user conflict resolution (`KeepMine` / `KeepTheirs`) to `merged`,
+/// strictly preserving any local nested `DeviceOnly` subfields on `KeepTheirs`.
 pub fn apply_conflict_resolution(
     merged: &mut Map<String, Value>,
     conflict: &FieldConflict,
     resolution: ConflictResolution,
 ) {
-    let chosen = match resolution {
-        ConflictResolution::KeepMine => &conflict.local_value,
-        ConflictResolution::KeepTheirs => &conflict.remote_value,
-    };
-    match chosen {
-        Some(v) => {
-            merged.insert(conflict.field.clone(), v.clone());
-        }
-        None => {
-            merged.remove(&conflict.field);
-        }
+    if classify_connection_field(&conflict.field) == FieldApprovalClass::DeviceOnly {
+        return;
+    }
+    match resolution {
+        ConflictResolution::KeepMine => match &conflict.local_value {
+            Some(v) => {
+                merged.insert(conflict.field.clone(), v.clone());
+            }
+            None => {
+                merged.remove(&conflict.field);
+            }
+        },
+        ConflictResolution::KeepTheirs => match &conflict.remote_value {
+            Some(v) => {
+                let preserved = apply_remote_preserving_device_only(merged.get(&conflict.field), v);
+                merged.insert(conflict.field.clone(), preserved);
+            }
+            None => {
+                merged.remove(&conflict.field);
+            }
+        },
     }
 }
 

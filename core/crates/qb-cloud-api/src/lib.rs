@@ -105,6 +105,12 @@ impl ServerOrigin {
                 "server origin must use https:// (or http:// on loopback for local development)",
             ));
         }
+        if parsed.port() == Some(0) {
+            return Err(QbError::new(
+                ErrorCode::InvalidOrigin,
+                "server origin port must be in 1..=65535",
+            ));
+        }
         let canonical = match parsed.port() {
             Some(port) => format!("{scheme_low}://{host_low}:{port}"),
             None => format!("{scheme_low}://{host_low}"),
@@ -387,8 +393,23 @@ impl CloudClient {
         bearer: &str,
         if_none_match: Option<&str>,
     ) -> QbResult<Option<(SyncScopesResponse, Option<String>)>> {
+        self.list_sync_scopes_with_dpop(bearer, None, if_none_match)
+            .await
+    }
+
+    /// Fetch readable scopes with optional Ed25519 DPoP proof so per-device `stopped` status
+    /// is scoped accurately to the calling device, returning `Ok(None)` on `304 Not Modified`.
+    pub async fn list_sync_scopes_with_dpop(
+        &self,
+        bearer: &str,
+        dpop_proof: Option<&str>,
+        if_none_match: Option<&str>,
+    ) -> QbResult<Option<(SyncScopesResponse, Option<String>)>> {
         let url = format!("{}/v2/sync/scopes", self.origin.as_str());
         let mut req = self.http.get(url).bearer_auth(bearer);
+        if let Some(dpop) = dpop_proof {
+            req = req.header("DPoP", dpop);
+        }
         if let Some(etag) = if_none_match {
             req = req.header("If-None-Match", etag);
         }

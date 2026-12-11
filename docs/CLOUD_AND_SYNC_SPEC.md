@@ -1,7 +1,7 @@
 # QryBase — Cloud Backend (`qrybase-cloud`) & Suite `qb1` E2EE Specification
 
 - **Service Name:** `qrybase-cloud` (`cloud/` directory)
-- **Tech Stack:** Go 1.24+ · PostgreSQL 18 (native `uuidv7()`, JSONB, advisory/row locks) · Single Multi-Arch OCI Image
+- **Tech Stack:** Go 1.26+ · PostgreSQL 18 (native `uuidv7()`, JSONB, advisory/row locks) · Single Multi-Arch OCI Image
 - **Hosted Default (PixelHaven Paid Cloud):** `https://api.qrybase.dev/v2` · `https://account.qrybase.dev` · `https://share.qrybase.dev` · `https://updates.qrybase.dev`
 - **Self-Hosted Open-Source Mode:** `PROFILE=selfhosted` — zero calls to `*.qrybase.dev`, fully air-gappable, customer's own OIDC/SAML IdP.
 
@@ -52,13 +52,13 @@ All responses use `application/json`; all errors follow **RFC 9457 Problem Detai
 - `GET /v2/sync/scopes` — Lists caller's readable scopes (`personal`, `history`, `team:<id>`), role, `epoch`, `horizon` (highest revision), payload limits, poll interval (default `60s`), idempotency retention (`24h`), and policies (`passwordSync`, `historySync`). Returns `ETag` + `304 Not Modified` when idle.
 - `GET /v2/sync/scopes/{scope}/changes?cursor=&limit=` — Without cursor: paged consistent snapshot up to high-water mark; with opaque cursor: monotonic revision delta including tombstones. Expired/wrong-epoch cursor returns `422 cursor_expired` to trigger snapshot + epoch refill.
 - `POST /v2/sync/scopes/{scope}/changes` — Requires **`Idempotency-Key`** header + **DPoP proof** (Ed25519 device signing key `DSK`). Accepts up to **500 changes**, max **256 KiB/record**, max **4 MiB/body**. Each item `{kind, record_id, op: "patch"|"delete", base_version, patch}` applies RFC 7396 merge patch only when `base_version` equals stored version, answering per-item `applied | conflict | rejected` (`secret_key`, `too_large`, `bad_kind`, `policy`, `create_only`).
-- `PUT /v2/sync/scopes/{team}/stopped` · `DELETE /v2/sync/scopes/{team}/stopped` — Report/clear device key-verification stop state.
+- `PUT /v2/sync/scopes/{team_id}/stopped` · `DELETE /v2/sync/scopes/{team_id}/stopped` — Report/clear device key-verification stop state.
 - `DELETE /v2/sync/key-device` — Revoke current key device on explicit Sign Out.
 
 ### 2.4 Teams & Team Library (`/v2/teams`)
-- `GET /v2/teams` · `GET /v2/teams/{team_id}` · `GET /v2/teams/{team_id}/seats`
+- `GET/POST /v2/teams` · `GET /v2/teams/{team_id}` · `GET /v2/teams/{team_id}/seats`
 - `GET/PATCH/DELETE /v2/teams/{team_id}/members/{member_id}` (role/seat management; role changes & removals require portal step-up `max_age=0`)
-- `GET/POST/DELETE /v2/teams/{team_id}/invitations` · `POST .../resend`
+- `GET/POST /v2/teams/{team_id}/invitations` · `DELETE /v2/teams/{team_id}/invitations/{invitation_id}` · `POST /v2/teams/{team_id}/invitations/{invitation_id}/resend`
 - Team records sync directly through `/v2/sync/scopes/team:{team_id}/changes` (connections, folders, saved queries, team `secret_envelope`).
 
 ### 2.5 Hosted Share Links (`/v2/shares` & `/v2/shared`)
@@ -74,7 +74,7 @@ All responses use `application/json`; all errors follow **RFC 9457 Problem Detai
 
 ---
 
-## 3. Suite `qb1` Zero-Knowledge E2EE Cryptography (`core/crates/keys`)
+## 3. Suite `qb1` Zero-Knowledge E2EE Cryptography (`core/crates/qb-keys`)
 
 QryBase's E2EE model follows the battle-tested 1Password / Bitwarden vault model + Matrix SAS device verification—zero custom primitives, 100% standard constructions over `aws-lc-rs`:
 

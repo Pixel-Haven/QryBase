@@ -39,9 +39,14 @@ private struct QryBaseWindowRoot: View {
             set: { next in
                 if next == nil {
                     state.showDeepLinkApprovalModal = false
+                    state.pendingDeepLink = nil
                     state.showRawSQLSafeModeModal = false
+                    state.pendingRawSQL = ""
+                    state.pendingRawSafeMode = nil
                     state.showCommitPreviewModal = false
+                    state.previewPlan = nil
                     state.showPasswordPromptModal = false
+                    state.passwordPromptConnection = nil
                     state.showInsertRowModal = false
                     state.showOpenAnythingModal = false
                     state.showOpenDatabaseModal = false
@@ -121,12 +126,18 @@ private struct QryBaseCommands: Commands {
                 .keyboardShortcut("z", modifiers: [.shift, .option, .command])
                 .disabled(!(state?.canRedo ?? false))
             Divider()
-            Button("Run Current Query") { state?.runFirstStatementSQL() }
-                .keyboardShortcut(.return, modifiers: .command)
-                .disabled(state?.activeConnection == nil)
-            Button("Run All Statements") { state?.runCurrentSQL() }
-                .keyboardShortcut(.return, modifiers: [.shift, .command])
-                .disabled(state?.activeConnection == nil)
+            Button("Run Current Query") {
+                ensureSQLTabVisible()
+                state?.runFirstStatementSQL()
+            }
+            .keyboardShortcut(.return, modifiers: .command)
+            .disabled(state?.activeConnection == nil)
+            Button("Run All Statements") {
+                ensureSQLTabVisible()
+                state?.runCurrentSQL()
+            }
+            .keyboardShortcut(.return, modifiers: [.shift, .command])
+            .disabled(state?.activeConnection == nil)
             Button("Beautify SQL") { state?.beautifyCurrentSQL() }
                 .keyboardShortcut("i", modifiers: .command)
                 .disabled(state?.activeConnection == nil)
@@ -153,6 +164,20 @@ private struct QryBaseCommands: Commands {
             Button("Back to Connection Manager") { state?.closeActiveSession() }
                 .keyboardShortcut("k", modifiers: [.shift, .command])
                 .disabled(state?.activeConnection == nil)
+        }
+    }
+
+    @MainActor
+    private func ensureSQLTabVisible() {
+        guard let state else { return }
+        if let active = state.tabs.first(where: { $0.id == state.activeTabID }),
+           case .sqlEditor = active.kind {
+            return
+        }
+        if let existingSQL = state.tabs.first(where: { $0.kind == .sqlEditor }) {
+            state.activeTabID = existingSQL.id
+        } else {
+            state.openSqlTab()
         }
     }
 }

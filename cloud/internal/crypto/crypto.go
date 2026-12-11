@@ -66,10 +66,22 @@ func JWKThumbprint(pub ed25519.PublicKey) string {
 
 // JWSHeader is the protected header of a compact Ed25519 JWS.
 type JWSHeader struct {
-	Alg string            `json:"alg"`
-	Typ string            `json:"typ"`
-	Kid string            `json:"kid,omitempty"`
-	Jwk *Ed25519PublicJWK `json:"jwk,omitempty"`
+	Alg  string            `json:"alg"`
+	Typ  string            `json:"typ"`
+	Kid  string            `json:"kid,omitempty"`
+	Jwk  *Ed25519PublicJWK `json:"jwk,omitempty"`
+	Crit []string          `json:"crit,omitempty"`
+}
+
+func rejectCriticalHeader(hdrBytes []byte) error {
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(hdrBytes, &raw); err != nil {
+		return fmt.Errorf("parse JWS header object: %w", err)
+	}
+	if _, hasCrit := raw["crit"]; hasCrit {
+		return errors.New("unsupported JWS critical header parameter 'crit'")
+	}
+	return nil
 }
 
 // SignEdDSA creates a compact JWS (`header.payload.signature`) signed with Ed25519.
@@ -115,6 +127,9 @@ func VerifyEdDSA(token string, pub ed25519.PublicKey, expectedTyp string, dst an
 	hdrBytes, err := strict.DecodeString(parts[0])
 	if err != nil {
 		return JWSHeader{}, fmt.Errorf("decode JWS header: %w", err)
+	}
+	if err := rejectCriticalHeader(hdrBytes); err != nil {
+		return JWSHeader{}, err
 	}
 	var hdr JWSHeader
 	if err := json.Unmarshal(hdrBytes, &hdr); err != nil {
@@ -225,6 +240,9 @@ func VerifyDPoP(proof, expectedMethod, expectedHTU, accessToken string, now time
 	hdrBytes, err := strict.DecodeString(parts[0])
 	if err != nil {
 		return nil, DPoPClaims{}, fmt.Errorf("decode DPoP header: %w", err)
+	}
+	if err := rejectCriticalHeader(hdrBytes); err != nil {
+		return nil, DPoPClaims{}, err
 	}
 	var hdr JWSHeader
 	if err := json.Unmarshal(hdrBytes, &hdr); err != nil {

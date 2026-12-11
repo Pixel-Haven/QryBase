@@ -39,7 +39,7 @@ pub fn import_connection_url(raw: &str, name: Option<&str>) -> QbResult<Connecti
         }
     };
 
-    let rest = rest.split_once('#').map_or(rest, |(r, _)| r);
+    let (rest, frag) = rest.split_once('#').unwrap_or((rest, ""));
 
     if matches!(engine, EngineKind::Sqlite | EngineKind::Duckdb) {
         let path = percent_decode(rest.split('?').next().unwrap_or(rest));
@@ -74,9 +74,9 @@ pub fn import_connection_url(raw: &str, name: Option<&str>) -> QbResult<Connecti
 
     let (before_query, query) = rest.split_once('?').unwrap_or((rest, ""));
     let (authority, db_part) = before_query.split_once('/').unwrap_or((before_query, ""));
-    // Guard against unencoded `/` in a password leaking secret text into `database`
-    // (e.g. `postgres://alice:my/pw@host/db` puts `@host/db` inside `db_part`!).
-    if db_part.contains('@') {
+    // Guard against unencoded `/`, `?`, or `#` in a password leaking secret text into `database`,
+    // `query`, or `fragment` (e.g. `postgres://alice:my#pw@host/db`).
+    if db_part.contains('@') || query.contains('@') || frag.contains('@') {
         return Err(QbError::new(
             ErrorCode::InvalidArgument,
             "malformed connection URL: percent-encode reserved characters ('/', '?', '#', '@') in credentials",
@@ -86,7 +86,9 @@ pub fn import_connection_url(raw: &str, name: Option<&str>) -> QbResult<Connecti
         Some((u, h)) => (Some(u), h),
         None => (None, authority),
     };
-    let username = userinfo.map(|u| percent_decode(u.split(':').next().unwrap_or(u)));
+    let username = userinfo
+        .map(|u| percent_decode(u.split(':').next().unwrap_or(u)))
+        .filter(|s| !s.is_empty());
     let (host, port) = parse_host_port(hostport, engine.default_port())?;
     if host.trim().is_empty() {
         return Err(QbError::new(
@@ -107,20 +109,37 @@ pub fn import_connection_url(raw: &str, name: Option<&str>) -> QbResult<Connecti
         })
         .map(|(_, v)| percent_decode(v).trim().to_ascii_lowercase());
     let tls_mode = match tls_param.as_deref() {
-        Some("verify-full" | "verify_full" | "verify_identity") => TlsMode::VerifyFull,
+        Some("verify-full" | "verify_full" | "verify_identity" | "strict") => TlsMode::VerifyFull,
         Some("verify-ca" | "verify_ca") => TlsMode::VerifyCa,
-        Some("require" | "required" | "true" | "1") => TlsMode::Require,
+        Some(
+            "require" | "required" | "mandatory" | "skip-verify" | "skip_verify" | "true" | "1",
+        ) => TlsMode::Require,
         Some("disable" | "disabled" | "false" | "0" | "none") => TlsMode::Disable,
         Some("prefer" | "preferred" | "allow") => TlsMode::Prefer,
-        _ if matches!(
-            scheme_low.as_str(),
-            "rediss" | "clickhouses" | "mongodb+srv"
-        ) =>
-        {
-            TlsMode::VerifyFull
+        None | Some("") => {
+            if matches!(
+                scheme_low.as_str(),
+                "rediss" | "clickhouses" | "mongodb+srv"
+            ) {
+                TlsMode::VerifyFull
+            } else {
+                TlsMode::Prefer
+            }
         }
-        _ => TlsMode::Prefer,
+        Some(other) => {
+            return Err(QbError::new(
+                ErrorCode::InvalidArgument,
+                format!("unsupported TLS mode '{other}' in connection URL"),
+            ));
+        }
     };
+
+    let tls_ca_path = query
+        .split('&')
+        .filter_map(|pair| pair.split_once('='))
+        .find(|(k, _)| k.eq_ignore_ascii_case("sslrootcert"))
+        .map(|(_, v)| percent_decode(v).trim().to_owned())
+        .filter(|s| !s.is_empty());
 
     let environment =
         if host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1" || host == "::1" {
@@ -150,7 +169,7 @@ pub fn import_connection_url(raw: &str, name: Option<&str>) -> QbResult<Connecti
         username,
         file_path: None,
         tls_mode,
-        tls_ca_path: None,
+        tls_ca_path,
         ssh: None,
         safe_mode: match environment {
             EnvironmentKind::Production => SafeModeLevel::Guarded,
@@ -216,7 +235,8 @@ pub fn import_tableplus_plist_xml(xml: &str) -> QbResult<Vec<ConnectionConfig>> 
         let file_path = if matches!(engine, EngineKind::Sqlite | EngineKind::Duckdb) {
             pairs
                 .get("DatabasePath")
-                .or_else(|| pairs.get("DatabaseName"))
+                .filter(|s| !s.is_empty())
+                .or_else(|| pairs.get("DatabaseName").filter(|s| !s.is_empty()))
                 .cloned()
         } else {
             None
@@ -257,7 +277,8 @@ pub fn import_tableplus_plist_xml(xml: &str) -> QbResult<Vec<ConnectionConfig>> 
 
         let tls_mode = match pairs
             .get("TlsMode")
-            .or_else(|| pairs.get("TlsKeyName"))
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| pairs.get("TlsKeyName").filter(|s| !s.trim().is_empty()))
             .map(|v| v.trim().to_ascii_lowercase())
             .as_deref()
         {
@@ -345,6 +366,129 @@ fn parse_next_plist_value(input: &str) -> Option<(PlistValue, &str)> {
     parse_plist_value_depth(input, 0)
 }
 
+enum XmlSpecial<'a> {
+    NotSpecial,
+    Skipped(&'a str),
+    Unterminated,
+}
+
+fn skip_xml_special(input: &str) -> XmlSpecial<'_> {
+    if let Some(after) = input.strip_prefix("<!--") {
+        return match after.find("-->") {
+            Some(end) => XmlSpecial::Skipped(&after[end + 3..]),
+            None => XmlSpecial::Unterminated,
+        };
+    }
+    if let Some(after) = input.strip_prefix("<![CDATA[") {
+        return match after.find("]]>") {
+            Some(end) => XmlSpecial::Skipped(&after[end + 3..]),
+            None => XmlSpecial::Unterminated,
+        };
+    }
+    if let Some(after) = input.strip_prefix("<?") {
+        return match after.find("?>") {
+            Some(end) => XmlSpecial::Skipped(&after[end + 2..]),
+            None => XmlSpecial::Unterminated,
+        };
+    }
+    if input.starts_with("<!") {
+        // Handle `<!DOCTYPE ... [ ... ]>` internal subsets safely.
+        let bytes = input.as_bytes();
+        let mut i = 2usize;
+        let mut bracket_depth = 0usize;
+        let mut quote: Option<u8> = None;
+        while i < bytes.len() {
+            let b = bytes[i];
+            if let Some(q) = quote {
+                if b == q {
+                    quote = None;
+                }
+            } else {
+                match b {
+                    b'"' | b'\'' => quote = Some(b),
+                    b'[' => bracket_depth += 1,
+                    b']' => bracket_depth = bracket_depth.saturating_sub(1),
+                    b'>' if bracket_depth == 0 => return XmlSpecial::Skipped(&input[i + 1..]),
+                    _ => {}
+                }
+            }
+            i += 1;
+        }
+        return XmlSpecial::Unterminated;
+    }
+    XmlSpecial::NotSpecial
+}
+
+/// Parse an XML start or self-closing tag at `input` (which starts with `<`), returning
+/// `(tag_name, is_self_closing, remaining_input)`.
+fn parse_xml_start_tag(input: &str) -> Option<(&str, bool, &str)> {
+    let body = input.strip_prefix('<')?;
+    let bytes = body.as_bytes();
+    let mut i = 0usize;
+    let mut quote: Option<u8> = None;
+    let mut gt_idx = None;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = quote {
+            if b == q {
+                quote = None;
+            }
+        } else if b == b'"' || b == b'\'' {
+            quote = Some(b);
+        } else if b == b'>' {
+            gt_idx = Some(i);
+            break;
+        }
+        i += 1;
+    }
+    let gt = gt_idx?;
+    let inside = body[..gt].trim();
+    let (head, self_closing) = match inside.strip_suffix('/') {
+        Some(h) => (h.trim(), true),
+        None => (inside, false),
+    };
+    let name_end = head
+        .find(|c: char| c.is_ascii_whitespace())
+        .unwrap_or(head.len());
+    let name = &head[..name_end];
+    if name.is_empty() {
+        return None;
+    }
+    Some((name, self_closing, &body[gt + 1..]))
+}
+
+fn strip_xml_close_tag<'a>(input: &'a str, tag: &str) -> Option<&'a str> {
+    let rest = input.strip_prefix("</")?;
+    let gt = rest.find('>')?;
+    if rest[..gt].trim() == tag {
+        Some(&rest[gt + 1..])
+    } else {
+        None
+    }
+}
+
+fn find_xml_close_tag(input: &str, tag: &str) -> Option<(usize, usize)> {
+    let mut offset = 0usize;
+    while let Some(pos) = input[offset..].find("</") {
+        let abs = offset + pos;
+        let after = &input[abs + 2..];
+        let trimmed_start = after.trim_start_matches(|c: char| c.is_ascii_whitespace());
+        let ws_leading = after.len() - trimmed_start.len();
+        if let Some(after_tag) = trimmed_start.strip_prefix(tag) {
+            let after_ws = after_tag.trim_start_matches(|c: char| c.is_ascii_whitespace());
+            let ws_trailing = after_tag.len() - after_ws.len();
+            if after_ws.starts_with('>') {
+                let close_end = abs + 2 + ws_leading + tag.len() + ws_trailing + 1;
+                return Some((abs, close_end));
+            }
+            offset = abs + 2 + ws_leading + tag.len() + ws_trailing;
+        } else {
+            offset = abs + 2 + ws_leading;
+        }
+    }
+    None
+}
+
 fn parse_plist_value_depth(mut input: &str, depth: usize) -> Option<(PlistValue, &str)> {
     if depth > 64 {
         return None;
@@ -352,107 +496,126 @@ fn parse_plist_value_depth(mut input: &str, depth: usize) -> Option<(PlistValue,
     loop {
         let lt = input.find('<')?;
         input = &input[lt..];
-        if input.starts_with("<?") || input.starts_with("<!") {
-            let gt = input.find('>')?;
-            input = &input[gt + 1..];
-            continue;
+        match skip_xml_special(input) {
+            XmlSpecial::Skipped(after) => {
+                input = after;
+                continue;
+            }
+            XmlSpecial::Unterminated => return None,
+            XmlSpecial::NotSpecial => {}
         }
-        if input.starts_with("<plist") || input.starts_with("</plist") {
-            let gt = input.find('>')?;
-            input = &input[gt + 1..];
+        if let Some(after) = strip_xml_close_tag(input, "plist") {
+            input = after;
             continue;
         }
         if input.starts_with("</") {
             return None;
         }
-        if let Some(after) = input.strip_prefix("<dict/>") {
-            return Some((PlistValue::Dict(std::collections::BTreeMap::new()), after));
-        }
-        if let Some(mut rest) = input.strip_prefix("<dict>") {
-            let mut map = std::collections::BTreeMap::new();
-            loop {
-                let lt2 = rest.find('<')?;
-                rest = &rest[lt2..];
-                if let Some(after_close) = rest.strip_prefix("</dict>") {
-                    return Some((PlistValue::Dict(map), after_close));
+        let (tag, self_closing, after_open) = parse_xml_start_tag(input)?;
+        match tag {
+            "plist" => {
+                input = after_open;
+                continue;
+            }
+            "dict" => {
+                if self_closing {
+                    return Some((
+                        PlistValue::Dict(std::collections::BTreeMap::new()),
+                        after_open,
+                    ));
                 }
-                if let Some(after_k) = rest.strip_prefix("<key>") {
-                    let k_end = after_k.find("</key>")?;
-                    let key = unescape_xml(&after_k[..k_end]);
-                    rest = &after_k[k_end + 6..];
-                    let (val, next_rest) = parse_plist_value_depth(rest, depth + 1)?;
-                    map.insert(key, val);
+                let mut map = std::collections::BTreeMap::new();
+                let mut rest = after_open;
+                loop {
+                    let lt2 = rest.find('<')?;
+                    rest = &rest[lt2..];
+                    match skip_xml_special(rest) {
+                        XmlSpecial::Skipped(after_special) => {
+                            rest = after_special;
+                            continue;
+                        }
+                        XmlSpecial::Unterminated => return None,
+                        XmlSpecial::NotSpecial => {}
+                    }
+                    if let Some(after_close) = strip_xml_close_tag(rest, "dict") {
+                        return Some((PlistValue::Dict(map), after_close));
+                    }
+                    if let Some(("key", key_self_closing, after_k)) = parse_xml_start_tag(rest) {
+                        let (key, next_after_key) = if key_self_closing {
+                            (String::new(), after_k)
+                        } else {
+                            let (k_end, k_after) = find_xml_close_tag(after_k, "key")?;
+                            (unescape_xml(&after_k[..k_end]), &after_k[k_after..])
+                        };
+                        let (val, next_rest) = parse_plist_value_depth(next_after_key, depth + 1)?;
+                        map.insert(key, val);
+                        rest = next_rest;
+                    } else if rest.starts_with("</") {
+                        return None;
+                    } else {
+                        let (_, _, after_unknown) = parse_xml_start_tag(rest)?;
+                        rest = after_unknown;
+                    }
+                }
+            }
+            "array" => {
+                if self_closing {
+                    return Some((PlistValue::Array(Vec::new()), after_open));
+                }
+                let mut items = Vec::new();
+                let mut rest = after_open;
+                loop {
+                    let lt2 = rest.find('<')?;
+                    rest = &rest[lt2..];
+                    match skip_xml_special(rest) {
+                        XmlSpecial::Skipped(after_special) => {
+                            rest = after_special;
+                            continue;
+                        }
+                        XmlSpecial::Unterminated => return None,
+                        XmlSpecial::NotSpecial => {}
+                    }
+                    if let Some(after_close) = strip_xml_close_tag(rest, "array") {
+                        return Some((PlistValue::Array(items), after_close));
+                    }
+                    let (item, next_rest) = parse_plist_value_depth(rest, depth + 1)?;
+                    items.push(item);
                     rest = next_rest;
+                }
+            }
+            "string" => {
+                if self_closing {
+                    return Some((PlistValue::Scalar(String::new()), after_open));
+                }
+                let (end, after_close) = find_xml_close_tag(after_open, "string")?;
+                return Some((
+                    PlistValue::Scalar(unescape_xml(&after_open[..end])),
+                    &after_open[after_close..],
+                ));
+            }
+            "integer" | "real" | "date" | "data" => {
+                if self_closing {
+                    return Some((PlistValue::Scalar(String::new()), after_open));
+                }
+                let (end, after_close) = find_xml_close_tag(after_open, tag)?;
+                return Some((
+                    PlistValue::Scalar(after_open[..end].trim().to_owned()),
+                    &after_open[after_close..],
+                ));
+            }
+            "true" | "false" => {
+                let rest = if self_closing {
+                    after_open
                 } else {
-                    // Skip unexpected tag inside dict safely.
-                    let gt = rest.find('>')?;
-                    rest = &rest[gt + 1..];
-                }
+                    let (_, after_close) = find_xml_close_tag(after_open, tag)?;
+                    &after_open[after_close..]
+                };
+                return Some((PlistValue::Scalar(tag.to_owned()), rest));
+            }
+            _ => {
+                input = after_open;
             }
         }
-        if let Some(after) = input.strip_prefix("<array/>") {
-            return Some((PlistValue::Array(Vec::new()), after));
-        }
-        if let Some(mut rest) = input.strip_prefix("<array>") {
-            let mut items = Vec::new();
-            loop {
-                let lt2 = rest.find('<')?;
-                rest = &rest[lt2..];
-                if let Some(after_close) = rest.strip_prefix("</array>") {
-                    return Some((PlistValue::Array(items), after_close));
-                }
-                let (item, next_rest) = parse_plist_value_depth(rest, depth + 1)?;
-                items.push(item);
-                rest = next_rest;
-            }
-        }
-        if let Some(after) = input.strip_prefix("<string/>") {
-            return Some((PlistValue::Scalar(String::new()), after));
-        }
-        if let Some(after) = input.strip_prefix("<string>") {
-            let end = after.find("</string>")?;
-            return Some((
-                PlistValue::Scalar(unescape_xml(&after[..end])),
-                &after[end + 9..],
-            ));
-        }
-        if let Some(after) = input.strip_prefix("<integer>") {
-            let end = after.find("</integer>")?;
-            return Some((
-                PlistValue::Scalar(after[..end].trim().to_owned()),
-                &after[end + 10..],
-            ));
-        }
-        if let Some(after) = input.strip_prefix("<real>") {
-            let end = after.find("</real>")?;
-            return Some((
-                PlistValue::Scalar(after[..end].trim().to_owned()),
-                &after[end + 7..],
-            ));
-        }
-        if let Some(after) = input.strip_prefix("<date>") {
-            let end = after.find("</date>")?;
-            return Some((
-                PlistValue::Scalar(after[..end].trim().to_owned()),
-                &after[end + 7..],
-            ));
-        }
-        if let Some(after) = input.strip_prefix("<data>") {
-            let end = after.find("</data>")?;
-            return Some((
-                PlistValue::Scalar(after[..end].trim().to_owned()),
-                &after[end + 7..],
-            ));
-        }
-        if let Some(after) = input.strip_prefix("<true/>") {
-            return Some((PlistValue::Scalar("true".to_owned()), after));
-        }
-        if let Some(after) = input.strip_prefix("<false/>") {
-            return Some((PlistValue::Scalar("false".to_owned()), after));
-        }
-        // Skip unknown tag cleanly.
-        let gt = input.find('>')?;
-        input = &input[gt + 1..];
     }
 }
 
@@ -502,7 +665,13 @@ fn unescape_xml(s: &str) -> String {
     while let Some(amp) = rest.find('&') {
         out.push_str(&rest[..amp]);
         let after_amp = &rest[amp + 1..];
-        if let Some(semi) = after_amp.find(';') {
+        // Bound semicolon search to 16 bytes (covers all named & Unicode numeric entities in O(1)).
+        if let Some(semi) = after_amp
+            .as_bytes()
+            .iter()
+            .take(16)
+            .position(|&b| b == b';')
+        {
             let entity = &after_amp[..semi];
             let decoded = match entity {
                 "lt" => Some('<'),
@@ -511,12 +680,22 @@ fn unescape_xml(s: &str) -> String {
                 "apos" => Some('\''),
                 "amp" => Some('&'),
                 num if num.starts_with("#x") || num.starts_with("#X") => {
-                    u32::from_str_radix(&num[2..], 16)
-                        .ok()
-                        .and_then(char::from_u32)
+                    let digits = &num[2..];
+                    if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+                        u32::from_str_radix(digits, 16)
+                            .ok()
+                            .and_then(char::from_u32)
+                    } else {
+                        None
+                    }
                 }
                 num if num.starts_with('#') => {
-                    num[1..].parse::<u32>().ok().and_then(char::from_u32)
+                    let digits = &num[1..];
+                    if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
+                        digits.parse::<u32>().ok().and_then(char::from_u32)
+                    } else {
+                        None
+                    }
                 }
                 _ => None,
             };
@@ -540,6 +719,8 @@ fn percent_decode(raw: &str) -> String {
     while i < bytes.len() {
         if bytes[i] == b'%'
             && i + 2 < bytes.len()
+            && bytes[i + 1].is_ascii_hexdigit()
+            && bytes[i + 2].is_ascii_hexdigit()
             && let Ok(hex) = core::str::from_utf8(&bytes[i + 1..i + 3])
             && let Ok(val) = u8::from_str_radix(hex, 16)
         {

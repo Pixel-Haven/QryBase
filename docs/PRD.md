@@ -56,7 +56,7 @@ Every platform ships a **100% native UI** backed by the single clean-room **`qry
 | **macOS** | macOS 14+ (Apple Silicon & Intel) | Swift 6 / AppKit (`NSTableView`/Metal Grid) + SwiftUI | UniFFI + C Grid ABI (`XCFramework`) | Direct DMG (Sparkle), Homebrew Cask (`qrybase`), GitHub Releases |
 | **iOS & iPadOS** | iOS / iPadOS 18+ | Swift 6 / SwiftUI + Widgets + Live Activities | UniFFI + C Grid ABI (`XCFramework`) | Apple App Store |
 | **Linux** | Modern GNOME / Freedesktop (x64 & arm64) | Rust / GTK 4 + libadwaita | Direct Cargo crate linking | Flatpak (Flathub), `.deb` / APT, `.rpm` / COPR, AppImage |
-| **Windows** | Windows 10 1903+ / Windows 11 (x64 & arm64) | C# / WinUI 3 (Native AOT) + Direct2D Grid/Editor | UniFFI + C Grid ABI (`qrybase_ffi.dll`) | Signed MSIX (App Installer), Winget, Microsoft Store |
+| **Windows** | Windows 10 1903+ / Windows 11 (x64 & arm64) | C# / WinUI 3 (Native AOT) + Direct2D Grid/Editor | UniFFI + C Grid ABI (`qb_ffi.dll`) | Signed MSIX (App Installer), Winget, Microsoft Store |
 
 ---
 

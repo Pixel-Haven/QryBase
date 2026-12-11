@@ -64,6 +64,7 @@ public struct SavedConnectionItem: Identifiable, Hashable, Codable, Sendable {
     public var sqlitePath: String?
     public var safeMode: String
     public var tlsMode: String
+    public var tlsCaPath: String?
 
     public var engineColor: Color { Color(hex: engineColorHex) }
 
@@ -82,7 +83,8 @@ public struct SavedConnectionItem: Identifiable, Hashable, Codable, Sendable {
         database: String = "billing",
         sqlitePath: String? = nil,
         safeMode: String = "alert",
-        tlsMode: String? = nil
+        tlsMode: String? = nil,
+        tlsCaPath: String? = nil
     ) {
         self.id = id
         self.name = name
@@ -99,11 +101,12 @@ public struct SavedConnectionItem: Identifiable, Hashable, Codable, Sendable {
         self.sqlitePath = sqlitePath
         self.safeMode = safeMode
         self.tlsMode = tlsMode ?? (engine == .postgres ? "prefer" : "disable")
+        self.tlsCaPath = tlsCaPath
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, name, engine, engineBadge, engineColorHex, dialect, environment, subtitle
-        case host, port, username, database, sqlitePath, safeMode, tlsMode
+        case host, port, username, database, sqlitePath, safeMode, tlsMode, tlsCaPath
     }
 
     public init(from decoder: Decoder) throws {
@@ -123,6 +126,7 @@ public struct SavedConnectionItem: Identifiable, Hashable, Codable, Sendable {
         self.sqlitePath = try c.decodeIfPresent(String.self, forKey: .sqlitePath)
         self.safeMode = try c.decode(String.self, forKey: .safeMode)
         self.tlsMode = try c.decodeIfPresent(String.self, forKey: .tlsMode) ?? (self.engine == .postgres ? "prefer" : "disable")
+        self.tlsCaPath = try c.decodeIfPresent(String.self, forKey: .tlsCaPath)
     }
 }
 
@@ -144,7 +148,7 @@ public struct SavedQueryItem: Identifiable, Codable, Hashable, Sendable {
 }
 
 public enum WorkspaceTabKind: Equatable, Sendable {
-    case tableData(table: String)
+    case tableData(schema: String, table: String)
     case sqlEditor
 }
 
@@ -261,6 +265,7 @@ public final class QryBaseAppState: ObservableObject {
     @Published public var schema: CoreSchemaInfo?
     @Published public var expandedTables: Set<String> = ["orders"]
     @Published public var activeTable: String? = nil
+    @Published public var activeTableSchema: String = ""
 
     @Published public var showLeftSidebar: Bool = true
     @Published public var showRightInspector: Bool = true
@@ -273,6 +278,7 @@ public final class QryBaseAppState: ObservableObject {
     @Published public var filterColumn: String = ""
     @Published public var filterOp: FilterOperatorChoice = .contains
     @Published public var filterValue: String = ""
+    @Published public private(set) var hasAppliedFilter: Bool = false
     @Published public var sortColumn: String? = nil
     @Published public var sortDescending: Bool = false
     @Published public var pageSize: Int = 100
@@ -291,10 +297,25 @@ public final class QryBaseAppState: ObservableObject {
     @Published public var lastResultHandle: UInt64 = 0 {
         didSet { rawResultHandle = lastResultHandle }
     }
+    // Isolated SQL Editor Result Buffer (never cross-contaminates table data tabs)
+    @Published public var sqlColumns: [CoreColumnMeta] = []
+    @Published public var sqlRows: [[CoreViewportCell]] = []
+    @Published public var sqlSelectedRowIndex: Int?
+    @Published public var sqlExecutionMs: UInt64 = 0
+    @Published public var sqlResultHandle: UInt64 = 0 {
+        didSet { rawSqlResultHandle = sqlResultHandle }
+    }
+    public var activeIsSqlTab: Bool {
+        if let tab = tabs.first(where: { $0.id == activeTabID }), case .sqlEditor = tab.kind {
+            return true
+        }
+        return false
+    }
     @Published public var pendingCount: Int = 0
     @Published public var canUndo: Bool = false
     @Published public var canRedo: Bool = false
     @Published public var stagedCells: [StagedCellKey: String] = [:]
+    @Published public var stagedNullCells: Set<StagedCellKey> = []
     @Published public var deletedRowIndices: Set<Int> = []
     @Published public var stagedInsertedRows: [CoreStagedInsertEntry] = []
 
@@ -358,8 +379,12 @@ public final class QryBaseAppState: ObservableObject {
     private let persistenceEnabled: Bool
     nonisolated(unsafe) private var rawSessionHandle: UInt64 = 0
     nonisolated(unsafe) private var rawResultHandle: UInt64 = 0
+    nonisolated(unsafe) private var rawSqlResultHandle: UInt64 = 0
 
     deinit {
+        if rawSqlResultHandle != 0 {
+            QryBaseCore.freeCursor(rawSqlResultHandle)
+        }
         if rawResultHandle != 0 {
             QryBaseCore.freeCursor(rawResultHandle)
         }
@@ -492,6 +517,27 @@ public final class QryBaseAppState: ObservableObject {
         isErrorStatus = true
     }
 
+    private static func parseRedisDBIndex(_ raw: String) -> Int? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if trimmed.hasPrefix("db"), let idx = Int(trimmed.dropFirst(2)), idx >= 0 {
+            return idx
+        }
+        if let idx = Int(trimmed), idx >= 0 {
+            return idx
+        }
+        return nil
+    }
+
+    private static func probeRedisPing(handle: UInt64) throws {
+        let pingRes = try QryBaseCore.executeQuery(handle: handle, sql: "PING", maxRows: 1)
+        defer { QryBaseCore.freeCursor(pingRes.result_handle) }
+        if let page = try? QryBaseCore.fetchViewport(resultHandle: pingRes.result_handle, rowStart: 0, rowCount: 1),
+           let firstText = page.rows.first?.first?.text,
+           firstText.hasPrefix("ERR:") {
+            throw CoreError(message: firstText)
+        }
+    }
+
     // MARK: - Connection Lifecycle
     public func testConnection(_ item: SavedConnectionItem, password: String = "") -> Result<String, Error> {
         do {
@@ -506,7 +552,8 @@ public final class QryBaseAppState: ObservableObject {
                     user: item.username,
                     password: password,
                     database: item.database,
-                    tlsMode: item.tlsMode
+                    tlsMode: item.tlsMode,
+                    caPemPath: item.tlsCaPath ?? ""
                 )
             case .redis:
                 handle = try QryBaseCore.openRedis(
@@ -514,10 +561,23 @@ public final class QryBaseAppState: ObservableObject {
                     port: item.port,
                     username: item.username,
                     password: password,
-                    tlsMode: item.tlsMode
+                    tlsMode: item.tlsMode,
+                    caPemPath: item.tlsCaPath ?? ""
                 )
             }
             defer { QryBaseCore.closeSession(handle) }
+            if item.engine == .redis {
+                try Self.probeRedisPing(handle: handle)
+                if let dbIdx = Self.parseRedisDBIndex(item.database), dbIdx > 0 {
+                    let selRes = try QryBaseCore.executeQuery(handle: handle, sql: "SELECT \(dbIdx)", maxRows: 1)
+                    defer { QryBaseCore.freeCursor(selRes.result_handle) }
+                    if let page = try? QryBaseCore.fetchViewport(resultHandle: selRes.result_handle, rowStart: 0, rowCount: 1),
+                       let firstText = page.rows.first?.first?.text,
+                       firstText.hasPrefix("ERR:") {
+                        throw CoreError(message: firstText)
+                    }
+                }
+            }
             let dbs = try QryBaseCore.listDatabases(handle: handle)
             return .success("Connected successfully (\(dbs.count) database(s) visible)")
         } catch {
@@ -526,8 +586,8 @@ public final class QryBaseAppState: ObservableObject {
     }
 
     public func openConnection(_ item: SavedConnectionItem, password: String = "", seedDemoIfMemory: Bool = true) {
-        closeActiveSession()
         var openedHandle: UInt64 = 0
+        var resolvedRedisDB: String? = nil
         do {
             switch item.engine {
             case .sqlite:
@@ -543,7 +603,8 @@ public final class QryBaseAppState: ObservableObject {
                     user: item.username,
                     password: password,
                     database: item.database,
-                    tlsMode: item.tlsMode
+                    tlsMode: item.tlsMode,
+                    caPemPath: item.tlsCaPath ?? ""
                 )
             case .redis:
                 openedHandle = try QryBaseCore.openRedis(
@@ -551,16 +612,43 @@ public final class QryBaseAppState: ObservableObject {
                     port: item.port,
                     username: item.username,
                     password: password,
-                    tlsMode: item.tlsMode
+                    tlsMode: item.tlsMode,
+                    caPemPath: item.tlsCaPath ?? ""
                 )
+                // Probe with PING so requirepass / ACL errors trigger password prompt immediately.
+                try Self.probeRedisPing(handle: openedHandle)
+                if let dbIdx = Self.parseRedisDBIndex(item.database) {
+                    if dbIdx > 0 {
+                        let selRes = try QryBaseCore.executeQuery(handle: openedHandle, sql: "SELECT \(dbIdx)", maxRows: 1)
+                        defer { QryBaseCore.freeCursor(selRes.result_handle) }
+                        if let page = try? QryBaseCore.fetchViewport(resultHandle: selRes.result_handle, rowStart: 0, rowCount: 1),
+                           let firstText = page.rows.first?.first?.text,
+                           firstText.hasPrefix("ERR:") {
+                            throw CoreError(message: firstText)
+                        }
+                    }
+                    resolvedRedisDB = "db\(dbIdx)"
+                }
             }
 
             let dbList = (try? QryBaseCore.listDatabases(handle: openedHandle)) ?? []
-            let resolvedDatabases = dbList.isEmpty ? [item.database] : dbList.map(\.name)
-            let resolvedActiveDB = dbList.first(where: \.is_default)?.name ?? item.database
+            var resolvedDatabases = dbList.isEmpty ? [item.database] : dbList.map(\.name)
+            let resolvedActiveDB: String
+            if let rdb = resolvedRedisDB {
+                resolvedActiveDB = rdb
+                if !resolvedDatabases.contains(rdb) {
+                    resolvedDatabases.append(rdb)
+                }
+            } else {
+                resolvedActiveDB = dbList.first(where: \.is_default)?.name ?? item.database
+            }
             let schemaList = (try? QryBaseCore.listSchemas(handle: openedHandle)) ?? []
             let resolvedSchema = schemaList.first(where: { $0 == "public" }) ?? schemaList.first ?? (item.engine == .sqlite ? "main" : "public")
             let introspected = try QryBaseCore.introspectSchema(handle: openedHandle, schema: resolvedSchema)
+
+            // Only tear down the previous session AFTER the new connection & introspection succeeded,
+            // so a failed switchDatabase() never destroys active tabs or uncommitted edits.
+            closeActiveSession()
 
             self.sessionHandle = openedHandle
             openedHandle = 0
@@ -576,15 +664,18 @@ public final class QryBaseAppState: ObservableObject {
             self.sortDescending = false
             self.pageOffset = 0
             self.tabs = []
+            self.isErrorStatus = false
 
             let defaultTable = self.schema?.tables.first(where: { $0.name == "users" })?.name
                 ?? self.schema?.tables.first?.name
             if let tbl = defaultTable {
-                openTableTab(tbl)
+                openTableTab(tbl, schema: resolvedSchema)
             } else {
                 openSqlTab()
             }
-            setStatus("Connected via qrybase-core \(QryBaseCore.coreVersion())")
+            if !self.isErrorStatus {
+                setStatus("Connected via qrybase-core \(QryBaseCore.coreVersion())")
+            }
         } catch {
             if openedHandle != 0 {
                 QryBaseCore.closeSession(openedHandle)
@@ -607,13 +698,32 @@ public final class QryBaseAppState: ObservableObject {
             conn.database = dbName
             openConnection(conn, password: activeSessionPassword)
         } else if conn.engine == .redis {
-            if dbName.hasPrefix("db"), let idx = Int(dbName.dropFirst(2)) {
-                if let res = try? QryBaseCore.executeQuery(handle: sessionHandle, sql: "SELECT \(idx)", maxRows: 1) {
-                    QryBaseCore.freeCursor(res.result_handle)
+            if let idx = Self.parseRedisDBIndex(dbName) {
+                let canonicalDB = "db\(idx)"
+                do {
+                    let res = try QryBaseCore.executeQuery(handle: sessionHandle, sql: "SELECT \(idx)", maxRows: 1)
+                    defer { QryBaseCore.freeCursor(res.result_handle) }
+                    let page = try QryBaseCore.fetchViewport(resultHandle: res.result_handle, rowStart: 0, rowCount: 1)
+                    if let first = page.rows.first?.first?.text, first.hasPrefix("ERR:") {
+                        setError("Redis SELECT \(idx) failed: \(first)")
+                        return
+                    }
+                    isErrorStatus = false
+                    activeDatabase = canonicalDB
+                    activeSchema = canonicalDB
+                    schemas = [canonicalDB]
+                    if !databases.contains(canonicalDB) {
+                        databases.append(canonicalDB)
+                    }
+                    pageOffset = 0
+                    refreshSchema()
+                    if let tbl = activeTable { loadTableData(tbl) }
+                    if !isErrorStatus {
+                        setStatus("Switched Redis to \(canonicalDB)")
+                    }
+                } catch {
+                    setError("Redis SELECT \(idx) failed: \(error.localizedDescription)")
                 }
-                activeDatabase = dbName
-                if let tbl = activeTable { loadTableData(tbl) }
-                setStatus("Switched Redis to \(dbName)")
             }
         } else {
             activeDatabase = dbName
@@ -638,15 +748,27 @@ public final class QryBaseAppState: ObservableObject {
             let refreshed = try QryBaseCore.introspectSchema(handle: sessionHandle, schema: schemaName)
             self.activeSchema = schemaName
             self.schema = refreshed
+            self.activeTable = nil
+            self.activeTableSchema = schemaName
+            self.isErrorStatus = false
             if let firstTbl = refreshed.tables.first?.name {
-                openTableTab(firstTbl)
+                openTableTab(firstTbl, schema: schemaName)
             } else {
-                activeTable = nil
+                if lastResultHandle != 0 {
+                    QryBaseCore.freeCursor(lastResultHandle)
+                    lastResultHandle = 0
+                }
                 currentColumns = []
                 currentRows = []
+                selectedRowIndex = nil
                 clearStagedUIState()
+                if !activeIsSqlTab {
+                    openSqlTab()
+                }
             }
-            setStatus("Switched to schema \(schemaName)")
+            if !self.isErrorStatus {
+                setStatus("Switched to schema \(schemaName)")
+            }
         } catch {
             setError("Schema switch failed: \(error.localizedDescription)")
         }
@@ -654,12 +776,26 @@ public final class QryBaseAppState: ObservableObject {
 
     public func refreshSchema() {
         guard sessionHandle != 0 else { return }
+        if let schemaList = try? QryBaseCore.listSchemas(handle: sessionHandle), !schemaList.isEmpty {
+            self.schemas = schemaList
+            if !schemaList.contains(activeSchema) {
+                self.activeSchema = schemaList.first(where: { $0 == "public" }) ?? schemaList.first ?? activeSchema
+            }
+        }
+        if activeConnection?.engine != .redis,
+           let dbList = try? QryBaseCore.listDatabases(handle: sessionHandle), !dbList.isEmpty {
+            self.databases = dbList.map(\.name)
+        }
         if let refreshed = try? QryBaseCore.introspectSchema(handle: sessionHandle, schema: activeSchema) {
             self.schema = refreshed
         }
     }
 
     public func closeActiveSession() {
+        if sqlResultHandle != 0 {
+            QryBaseCore.freeCursor(sqlResultHandle)
+            sqlResultHandle = 0
+        }
         if lastResultHandle != 0 {
             QryBaseCore.freeCursor(lastResultHandle)
             lastResultHandle = 0
@@ -670,41 +806,133 @@ public final class QryBaseAppState: ObservableObject {
         }
         activeConnection = nil
         activeSessionPassword = ""
+        databases = []
+        schemas = []
+        activeDatabase = "main"
+        activeSchema = "public"
         aiSessionApproved = false
         aiResponse = ""
         aiResponseIsSQL = false
         activeTable = nil
+        activeTableSchema = ""
         schema = nil
+        bottomMode = .data
+        showFilterBar = false
+        filterColumn = ""
+        filterOp = .contains
+        filterValue = ""
+        hasAppliedFilter = false
+        sortColumn = nil
+        sortDescending = false
+        pageOffset = 0
+        hiddenColumns = []
         tabs = []
         activeTabID = nil
         currentColumns = []
         currentRows = []
         selectedRowIndex = nil
+        lastExecutionMs = 0
+        sqlColumns = []
+        sqlRows = []
+        sqlSelectedRowIndex = nil
+        sqlExecutionMs = 0
+        statusMessage = ""
+        isErrorStatus = false
+        showOpenDatabaseModal = false
+        showOpenAnythingModal = false
+        showCommitPreviewModal = false
+        previewPlan = nil
+        showInsertRowModal = false
+        showRawSQLSafeModeModal = false
+        pendingRawSQL = ""
+        pendingRawSafeMode = nil
         clearStagedUIState()
     }
 
     // MARK: - Tabs, Table Browsing, Sorting, Filtering & Pagination
-    public func openTableTab(_ tableName: String) {
-        if activeTable != tableName {
+    @discardableResult
+    public func openTableTab(_ tableName: String, schema targetSchema: String? = nil) -> Bool {
+        let resolvedSchema: String = {
+            if let s = targetSchema, !s.isEmpty {
+                return s
+            }
+            if let t = self.schema?.tables.first(where: { $0.name == tableName })?.schema, !t.isEmpty {
+                return t
+            }
+            if let v = self.schema?.views.first(where: { $0.name == tableName })?.schema, !v.isEmpty {
+                return v
+            }
+            return activeSchema
+        }()
+        let tabSchema = (activeConnection?.engine == .postgres) ? resolvedSchema : ""
+
+        // If switching back to a tab from another PostgreSQL schema, sync activeSchema & introspect it.
+        if activeConnection?.engine == .postgres && !tabSchema.isEmpty && tabSchema != activeSchema {
+            do {
+                let refreshed = try QryBaseCore.introspectSchema(handle: sessionHandle, schema: tabSchema)
+                self.activeSchema = tabSchema
+                self.schema = refreshed
+            } catch {
+                setError("Failed to introspect schema \"\(tabSchema)\": \(error.localizedDescription)")
+                return false
+            }
+        }
+
+        if activeTable != tableName || activeTableSchema != tabSchema {
             sortColumn = nil
             sortDescending = false
             pageOffset = 0
             hiddenColumns = []
             filterColumn = ""
+            filterOp = .contains
             filterValue = ""
+            hasAppliedFilter = false
             showFilterBar = false
+            currentColumns = []
+            currentRows = []
+            selectedRowIndex = nil
             clearStagedUIState()
         }
         activeTable = tableName
+        activeTableSchema = tabSchema
         bottomMode = .data
-        if let existing = tabs.first(where: { $0.kind == .tableData(table: tableName) }) {
+        let tabKind = WorkspaceTabKind.tableData(schema: tabSchema, table: tableName)
+        let tabTitle = (activeConnection?.engine == .postgres && !tabSchema.isEmpty && tabSchema != "public")
+            ? "\(tabSchema).\(tableName)"
+            : tableName
+        if let existing = tabs.first(where: { $0.kind == tabKind }) {
             activeTabID = existing.id
         } else {
-            let tab = WorkspaceTab(title: tableName, kind: .tableData(table: tableName))
+            let tab = WorkspaceTab(title: tabTitle, kind: tabKind)
             tabs.append(tab)
             activeTabID = tab.id
         }
-        loadTableData(tableName)
+        loadTableData(tableName, schema: tabSchema)
+        return true
+    }
+
+    private func clearActiveTableState() {
+        if lastResultHandle != 0 {
+            QryBaseCore.freeCursor(lastResultHandle)
+            lastResultHandle = 0
+        }
+        activeTable = nil
+        activeTableSchema = ""
+        bottomMode = .data
+        showFilterBar = false
+        filterColumn = ""
+        filterOp = .contains
+        filterValue = ""
+        hasAppliedFilter = false
+        sortColumn = nil
+        sortDescending = false
+        pageOffset = 0
+        hiddenColumns = []
+        currentColumns = []
+        currentRows = []
+        selectedRowIndex = nil
+        lastExecutionMs = 0
+        clearStagedUIState()
     }
 
     public func openSqlTab(withSQL sql: String? = nil) {
@@ -718,16 +946,28 @@ public final class QryBaseAppState: ObservableObject {
 
     public func closeTab(_ id: UUID) {
         guard let idx = tabs.firstIndex(where: { $0.id == id }) else { return }
-        tabs.remove(at: idx)
+        let removed = tabs.remove(at: idx)
         if activeTabID == id {
             if let next = tabs.last {
-                activeTabID = next.id
-                if case .tableData(let tbl) = next.kind {
-                    openTableTab(tbl)
+                switch next.kind {
+                case .tableData(let sc, let tbl):
+                    if !openTableTab(tbl, schema: sc) {
+                        clearActiveTableState()
+                        activeTabID = next.id
+                    }
+                case .sqlEditor:
+                    if case .tableData = removed.kind {
+                        clearActiveTableState()
+                    }
+                    activeTabID = next.id
                 }
             } else {
+                clearActiveTableState()
                 openSqlTab()
             }
+        } else if case .tableData(let sc, let tbl) = removed.kind,
+                  activeTable == tbl && activeTableSchema == sc {
+            clearActiveTableState()
         }
     }
 
@@ -745,26 +985,30 @@ public final class QryBaseAppState: ObservableObject {
         }
         pageOffset = 0
         if let tbl = activeTable {
-            loadTableData(tbl)
+            loadTableData(tbl, schema: activeTableSchema)
         }
     }
 
     public func nextPage() {
         guard currentRows.count >= pageSize, let tbl = activeTable else { return }
         pageOffset += pageSize
-        loadTableData(tbl)
+        loadTableData(tbl, schema: activeTableSchema)
     }
 
     public func previousPage() {
         guard pageOffset > 0, let tbl = activeTable else { return }
         pageOffset = max(0, pageOffset - pageSize)
-        loadTableData(tbl)
+        loadTableData(tbl, schema: activeTableSchema)
     }
 
-    public func loadTableData(_ tableName: String) {
+    public func loadTableData(_ tableName: String, schema targetSchema: String? = nil) {
         guard sessionHandle != 0 else { return }
-        let tableInfo = schema?.tables.first(where: { $0.name == tableName })
-        let tableSchema = (activeConnection?.engine == .postgres) ? (tableInfo?.schema ?? "public") : ""
+        let tableSchemaName = (targetSchema?.isEmpty == false ? targetSchema : nil)
+            ?? (activeTable == tableName && !activeTableSchema.isEmpty ? activeTableSchema : nil)
+            ?? schema?.tables.first(where: { $0.name == tableName })?.schema
+            ?? schema?.views.first(where: { $0.name == tableName })?.schema
+            ?? activeSchema
+        let tableSchema = (activeConnection?.engine == .postgres) ? (tableSchemaName.isEmpty ? "public" : tableSchemaName) : ""
 
         var filters: [CoreFilterRule] = []
         if showFilterBar, !filterColumn.trimmingCharacters(in: .whitespaces).isEmpty {
@@ -788,11 +1032,30 @@ public final class QryBaseAppState: ObservableObject {
                 limit: pageSize,
                 offset: pageOffset
             )
-            runQueryInternal(sql, maxRows: pageSize)
-            if let snap = try? QryBaseCore.stagedSnapshotTable(handle: sessionHandle, schema: tableSchema, table: tableName) {
-                applyStagedSnapshot(snap)
+            let ok = runQueryInternal(sql, maxRows: pageSize, targetSqlBuffer: false)
+            if ok {
+                hasAppliedFilter = !filters.isEmpty
+                if let snap = try? QryBaseCore.stagedSnapshotTable(handle: sessionHandle, schema: tableSchema, table: tableName) {
+                    applyStagedSnapshot(snap)
+                }
+            } else {
+                if !filters.isEmpty {
+                    hasAppliedFilter = true
+                }
+                clearStagedUIState()
             }
         } catch {
+            if !filters.isEmpty {
+                hasAppliedFilter = true
+            }
+            if lastResultHandle != 0 {
+                QryBaseCore.freeCursor(lastResultHandle)
+                lastResultHandle = 0
+            }
+            currentColumns = []
+            currentRows = []
+            selectedRowIndex = nil
+            clearStagedUIState()
             setError("Browse query error: \(error.localizedDescription)")
         }
     }
@@ -833,7 +1096,30 @@ public final class QryBaseAppState: ObservableObject {
             queryHistory.insert(trimmed, at: 0)
         }
         let maxR = sqlRowLimit == 0 ? 0 : sqlRowLimit
-        runQueryInternal(trimmed, maxRows: maxR)
+        let ok = runQueryInternal(trimmed, maxRows: maxR, targetSqlBuffer: true)
+
+        if ok && isRedis,
+           let currentDb = (try? QryBaseCore.listSchemas(handle: sessionHandle))?.first,
+           !currentDb.isEmpty {
+            let dbChanged = (currentDb != activeDatabase)
+            activeDatabase = currentDb
+            activeSchema = currentDb
+            schemas = [currentDb]
+            if !databases.contains(currentDb) {
+                databases.append(currentDb)
+            }
+            if dbChanged {
+                let prevStatus = statusMessage
+                pageOffset = 0
+                refreshSchema()
+                if let tbl = activeTable {
+                    loadTableData(tbl)
+                }
+                if !isErrorStatus {
+                    statusMessage = prevStatus
+                }
+            }
+        }
 
         // Refresh schema automatically after DDL or mutating SQL statements
         if !isRedis,
@@ -843,7 +1129,11 @@ public final class QryBaseAppState: ObservableObject {
         }
     }
 
-    public func confirmPendingRawSQL() {
+    public func confirmPendingRawSQL(biometricVerified: Bool = false) {
+        if pendingRawSafeMode?.action == "require_biometric" && !biometricVerified {
+            setError("Biometric or device authentication is required by Guarded Safe Mode.")
+            return
+        }
         showRawSQLSafeModeModal = false
         let sql = pendingRawSQL
         pendingRawSQL = ""
@@ -876,6 +1166,10 @@ public final class QryBaseAppState: ObservableObject {
 
     public func runFirstStatementSQL() {
         guard sessionHandle != 0 else { return }
+        if activeConnection?.engine == .redis {
+            runCurrentSQL()
+            return
+        }
         let dialect = activeConnection?.dialect ?? "postgres"
         if let stmts = try? QryBaseCore.splitStatements(sqlText, dialect: dialect),
            let first = stmts.first {
@@ -886,11 +1180,37 @@ public final class QryBaseAppState: ObservableObject {
     }
 
     // MARK: - Staged Diffs (Composite-PK Safe Edit, Insert, Delete, Undo, Redo, Preview, Commit, Discard)
+    /// Looks up table metadata matching `tableName` and, for PostgreSQL, the active/target schema.
+    public func tableInfo(named tableName: String?, schema targetSchema: String? = nil) -> CoreTableInfo? {
+        guard let tblName = tableName else { return nil }
+        if activeConnection?.engine == .postgres {
+            let expectedSchema = (targetSchema?.isEmpty == false ? targetSchema : nil)
+                ?? (!activeTableSchema.isEmpty ? activeTableSchema : nil)
+                ?? activeSchema
+            if !expectedSchema.isEmpty {
+                return schema?.tables.first(where: { $0.name == tblName && $0.schema == expectedSchema })
+            }
+        }
+        return schema?.tables.first(where: { $0.name == tblName })
+    }
+
+    private static func asciiEqualsIgnoreCase(_ a: String, _ b: String) -> Bool {
+        let ab = a.utf8
+        let bb = b.utf8
+        guard ab.count == bb.count else { return false }
+        for (x, y) in zip(ab, bb) {
+            let lx = (x >= 0x41 && x <= 0x5A) ? (x + 0x20) : x
+            let ly = (y >= 0x41 && y <= 0x5A) ? (y + 0x20) : y
+            if lx != ly { return false }
+        }
+        return true
+    }
+
     /// Returns all primary key column indices in `currentColumns` for `tableName`.
-    /// Returns empty array if the table has no primary key (refusing unsafe PK-less row mutations).
+    /// Returns empty array for Redis sessions or tables without a primary key (refusing unsafe PK-less row mutations).
     public func primaryKeyColumnIndices(for tableName: String?) -> [Int] {
-        guard let tblName = tableName,
-              let tableInfo = schema?.tables.first(where: { $0.name == tblName }) else {
+        guard activeConnection?.engine != .redis,
+              let tableInfo = tableInfo(named: tableName) else {
             return []
         }
         let pkNames = tableInfo.columns.filter(\.is_primary_key).map(\.name)
@@ -904,7 +1224,7 @@ public final class QryBaseAppState: ObservableObject {
     public var canEditActiveTable: Bool {
         guard activeConnection?.engine != .redis,
               let tbl = activeTable,
-              schema?.tables.contains(where: { $0.name == tbl }) == true else {
+              tableInfo(named: tbl) != nil else {
             return false
         }
         return !primaryKeyColumnIndices(for: tbl).isEmpty
@@ -912,11 +1232,11 @@ public final class QryBaseAppState: ObservableObject {
 
     private func pkInputsForRow(_ rowIndex: Int) -> [CorePkColumnInput]? {
         let pkIndices = primaryKeyColumnIndices(for: activeTable)
-        guard !pkIndices.isEmpty, rowIndex < currentRows.count else { return nil }
+        guard !pkIndices.isEmpty, currentRows.indices.contains(rowIndex) else { return nil }
         let row = currentRows[rowIndex]
         var inputs: [CorePkColumnInput] = []
         for idx in pkIndices {
-            guard idx < currentColumns.count, idx < row.count else { return nil }
+            guard currentColumns.indices.contains(idx), row.indices.contains(idx) else { return nil }
             let cell = row[idx]
             inputs.append(CorePkColumnInput(
                 col: currentColumns[idx].name,
@@ -927,16 +1247,38 @@ public final class QryBaseAppState: ObservableObject {
         return inputs
     }
 
+    public func isGeneratedColumn(_ colName: String, table: String? = nil) -> Bool {
+        guard let tableInfo = tableInfo(named: table ?? activeTable) else {
+            return false
+        }
+        let isSqlite = activeConnection?.engine == .sqlite
+        guard let col = tableInfo.columns.first(where: {
+            isSqlite ? Self.asciiEqualsIgnoreCase($0.name, colName) : ($0.name == colName)
+        }) else {
+            return false
+        }
+        return col.extra?.uppercased().contains("GENERATED") == true
+    }
+
     public func stageCellEdit(rowIndex: Int, colIndex: Int, newValue: String, isNull: Bool = false) {
         guard sessionHandle != 0,
               let tbl = activeTable,
-              rowIndex < currentRows.count,
-              colIndex < currentColumns.count else { return }
+              currentRows.indices.contains(rowIndex),
+              currentColumns.indices.contains(colIndex),
+              currentRows[rowIndex].indices.contains(colIndex) else { return }
+        guard activeConnection?.engine != .redis else {
+            setError("Inline SQL editing is not supported on Redis sessions.")
+            return
+        }
         guard let pkInputs = pkInputsForRow(rowIndex) else {
             setError("Inline editing requires a table with a primary key.")
             return
         }
         let colName = currentColumns[colIndex].name
+        if isGeneratedColumn(colName, table: tbl) {
+            setError("Cannot edit generated column \"\(colName)\".")
+            return
+        }
         let oldCell = currentRows[rowIndex][colIndex]
         let effectiveNull = isNull
 
@@ -961,6 +1303,18 @@ public final class QryBaseAppState: ObservableObject {
 
     public func stageNewRow(values: [String: String?]) {
         guard sessionHandle != 0, let tbl = activeTable else { return }
+        guard activeConnection?.engine != .redis else {
+            setError("Row insertion is not supported on Redis sessions.")
+            return
+        }
+        guard tableInfo(named: tbl) != nil else {
+            setError("Row insertion is only supported on tables (not views).")
+            return
+        }
+        if let genCol = values.keys.sorted().first(where: { isGeneratedColumn($0, table: tbl) }) {
+            setError("Cannot insert into generated column \"\(genCol)\".")
+            return
+        }
         let tempId = "new-\(UUID().uuidString.prefix(8))"
         do {
             let snap = try QryBaseCore.stageInsertTable(
@@ -978,14 +1332,16 @@ public final class QryBaseAppState: ObservableObject {
     }
 
     /// Validate and normalize a QryBase Cloud / self-hosted server origin (`https://` or loopback `http://`).
-    /// Rejects look-alike hosts like `http://localhost.evil.com`, embedded credentials, paths, queries, or fragments.
+    /// Rejects look-alike hosts like `http://localhost.evil.com`, percent-encoded hosts, embedded credentials,
+    /// invalid ports, paths, queries, or fragments.
     public static func validateServerOrigin(_ raw: String) -> String? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty,
+              !trimmed.contains(where: { $0.isWhitespace || $0 == "\\" || $0.asciiValue.map({ $0 < 0x20 || $0 == 0x7F }) == true }),
               let comps = URLComponents(string: trimmed),
               let scheme = comps.scheme?.lowercased(),
-              let host = comps.host?.lowercased(),
-              !host.isEmpty,
+              let rawHost = comps.host?.lowercased(),
+              !rawHost.isEmpty,
               comps.user == nil,
               comps.password == nil,
               comps.query == nil,
@@ -993,25 +1349,63 @@ public final class QryBaseAppState: ObservableObject {
               comps.path.isEmpty || comps.path == "/" else {
             return nil
         }
+        // Foundation on macOS 14+ / iOS 18+ returns bracketed IPv6 hosts like "[::1]" from URLComponents.host.
+        let host: String
+        if rawHost.hasPrefix("[") || rawHost.hasSuffix("]") {
+            guard rawHost.hasPrefix("["), rawHost.hasSuffix("]"), rawHost.count > 2 else {
+                return nil
+            }
+            let inner = String(rawHost.dropFirst().dropLast())
+            guard inner.contains(":"), !inner.contains("["), !inner.contains("]") else {
+                return nil
+            }
+            host = inner
+        } else {
+            host = rawHost
+        }
+        // Reject percent-encoded host obfuscation (e.g. `https://127.0.0.%31`).
+        let expectedBracketedHost = host.contains(":") ? "[\(host)]" : host
+        if let pctHost = comps.percentEncodedHost?.lowercased(),
+           pctHost != host && pctHost != expectedBracketedHost {
+            return nil
+        }
+        // Restrict host characters to valid DNS labels or IPv6 hex/colons.
+        let validHostChars = host.unicodeScalars.allSatisfy { sc in
+            (sc.value >= 0x30 && sc.value <= 0x39)
+                || (sc.value >= 0x61 && sc.value <= 0x7A)
+                || sc == "." || sc == "-" || sc == ":"
+        }
+        guard validHostChars else { return nil }
         let isLoopback = host == "localhost" || host == "127.0.0.1" || host == "::1"
         guard scheme == "https" || (scheme == "http" && isLoopback) else {
             return nil
         }
         let hostPart = host.contains(":") ? "[\(host)]" : host
         if let port = comps.port {
+            guard (1...65535).contains(port) else { return nil }
+            if (scheme == "https" && port == 443) || (scheme == "http" && port == 80) {
+                return "\(scheme)://\(hostPart)"
+            }
             return "\(scheme)://\(hostPart):\(port)"
         }
         return "\(scheme)://\(hostPart)"
     }
 
     public func stageDeleteRow(rowIndex: Int) {
-        guard sessionHandle != 0, let tbl = activeTable, rowIndex < currentRows.count, !currentColumns.isEmpty else { return }
+        guard sessionHandle != 0, let tbl = activeTable, currentRows.indices.contains(rowIndex), !currentColumns.isEmpty else { return }
+        guard activeConnection?.engine != .redis else {
+            setError("Row deletion is not supported on Redis sessions.")
+            return
+        }
         guard let pkInputs = pkInputsForRow(rowIndex) else {
             setError("Row deletion requires a table with a primary key.")
             return
         }
         var origRow: [String: String?] = [:]
         for (i, col) in currentColumns.enumerated() where i < currentRows[rowIndex].count {
+            if isGeneratedColumn(col.name, table: tbl) {
+                continue
+            }
             let cell = currentRows[rowIndex][i]
             origRow.updateValue(cell.null ? nil : cell.text, forKey: col.name)
         }
@@ -1053,12 +1447,18 @@ public final class QryBaseAppState: ObservableObject {
     }
 
     private func activeTableSchemaName() -> String {
-        guard activeConnection?.engine == .postgres,
-              let tbl = activeTable,
-              let info = schema?.tables.first(where: { $0.name == tbl }) else {
+        guard activeConnection?.engine == .postgres else {
             return ""
         }
-        return info.schema
+        if !activeTableSchema.isEmpty {
+            return activeTableSchema
+        }
+        if let tbl = activeTable,
+           let info = schema?.tables.first(where: { $0.name == tbl }),
+           !info.schema.isEmpty {
+            return info.schema
+        }
+        return activeSchema
     }
 
     public func openCommitPreview() {
@@ -1091,9 +1491,12 @@ public final class QryBaseAppState: ObservableObject {
             )
             clearStagedUIState()
             showCommitPreviewModal = false
+            previewPlan = nil
             refreshSchema()
-            loadTableData(tbl)
-            setStatus("Committed cleanly (\(affected) row(s) affected)")
+            loadTableData(tbl, schema: activeTableSchema)
+            if !isErrorStatus {
+                setStatus("Committed cleanly (\(affected) row(s) affected)")
+            }
         } catch {
             setError("Commit failed: \(error.localizedDescription)")
         }
@@ -1115,8 +1518,23 @@ public final class QryBaseAppState: ObservableObject {
         canUndo = false
         canRedo = false
         stagedCells = [:]
+        stagedNullCells = []
         deletedRowIndices = []
         stagedInsertedRows = []
+    }
+
+    private static func encodeUiPkComponent(_ raw: String) -> String {
+        var out = ""
+        out.reserveCapacity(raw.utf8.count)
+        for scalar in raw.unicodeScalars {
+            switch scalar {
+            case "%": out.append("%25")
+            case "=": out.append("%3D")
+            case "&": out.append("%26")
+            default: out.unicodeScalars.append(scalar)
+            }
+        }
+        return out
     }
 
     private func applyStagedSnapshot(_ snap: CoreStagedSnapshot) {
@@ -1126,29 +1544,42 @@ public final class QryBaseAppState: ObservableObject {
         stagedInsertedRows = snap.inserted_rows
 
         let pkIndices = primaryKeyColumnIndices(for: activeTable)
-        var rowByPkKey: [String: Int] = [:]
+        var rowByPkKey: [[UInt8]: Int] = [:]
         if !pkIndices.isEmpty {
             for (idx, row) in currentRows.enumerated() {
                 if pkIndices.allSatisfy({ $0 < row.count && $0 < currentColumns.count }) {
                     let key = pkIndices
-                        .map { "\(currentColumns[$0].name)=\(row[$0].text)" }
+                        .map { colIdx -> String in
+                            let colName = Self.encodeUiPkComponent(currentColumns[colIdx].name)
+                            let cell = row[colIdx]
+                            if cell.null {
+                                return "\(colName)=N:"
+                            }
+                            return "\(colName)=V:\(Self.encodeUiPkComponent(cell.text))"
+                        }
                         .joined(separator: "&")
-                    rowByPkKey[key] = idx
+                    rowByPkKey[Array(key.utf8)] = idx
                 }
             }
         }
 
         var nextCells: [StagedCellKey: String] = [:]
+        var nextNulls: Set<StagedCellKey> = []
         for e in snap.edits {
-            if let rIdx = rowByPkKey[e.pk_key] {
-                nextCells[StagedCellKey(rowIndex: rIdx, colName: e.column)] = e.new_value
+            if let rIdx = rowByPkKey[Array(e.pk_key.utf8)] {
+                let cellKey = StagedCellKey(rowIndex: rIdx, colName: e.column)
+                nextCells[cellKey] = e.new_value
+                if e.is_null == true {
+                    nextNulls.insert(cellKey)
+                }
             }
         }
         stagedCells = nextCells
+        stagedNullCells = nextNulls
 
         var nextDeleted: Set<Int> = []
         for pkKey in snap.deleted_pks {
-            if let rIdx = rowByPkKey[pkKey] {
+            if let rIdx = rowByPkKey[Array(pkKey.utf8)] {
                 nextDeleted.insert(rIdx)
             }
         }
@@ -1157,11 +1588,27 @@ public final class QryBaseAppState: ObservableObject {
 
     // MARK: - Export, Backup, Restore & Import
     public func exportCurrentResult(format: String) -> String? {
-        guard lastResultHandle != 0 else { return nil }
-        let tbl = activeTable ?? "query_result"
+        let handle = activeIsSqlTab ? sqlResultHandle : lastResultHandle
+        guard handle != 0 else { return nil }
+        let tbl: String
+        if activeIsSqlTab {
+            tbl = "query_result"
+        } else if let tblName = activeTable {
+            if activeConnection?.engine == .postgres,
+               !activeTableSchema.isEmpty,
+               activeTableSchema != "public",
+               !activeTableSchema.contains("."),
+               !tblName.contains(".") {
+                tbl = "\(activeTableSchema).\(tblName)"
+            } else {
+                tbl = tblName
+            }
+        } else {
+            tbl = "query_result"
+        }
         let dialect = activeConnection?.dialect ?? "postgres"
         do {
-            return try QryBaseCore.exportResult(resultHandle: lastResultHandle, format: format, table: tbl, dialect: dialect)
+            return try QryBaseCore.exportResult(resultHandle: handle, format: format, table: tbl, dialect: dialect)
         } catch {
             setError("Export failed: \(error.localizedDescription)")
             return nil
@@ -1173,7 +1620,7 @@ public final class QryBaseAppState: ObservableObject {
         switch conn.engine {
         case .sqlite:
             let path = conn.sqlitePath ?? ":memory:"
-            handle = try QryBaseCore.openSQLite(path: path)
+            handle = try QryBaseCore.openSQLite(path: path, readOnly: path != ":memory:")
             if path == ":memory:" {
                 seedSampleBillingDatabase(handle: handle)
             }
@@ -1184,20 +1631,32 @@ public final class QryBaseAppState: ObservableObject {
                 user: conn.username,
                 password: password,
                 database: conn.database,
-                tlsMode: conn.tlsMode
+                tlsMode: conn.tlsMode,
+                caPemPath: conn.tlsCaPath ?? ""
             )
         case .redis:
             throw CoreError(message: "SQL dump backup is only supported for SQL engines")
         }
         defer { QryBaseCore.closeSession(handle) }
 
-        let sch = try QryBaseCore.introspectSchema(handle: handle)
+        var allTables: [CoreTableInfo] = []
+        if conn.engine == .postgres {
+            let schemaNames = try QryBaseCore.listSchemas(handle: handle)
+            let targets = schemaNames.isEmpty ? ["public"] : schemaNames
+            for sc in targets {
+                let sch = try QryBaseCore.introspectSchema(handle: handle, schema: sc)
+                allTables.append(contentsOf: sch.tables)
+            }
+        } else {
+            let sch = try QryBaseCore.introspectSchema(handle: handle)
+            allTables = sch.tables
+        }
         var lines: [String] = [
             "-- QryBase SQL Backup (\(conn.name))",
             "-- Generated by qrybase-core \(QryBaseCore.coreVersion())",
             "",
         ]
-        for tbl in sch.tables {
+        for tbl in allTables {
             let escaped = tbl.name.replacingOccurrences(of: "\"", with: "\"\"")
             let qualified: String = {
                 if conn.engine == .postgres && !tbl.schema.isEmpty && tbl.schema != "public" {
@@ -1293,10 +1752,9 @@ public final class QryBaseAppState: ObservableObject {
         let env = ConnectionEnvironment(rawValue: item.environment.lowercased()) ?? .local
         let resolvedDB: String = {
             if engine == .redis {
-                let raw = (item.database ?? "0").trimmingCharacters(in: .whitespacesAndNewlines)
-                if raw.isEmpty { return "db0" }
-                if raw.hasPrefix("db") { return raw }
-                if let idx = Int(raw) { return "db\(idx)" }
+                if let idx = Self.parseRedisDBIndex(item.database ?? "0") {
+                    return "db\(idx)"
+                }
                 return "db0"
             }
             return item.database ?? (engine == .sqlite ? "main" : "postgres")
@@ -1320,7 +1778,8 @@ public final class QryBaseAppState: ObservableObject {
             database: resolvedDB,
             sqlitePath: engine == .sqlite ? item.file_path : nil,
             safeMode: resolvedSafeMode,
-            tlsMode: item.tls_mode ?? (engine == .postgres ? "prefer" : "disable")
+            tlsMode: item.tls_mode ?? (engine == .postgres ? "prefer" : "disable"),
+            tlsCaPath: item.tls_ca_path
         )
     }
 
@@ -1355,7 +1814,9 @@ public final class QryBaseAppState: ObservableObject {
         }
         let cols = tbl.columns.map(\.name)
         let colList = cols.isEmpty ? "*" : cols.prefix(6).map(quoteIdent).joined(separator: ", ")
-        let qTable = quoteIdent(tbl.name)
+        let qTable = (activeConnection?.engine == .postgres && !tbl.schema.isEmpty && tbl.schema != "public")
+            ? "\(quoteIdent(tbl.schema)).\(quoteIdent(tbl.name))"
+            : quoteIdent(tbl.name)
         let generated: String
         if lower.contains("count") || lower.contains("group") {
             let groupCol = quoteIdent(tbl.columns.first(where: { !$0.is_primary_key })?.name ?? cols.first ?? "id")
@@ -1446,31 +1907,66 @@ public final class QryBaseAppState: ObservableObject {
     }
 
     // MARK: - Internal Query Runner
-    private func runQueryInternal(_ sql: String, maxRows: Int) {
+    @discardableResult
+    private func runQueryInternal(_ sql: String, maxRows: Int, targetSqlBuffer: Bool) -> Bool {
         do {
-            if lastResultHandle != 0 {
+            if targetSqlBuffer {
+                if sqlResultHandle != 0 {
+                    QryBaseCore.freeCursor(sqlResultHandle)
+                    sqlResultHandle = 0
+                }
+            } else if lastResultHandle != 0 {
                 QryBaseCore.freeCursor(lastResultHandle)
                 lastResultHandle = 0
             }
             let res = try QryBaseCore.executeQuery(handle: sessionHandle, sql: sql, maxRows: maxRows)
-            lastResultHandle = res.result_handle
-            currentColumns = res.columns
-            lastExecutionMs = res.execution_time_ms
-            if res.row_count > 0 {
-                let page = try QryBaseCore.fetchViewport(resultHandle: res.result_handle, rowStart: 0, rowCount: res.row_count)
-                currentRows = page.rows
-            } else {
-                currentRows = []
+            var newHandle = res.result_handle
+            defer {
+                if newHandle != 0 {
+                    QryBaseCore.freeCursor(newHandle)
+                }
             }
-            selectedRowIndex = nil
+            let fetchedRows: [[CoreViewportCell]]
+            if res.row_count > 0 {
+                let page = try QryBaseCore.fetchViewport(resultHandle: newHandle, rowStart: 0, rowCount: res.row_count)
+                fetchedRows = page.rows
+            } else {
+                fetchedRows = []
+            }
+            if targetSqlBuffer {
+                sqlResultHandle = newHandle
+                newHandle = 0
+                sqlColumns = res.columns
+                sqlRows = fetchedRows
+                sqlExecutionMs = res.execution_time_ms
+                sqlSelectedRowIndex = nil
+            } else {
+                lastResultHandle = newHandle
+                newHandle = 0
+                currentColumns = res.columns
+                currentRows = fetchedRows
+                lastExecutionMs = res.execution_time_ms
+                selectedRowIndex = nil
+            }
             if let affected = res.affected_rows, res.columns.isEmpty {
                 setStatus("\(affected) row(s) affected in \(res.execution_time_ms) ms")
             } else {
                 let trunc = res.truncated ? " (limit reached)" : ""
                 setStatus("\(res.row_count) row(s)\(trunc) in \(res.execution_time_ms) ms")
             }
+            return true
         } catch {
+            if targetSqlBuffer {
+                sqlColumns = []
+                sqlRows = []
+                sqlSelectedRowIndex = nil
+            } else {
+                currentColumns = []
+                currentRows = []
+                selectedRowIndex = nil
+            }
             setError("SQL Error: \(error.localizedDescription)")
+            return false
         }
     }
 

@@ -6,7 +6,8 @@ use qb_core::{
 };
 use qb_sql::{
     SafeModeAction, SafeModeAssessment, SqlDialect, SqlTokenKind, StatementSafetyClass,
-    evaluate_safe_mode, quote_identifier, quote_literal, tokenize,
+    evaluate_safe_mode, is_closed_block_comment, is_closed_quoted_identifier,
+    is_closed_string_literal, quote_identifier, quote_literal, split_statements, tokenize,
 };
 use qb_storage::RewindEntry;
 use serde::{Deserialize, Serialize};
@@ -108,6 +109,8 @@ pub struct StagedEditEntry {
     pub pk_key: String,
     pub column: String,
     pub new_value: String,
+    #[serde(default)]
+    pub is_null: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -390,10 +393,28 @@ impl PendingChangeLedger {
     /// Return a serializable snapshot of all staged edits, inserts, and deletes for UI sync.
     #[must_use]
     pub fn staged_snapshot(&self) -> StagedLedgerSnapshot {
+        let pct_encode = |raw: &str| -> String {
+            let mut out = String::with_capacity(raw.len());
+            for ch in raw.chars() {
+                match ch {
+                    '%' => out.push_str("%25"),
+                    '=' => out.push_str("%3D"),
+                    '&' => out.push_str("%26"),
+                    _ => out.push(ch),
+                }
+            }
+            out
+        };
         let format_ui_pk = |pk_vals: &[(String, CellValue)]| -> String {
             pk_vals
                 .iter()
-                .map(|(k, v)| format!("{k}={}", v.display_text()))
+                .map(|(k, v)| {
+                    if v.is_null() {
+                        format!("{}=N:", pct_encode(k))
+                    } else {
+                        format!("{}=V:{}", pct_encode(k), pct_encode(&v.display_text()))
+                    }
+                })
                 .collect::<Vec<_>>()
                 .join("&")
         };
@@ -407,6 +428,7 @@ impl PendingChangeLedger {
                     pk_key: key_str.clone(),
                     column: col.clone(),
                     new_value: e.new_value.display_text(),
+                    is_null: e.new_value.is_null(),
                 })
             })
             .collect();
@@ -548,10 +570,14 @@ impl PendingChangeLedger {
             });
         }
 
-        // 2. INSERT statements for new rows (supports `DEFAULT VALUES` when all columns use defaults).
+        // 2. INSERT statements for new rows (supports `DEFAULT VALUES`, or MySQL `() VALUES ()`).
         for (temp_id, values) in &self.inserted {
             if values.is_empty() {
-                statements.push(format!("INSERT INTO {qualified_table} DEFAULT VALUES;"));
+                if dialect == SqlDialect::Mysql {
+                    statements.push(format!("INSERT INTO {qualified_table} () VALUES ();"));
+                } else {
+                    statements.push(format!("INSERT INTO {qualified_table} DEFAULT VALUES;"));
+                }
                 rewind_entries.push(RewindEntry {
                     id: Uuid::now_v7().to_string(),
                     connection_id: connection_id.to_owned(),
@@ -725,15 +751,95 @@ pub struct TableBrowseQuery<'a> {
     pub dialect: SqlDialect,
 }
 
-/// Validate a raw WHERE predicate so stacked statements (`;`) cannot be injected into browse queries.
+/// Validate a raw WHERE predicate so stacked statements, unbalanced parentheses,
+/// MySQL executable comments, unclosed literals/comments, or mutating clauses cannot escape
+/// the `WHERE (...)` wrapper of a browse query.
 pub fn validate_raw_where_predicate(raw: &str, dialect: SqlDialect) -> QbResult<()> {
+    let mut paren_depth: i64 = 0;
     for tok in tokenize(raw, dialect) {
-        if tok.kind == SqlTokenKind::Punctuation && tok.slice(raw) == ";" {
-            return Err(QbError::new(
-                ErrorCode::InvalidArgument,
-                "raw WHERE filter must be a single predicate without ';'",
-            ));
+        let slice = tok.slice(raw);
+        match tok.kind {
+            SqlTokenKind::Punctuation if slice == ";" => {
+                return Err(QbError::new(
+                    ErrorCode::InvalidArgument,
+                    "raw WHERE filter must be a single predicate without ';'",
+                ));
+            }
+            SqlTokenKind::Punctuation if slice == "(" => {
+                paren_depth += 1;
+            }
+            SqlTokenKind::Punctuation if slice == ")" => {
+                paren_depth -= 1;
+                if paren_depth < 0 {
+                    return Err(QbError::new(
+                        ErrorCode::InvalidArgument,
+                        "raw WHERE filter has unbalanced closing parenthesis",
+                    ));
+                }
+            }
+            SqlTokenKind::Comment => {
+                if slice.starts_with("/*") && !is_closed_block_comment(slice, dialect) {
+                    return Err(QbError::new(
+                        ErrorCode::InvalidArgument,
+                        "raw WHERE filter contains an unclosed block comment",
+                    ));
+                }
+                if dialect == SqlDialect::Mysql
+                    && (slice.starts_with("/*!")
+                        || slice.starts_with("/*M!")
+                        || slice.starts_with("/*m!"))
+                {
+                    return Err(QbError::new(
+                        ErrorCode::InvalidArgument,
+                        "raw WHERE filter must not contain executable version comments",
+                    ));
+                }
+            }
+            SqlTokenKind::StringLiteral => {
+                if !is_closed_string_literal(slice, dialect) {
+                    return Err(QbError::new(
+                        ErrorCode::InvalidArgument,
+                        "raw WHERE filter contains an unclosed string literal",
+                    ));
+                }
+            }
+            SqlTokenKind::Identifier
+                if (slice.starts_with('"')
+                    || slice.starts_with('`')
+                    || slice.starts_with('[')
+                    || (matches!(dialect, SqlDialect::Postgres | SqlDialect::Duckdb)
+                        && (slice.starts_with("U&\"") || slice.starts_with("u&\""))))
+                    && !is_closed_quoted_identifier(slice, dialect) =>
+            {
+                return Err(QbError::new(
+                    ErrorCode::InvalidArgument,
+                    "raw WHERE filter contains an unclosed quoted identifier",
+                ));
+            }
+            _ => {}
         }
+    }
+    if paren_depth != 0 {
+        return Err(QbError::new(
+            ErrorCode::InvalidArgument,
+            "raw WHERE filter has unbalanced parentheses",
+        ));
+    }
+
+    let wrapped = format!("SELECT 1 WHERE (\n{raw}\n)");
+    let stmts = split_statements(&wrapped, dialect);
+    if stmts.len() != 1 {
+        return Err(QbError::new(
+            ErrorCode::InvalidArgument,
+            "raw WHERE filter must produce a single SQL statement",
+        ));
+    }
+    let assessment = evaluate_safe_mode(&wrapped, SafeModeLevel::Guarded, dialect);
+    if assessment.safety_class != StatementSafetyClass::ReadOnly {
+        return Err(QbError::new(
+            ErrorCode::InvalidArgument,
+            "raw WHERE filter must be strictly read-only",
+        ));
     }
     Ok(())
 }
@@ -780,17 +886,13 @@ pub fn build_table_browse_query(params: &TableBrowseQuery<'_>) -> String {
     };
 
     if let Some(raw) = raw_where.filter(|w| !w.trim().is_empty()) {
-        // Strip at the first unquoted `;` as defense in depth if caller bypassed `try_build_table_browse_query`.
-        let safe_raw = tokenize(raw, dialect)
-            .into_iter()
-            .find(|t| t.kind == SqlTokenKind::Punctuation && t.slice(raw) == ";")
-            .and_then(|t| raw.get(..t.byte_start))
-            .unwrap_or(raw)
-            .trim();
-        if !safe_raw.is_empty() {
+        // Fail closed if caller bypassed `try_build_table_browse_query` with an unsafe predicate.
+        if validate_raw_where_predicate(raw, dialect).is_ok() {
             sql.push_str(" WHERE (\n");
-            sql.push_str(safe_raw);
+            sql.push_str(raw.trim());
             sql.push_str("\n)");
+        } else {
+            sql.push_str(" WHERE 1 = 0");
         }
     } else if !filters.is_empty() {
         sql.push_str(" WHERE ");
@@ -820,6 +922,8 @@ pub fn build_table_browse_query(params: &TableBrowseQuery<'_>) -> String {
                     let esc_lit = quote_literal(&CellValue::Text("\\".to_owned()), dialect);
                     if dialect == SqlDialect::Postgres {
                         format!("{col}::text ILIKE {pat} ESCAPE {esc_lit}")
+                    } else if dialect == SqlDialect::Clickhouse {
+                        format!("{col} LIKE {pat}")
                     } else {
                         format!("{col} LIKE {pat} ESCAPE {esc_lit}")
                     }
@@ -873,7 +977,12 @@ impl ByteLimitSink {
     }
 
     pub fn push_row(&mut self, row: Vec<CellValue>) -> bool {
-        let row_bytes: usize = row.iter().map(CellValue::approx_bytes).sum::<usize>() + row.len();
+        let cell_bytes = row
+            .iter()
+            .fold(0usize, |acc, c| acc.saturating_add(c.approx_bytes()));
+        // Account for every column lane (including NULLs padded for short rows) and at least 1 byte/row.
+        let lane_overhead = self.result.lanes.len().max(row.len()).max(1);
+        let row_bytes = cell_bytes.saturating_add(lane_overhead);
         if self.current_bytes.saturating_add(row_bytes) > self.max_bytes {
             self.result.truncated = true;
             return false;

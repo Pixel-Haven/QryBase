@@ -54,10 +54,12 @@ pub fn export_result_set<W: Write>(
                         write!(writer, "{delim}").map_err(map_io)?;
                     }
                     let cell = result.cell(r, c).unwrap_or(CellValue::Null);
-                    let is_numeric = matches!(
-                        cell,
-                        CellValue::Int64(_) | CellValue::Float64(_) | CellValue::Decimal(_)
-                    );
+                    let is_numeric = match &cell {
+                        CellValue::Int64(_) => true,
+                        CellValue::Float64(v) => v.is_finite(),
+                        CellValue::Decimal(s) => is_strict_decimal_literal(s),
+                        _ => false,
+                    };
                     let text = if cell.is_null() {
                         String::new()
                     } else {
@@ -238,15 +240,42 @@ fn unique_json_column_keys(result: &ColumnarResultSet) -> Vec<String> {
     out
 }
 
-/// Defend spreadsheet consumers (Excel, Calc, Sheets) against CSV/TSV formula injection (`=`, `+`, `-`, `@`, `\t`, `\r`).
+/// Verify `Decimal` strings strictly match `[+-]?[0-9]+(\.[0-9]+)?` before exempting from formula neutralization.
+fn is_strict_decimal_literal(s: &str) -> bool {
+    let body = s
+        .strip_prefix('+')
+        .or_else(|| s.strip_prefix('-'))
+        .unwrap_or(s);
+    if body.is_empty() {
+        return false;
+    }
+    match body.split_once('.') {
+        Some((int_part, frac_part)) => {
+            !int_part.is_empty()
+                && !frac_part.is_empty()
+                && int_part.bytes().all(|b| b.is_ascii_digit())
+                && frac_part.bytes().all(|b| b.is_ascii_digit())
+        }
+        None => body.bytes().all(|b| b.is_ascii_digit()),
+    }
+}
+
+/// Defend spreadsheet consumers (Excel, Calc, Sheets) against CSV/TSV formula injection
+/// including leading whitespace/BOM/newline tricks (`=`, `+`, `-`, `@`, `\t`, `\r`, `\n`).
 fn neutralize_spreadsheet_formula(s: &str, is_numeric: bool) -> String {
     if is_numeric || s.is_empty() {
         return s.to_owned();
     }
-    if matches!(
+    let first_byte_danger = matches!(
         s.as_bytes().first().copied(),
-        Some(b'=' | b'+' | b'-' | b'@' | b'\t' | b'\r')
-    ) {
+        Some(b'=' | b'+' | b'-' | b'@' | b'\t' | b'\r' | b'\n')
+    );
+    let trimmed_danger = s
+        .trim_start_matches(|c: char| c.is_whitespace() || c == '\u{FEFF}')
+        .chars()
+        .next()
+        .is_some_and(|c| matches!(c, '=' | '+' | '-' | '@'));
+    if first_byte_danger || trimmed_danger {
         format!("'{s}")
     } else {
         s.to_owned()

@@ -72,7 +72,8 @@ impl RecoveryKey {
 
     /// Parse a Crockford Base32 Recovery Key string (ignoring hyphens/spaces) and verify its 24-bit checksum.
     pub fn parse_crockford(input: &str) -> QbResult<Self> {
-        let mut symbols = Vec::with_capacity(56);
+        let mut symbols = [0u8; 56];
+        let mut count = 0usize;
         for ch in input.chars() {
             if ch == '-' || ch.is_ascii_whitespace() {
                 continue;
@@ -84,9 +85,17 @@ impl RecoveryKey {
                     "invalid Crockford Base32 character in Recovery Key",
                 ));
             };
-            symbols.push(val);
+            if count >= symbols.len() {
+                symbols.zeroize();
+                return Err(QbError::new(
+                    ErrorCode::InvalidArgument,
+                    "Recovery Key must contain exactly 56 Crockford Base32 characters",
+                ));
+            }
+            symbols[count] = val;
+            count += 1;
         }
-        if symbols.len() != 56 {
+        if count != symbols.len() {
             symbols.zeroize();
             return Err(QbError::new(
                 ErrorCode::InvalidArgument,
