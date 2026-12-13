@@ -52,6 +52,7 @@ private struct QryBaseWindowRoot: View {
                     state.showOpenDatabaseModal = false
                     state.showImportModal = false
                     state.showCreateConnectionModal = false
+                    state.editingConnection = nil
                     state.showSelfHostModal = false
                 }
             }

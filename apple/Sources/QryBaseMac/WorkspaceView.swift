@@ -127,6 +127,13 @@ struct WorkspaceView: View {
                         }
                     }
                 }
+                if let active = state.activeConnection {
+                    Divider()
+                    Button("Connection Settings…") {
+                        state.editingConnection = active
+                        state.showCreateConnectionModal = true
+                    }
+                }
             } label: {
                 Image(systemName: "shield.lefthalf.filled")
                     .font(.system(size: 13))

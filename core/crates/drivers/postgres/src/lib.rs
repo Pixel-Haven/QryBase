@@ -252,10 +252,81 @@ impl rustls::client::danger::ServerCertVerifier for VerifyCaVerifier {
     }
 }
 
+#[derive(Debug)]
+struct RequireEncryptionOnlyVerifier {
+    provider: Arc<rustls::crypto::CryptoProvider>,
+}
+
+impl rustls::client::danger::ServerCertVerifier for RequireEncryptionOnlyVerifier {
+    fn verify_server_cert(
+        &self,
+        _end_entity: &CertificateDer<'_>,
+        _intermediates: &[CertificateDer<'_>],
+        _server_name: &ServerName<'_>,
+        _ocsp_response: &[u8],
+        _now: rustls_pki_types::UnixTime,
+    ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+        // Matches PostgreSQL libpq `sslmode=require` / `sslmode=prefer`: encrypt the transport
+        // (and verify TLS handshake signatures below) without requiring a public WebPKI root CA,
+        // enabling managed cloud endpoints such as AWS Lightsail / RDS out of the box.
+        Ok(rustls::client::danger::ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls12_signature(
+            message,
+            cert,
+            dss,
+            &self.provider.signature_verification_algorithms,
+        )
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls13_signature(
+            message,
+            cert,
+            dss,
+            &self.provider.signature_verification_algorithms,
+        )
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        self.provider
+            .signature_verification_algorithms
+            .supported_schemes()
+    }
+}
+
 fn build_rustls_client_config(
     ca_path: Option<&Path>,
-    verify_hostname: bool,
+    tls_mode: TlsMode,
 ) -> QbResult<Arc<rustls::ClientConfig>> {
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let builder = rustls::ClientConfig::builder_with_provider(Arc::clone(&provider))
+        .with_safe_default_protocol_versions()
+        .map_err(|e| QbError::new(ErrorCode::TlsVerificationFailed, format!("tls config: {e}")))?;
+
+    // Per PostgreSQL libpq semantics, `prefer` and `require` without a pinned custom CA encrypt
+    // the connection without rejecting private/managed CAs (e.g. AWS RDS/Lightsail). When a custom
+    // CA bundle is supplied, or in `verify-ca` / `verify-full`, full certificate-chain validation runs.
+    if matches!(tls_mode, TlsMode::Prefer | TlsMode::Require) && ca_path.is_none() {
+        let cfg = builder
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(RequireEncryptionOnlyVerifier { provider }))
+            .with_no_client_auth();
+        return Ok(Arc::new(cfg));
+    }
+
     let mut roots = rustls::RootCertStore::empty();
     if let Some(path) = ca_path {
         // Custom CA pinning: do NOT also trust OS root CAs when an explicit CA bundle is supplied.
@@ -293,10 +364,7 @@ fn build_rustls_client_config(
             let _ = roots.add(cert);
         }
     }
-    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-    let builder = rustls::ClientConfig::builder_with_provider(Arc::clone(&provider))
-        .with_safe_default_protocol_versions()
-        .map_err(|e| QbError::new(ErrorCode::TlsVerificationFailed, format!("tls config: {e}")))?;
+    let verify_hostname = tls_mode == TlsMode::VerifyFull;
     let cfg = if verify_hostname {
         builder.with_root_certificates(roots).with_no_client_auth()
     } else {
@@ -471,7 +539,7 @@ impl PostgresDriver {
             }
             TlsMode::Prefer => {
                 cfg.ssl_mode(SslMode::Prefer);
-                let tls_cfg = build_rustls_client_config(tls_ca_path, true)?;
+                let tls_cfg = build_rustls_client_config(tls_ca_path, TlsMode::Prefer)?;
                 let tls = RustlsMakeTlsConnect { config: tls_cfg };
                 let (client, connection) = cfg
                     .connect(tls.clone())
@@ -484,8 +552,7 @@ impl PostgresDriver {
             }
             TlsMode::Require | TlsMode::VerifyCa | TlsMode::VerifyFull => {
                 cfg.ssl_mode(SslMode::Require);
-                let verify_hostname = tls_mode != TlsMode::VerifyCa;
-                let tls_cfg = build_rustls_client_config(tls_ca_path, verify_hostname)?;
+                let tls_cfg = build_rustls_client_config(tls_ca_path, tls_mode)?;
                 let tls = RustlsMakeTlsConnect { config: tls_cfg };
                 let (client, connection) = cfg
                     .connect(tls.clone())

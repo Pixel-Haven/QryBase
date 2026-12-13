@@ -1,7 +1,7 @@
 {
   "version": "0.1.0",
-  "commit": "32aee46",
-  "built_at": "2026-12-13T07:45:01Z",
+  "commit": "17803c3",
+  "built_at": "2026-12-13T08:05:10Z",
   "checksums_url": "downloads/SHA256SUMS.txt",
   "artifacts": [
     {
@@ -33,9 +33,9 @@
       "arch": "arm64",
       "kind": "desktop",
       "label": "macOS 14+ Apple Silicon Installer (.dmg)",
-      "size_bytes": 6351421,
-      "size_human": "6.1 MB",
-      "sha256": "d7320c936ccc7b480e6117a9dd21046101dafabba3c83f5c07b8c3e241020a08"
+      "size_bytes": 6660497,
+      "size_human": "6.4 MB",
+      "sha256": "37cac88dcaa352897c722485a84fb3a467e00596e782dc87b1332f8804c0b5b6"
     },
     {
       "filename": "QryBase-0.1.0-macos-arm64.zip",
@@ -44,9 +44,9 @@
       "arch": "arm64",
       "kind": "desktop",
       "label": "macOS 14+ Apple Silicon App Archive (.zip)",
-      "size_bytes": 5734320,
-      "size_human": "5.5 MB",
-      "sha256": "82916636a070d3b661ba7ac8c363f1915757ec13615e6e84e0df5196f203fce7"
+      "size_bytes": 5972807,
+      "size_human": "5.7 MB",
+      "sha256": "39d0cfd2176434651a3250587ec2e7e3ce99d2e02763b3e85dbb1d38d7fae3bf"
     },
     {
       "filename": "qrybase-cli-0.1.0-linux-amd64.tar.gz",
@@ -77,9 +77,9 @@
       "arch": "arm64",
       "kind": "cli",
       "label": "macOS Apple Silicon CLI & MCP Server (.tar.gz)",
-      "size_bytes": 3529537,
+      "size_bytes": 3531726,
       "size_human": "3.4 MB",
-      "sha256": "9c3ed4fbe29fadad5b64407c3062e00ac77a604d895487bf8e7b91b2cba4069a"
+      "sha256": "301ff39ea3139dc389e141df14c3946372f09cbd7f356d65e9e4ce45cf3197c9"
     },
     {
       "filename": "qrybase-cli-0.1.0-windows-x86_64.zip",
@@ -99,9 +99,9 @@
       "arch": "amd64",
       "kind": "cloud",
       "label": "Self-Hosted qrybase-cloud Server Linux x86_64 (.tar.gz)",
-      "size_bytes": 4292783,
+      "size_bytes": 4292770,
       "size_human": "4.1 MB",
-      "sha256": "b99424a3a06e2a120ac950842cf7085dcb1420f0adad69157c3d302b545356dd"
+      "sha256": "083df85bf8b212ba7c7c7e52b2db12a18d67a5139df113d8aa04fef0dc90959f"
     },
     {
       "filename": "qrybase-cloud-0.1.0-linux-arm64.tar.gz",
@@ -110,9 +110,9 @@
       "arch": "arm64",
       "kind": "cloud",
       "label": "Self-Hosted qrybase-cloud Server Linux ARM64 (.tar.gz)",
-      "size_bytes": 3856484,
+      "size_bytes": 3856490,
       "size_human": "3.7 MB",
-      "sha256": "4988ca322133b6c54189b678df6c320453ea03e6f1b07fe7d642d0bec0e473b3"
+      "sha256": "9b5c271db64b1fca761dfed8da38ef1eeb95387673307a661ffa5a36c5b3e9b9"
     }
   ]
 }

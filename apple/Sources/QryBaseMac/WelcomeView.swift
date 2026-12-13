@@ -105,6 +105,7 @@ struct WelcomeView: View {
                     .buttonStyle(NeutralOutlineButtonStyle(theme: t))
 
                     Button {
+                        state.editingConnection = nil
                         state.showCreateConnectionModal = true
                     } label: {
                         Label("Create Connection", systemImage: "powerplug")
@@ -126,6 +127,7 @@ struct WelcomeView: View {
             VStack(spacing: 0) {
                 HStack(spacing: 8) {
                     Button {
+                        state.editingConnection = nil
                         state.showCreateConnectionModal = true
                     } label: {
                         Image(systemName: "plus")
@@ -185,6 +187,10 @@ struct WelcomeView: View {
                                             onOpenWithPassword: {
                                                 state.passwordPromptConnection = conn
                                                 state.showPasswordPromptModal = true
+                                            },
+                                            onEdit: {
+                                                state.editingConnection = conn
+                                                state.showCreateConnectionModal = true
                                             },
                                             onDelete: { state.deleteConnection(id: conn.id) }
                                         )
@@ -318,6 +324,7 @@ private struct ConnectionRowView: View {
     let onSelect: () -> Void
     let onOpen: () -> Void
     let onOpenWithPassword: () -> Void
+    let onEdit: () -> Void
     let onDelete: () -> Void
     @State private var isHovered = false
 
@@ -346,10 +353,20 @@ private struct ConnectionRowView: View {
                     .lineLimit(1)
             }
             Spacer()
-            Button("Connect") { onOpen() }
+            HStack(spacing: 6) {
+                Button {
+                    onEdit()
+                } label: {
+                    Image(systemName: "slider.horizontal.3")
+                        .font(.system(size: 11.5))
+                }
                 .buttonStyle(NeutralOutlineButtonStyle(theme: theme))
-                .opacity(isHovered || isSelected ? 1 : 0)
-                .allowsHitTesting(isHovered || isSelected)
+                .help("Edit Connection Settings")
+                Button("Connect") { onOpen() }
+                    .buttonStyle(NeutralOutlineButtonStyle(theme: theme))
+            }
+            .opacity(isHovered || isSelected ? 1 : 0)
+            .allowsHitTesting(isHovered || isSelected)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 7)
@@ -362,6 +379,7 @@ private struct ConnectionRowView: View {
             if conn.engine == .postgres || conn.engine == .redis {
                 Button("Connect with Password…") { onOpenWithPassword() }
             }
+            Button("Edit Connection…") { onEdit() }
             Divider()
             Button("Delete Connection", role: .destructive) { onDelete() }
         }

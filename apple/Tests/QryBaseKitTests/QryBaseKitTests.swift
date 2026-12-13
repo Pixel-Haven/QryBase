@@ -518,4 +518,87 @@ final class QryBaseKitTests: XCTestCase {
             state.closeActiveSession()
         }
     }
+
+    @MainActor
+    func testConnectionSettingsUpsertReadOnlyAndAsyncTest() async throws {
+        // 1. Legacy JSON decoding without new Connection Settings fields must succeed cleanly
+        let legacyJSON = """
+        {
+          "id": "legacy-pg-1",
+          "name": "Legacy RDS",
+          "engine": "postgres",
+          "engineBadge": "Pg",
+          "engineColorHex": 3900150,
+          "dialect": "postgres",
+          "environment": "production",
+          "subtitle": "rds.example.com:5432 : postgres",
+          "host": "rds.example.com",
+          "port": 5432,
+          "username": "dbmasteruser",
+          "database": "postgres",
+          "safeMode": "guarded"
+        }
+        """
+        let decoded = try JSONDecoder().decode(SavedConnectionItem.self, from: Data(legacyJSON.utf8))
+        XCTAssertEqual(decoded.tlsMode, "prefer")
+        XCTAssertTrue(decoded.savePasswordInKeychain)
+        XCTAssertFalse(decoded.promptPasswordOnConnect)
+        XCTAssertFalse(decoded.readOnly)
+        XCTAssertTrue(decoded.allowAiSchema)
+        XCTAssertEqual(decoded.connectTimeoutSeconds, 10)
+        XCTAssertEqual(decoded.sshPort, 22)
+
+        // 2. Upsert + Read-Only + Startup SQL + AI Policy + Async Probe
+        let state = QryBaseAppState(persistToDisk: false)
+        let conn = SavedConnectionItem(
+            id: "ro-sqlite-1",
+            name: "Read-Only Audit DB",
+            engine: .sqlite,
+            environment: .production,
+            subtitle: ":memory:",
+            database: "main",
+            sqlitePath: ":memory:",
+            safeMode: "off",
+            readOnly: true,
+            startupSql: "CREATE TEMP VIEW startup_check AS SELECT 42 AS answer;",
+            allowAiSchema: false
+        )
+        state.addConnection(conn)
+        let countAfterAdd = state.connections.count
+        var updated = conn
+        updated.name = "Read-Only Audit DB (Edited)"
+        state.addConnection(updated)
+        XCTAssertEqual(state.connections.count, countAfterAdd, "Upsert by ID must not duplicate connections")
+        XCTAssertEqual(state.connections.first(where: { $0.id == "ro-sqlite-1" })?.name, "Read-Only Audit DB (Edited)")
+
+        let probeResult = await state.testConnectionAsync(updated)
+        if case .failure(let err) = probeResult {
+            XCTFail("Expected async SQLite probe to succeed, got: \(err)")
+        }
+
+        state.openConnection(updated)
+        XCTAssertNotEqual(state.sessionHandle, 0)
+        XCTAssertFalse(state.canEditActiveTable, "Read-Only connection must disable inline grid editing")
+
+        // Startup SQL ran automatically
+        state.sqlText = "SELECT answer FROM startup_check;"
+        state.runCurrentSQL(bypassSafeMode: true)
+        XCTAssertFalse(state.isErrorStatus, state.statusMessage)
+        XCTAssertEqual(state.sqlRows.first?.first?.text, "42")
+
+        // Write SQL must be blocked on Read-Only connection
+        state.sqlText = "DELETE FROM users;"
+        state.runCurrentSQL(bypassSafeMode: true)
+        XCTAssertTrue(state.isErrorStatus)
+        XCTAssertTrue(state.statusMessage.contains("Read-Only"))
+
+        // Connection-level AI Policy blocks Assistant when allowAiSchema == false
+        state.aiPrivacy = .schemaOnly
+        state.aiPrompt = "list users"
+        state.generateAssistantResponse()
+        XCTAssertFalse(state.aiResponseIsSQL)
+        XCTAssertTrue(state.aiResponse.contains("Blocked by Connection AI Policy"))
+
+        state.closeActiveSession()
+    }
 }

@@ -1,6 +1,48 @@
 import Darwin
 import Foundation
+import Security
 import SwiftUI
+
+public enum ConnectionKeychain {
+    private static let service = "dev.qrybase.connections"
+
+    public static func save(password: String, connectionID: String) {
+        let account = connectionID
+        delete(connectionID: connectionID)
+        guard !password.isEmpty, let data = password.data(using: .utf8) else { return }
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
+            kSecValueData as String: data,
+        ]
+        _ = SecItemAdd(query as CFDictionary, nil)
+    }
+
+    public static func load(connectionID: String) -> String? {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: connectionID,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+        ]
+        var result: AnyObject?
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        guard status == errSecSuccess, let data = result as? Data else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    public static func delete(connectionID: String) {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: connectionID,
+        ]
+        _ = SecItemDelete(query as CFDictionary)
+    }
+}
 
 public enum ConnectionEngine: String, Codable, CaseIterable, Sendable {
     case postgres
@@ -65,6 +107,18 @@ public struct SavedConnectionItem: Identifiable, Hashable, Codable, Sendable {
     public var safeMode: String
     public var tlsMode: String
     public var tlsCaPath: String?
+    public var savePasswordInKeychain: Bool
+    public var promptPasswordOnConnect: Bool
+    public var readOnly: Bool
+    public var startupSql: String
+    public var allowAiSchema: Bool
+    public var allowMcpReadOnly: Bool
+    public var connectTimeoutSeconds: Int
+    public var sshEnabled: Bool
+    public var sshHost: String
+    public var sshPort: UInt16
+    public var sshUser: String
+    public var sshKeyPath: String
 
     public var engineColor: Color { Color(hex: engineColorHex) }
 
@@ -84,7 +138,19 @@ public struct SavedConnectionItem: Identifiable, Hashable, Codable, Sendable {
         sqlitePath: String? = nil,
         safeMode: String = "alert",
         tlsMode: String? = nil,
-        tlsCaPath: String? = nil
+        tlsCaPath: String? = nil,
+        savePasswordInKeychain: Bool = true,
+        promptPasswordOnConnect: Bool = false,
+        readOnly: Bool = false,
+        startupSql: String = "",
+        allowAiSchema: Bool = true,
+        allowMcpReadOnly: Bool = true,
+        connectTimeoutSeconds: Int = 10,
+        sshEnabled: Bool = false,
+        sshHost: String = "",
+        sshPort: UInt16 = 22,
+        sshUser: String = "",
+        sshKeyPath: String = ""
     ) {
         self.id = id
         self.name = name
@@ -102,11 +168,25 @@ public struct SavedConnectionItem: Identifiable, Hashable, Codable, Sendable {
         self.safeMode = safeMode
         self.tlsMode = tlsMode ?? (engine == .postgres ? "prefer" : "disable")
         self.tlsCaPath = tlsCaPath
+        self.savePasswordInKeychain = savePasswordInKeychain
+        self.promptPasswordOnConnect = promptPasswordOnConnect
+        self.readOnly = readOnly
+        self.startupSql = startupSql
+        self.allowAiSchema = allowAiSchema
+        self.allowMcpReadOnly = allowMcpReadOnly
+        self.connectTimeoutSeconds = connectTimeoutSeconds
+        self.sshEnabled = sshEnabled
+        self.sshHost = sshHost
+        self.sshPort = sshPort
+        self.sshUser = sshUser
+        self.sshKeyPath = sshKeyPath
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, name, engine, engineBadge, engineColorHex, dialect, environment, subtitle
         case host, port, username, database, sqlitePath, safeMode, tlsMode, tlsCaPath
+        case savePasswordInKeychain, promptPasswordOnConnect, readOnly, startupSql, allowAiSchema, allowMcpReadOnly
+        case connectTimeoutSeconds, sshEnabled, sshHost, sshPort, sshUser, sshKeyPath
     }
 
     public init(from decoder: Decoder) throws {
@@ -127,6 +207,18 @@ public struct SavedConnectionItem: Identifiable, Hashable, Codable, Sendable {
         self.safeMode = try c.decode(String.self, forKey: .safeMode)
         self.tlsMode = try c.decodeIfPresent(String.self, forKey: .tlsMode) ?? (self.engine == .postgres ? "prefer" : "disable")
         self.tlsCaPath = try c.decodeIfPresent(String.self, forKey: .tlsCaPath)
+        self.savePasswordInKeychain = try c.decodeIfPresent(Bool.self, forKey: .savePasswordInKeychain) ?? true
+        self.promptPasswordOnConnect = try c.decodeIfPresent(Bool.self, forKey: .promptPasswordOnConnect) ?? false
+        self.readOnly = try c.decodeIfPresent(Bool.self, forKey: .readOnly) ?? false
+        self.startupSql = try c.decodeIfPresent(String.self, forKey: .startupSql) ?? ""
+        self.allowAiSchema = try c.decodeIfPresent(Bool.self, forKey: .allowAiSchema) ?? true
+        self.allowMcpReadOnly = try c.decodeIfPresent(Bool.self, forKey: .allowMcpReadOnly) ?? true
+        self.connectTimeoutSeconds = try c.decodeIfPresent(Int.self, forKey: .connectTimeoutSeconds) ?? 10
+        self.sshEnabled = try c.decodeIfPresent(Bool.self, forKey: .sshEnabled) ?? false
+        self.sshHost = try c.decodeIfPresent(String.self, forKey: .sshHost) ?? ""
+        self.sshPort = try c.decodeIfPresent(UInt16.self, forKey: .sshPort) ?? 22
+        self.sshUser = try c.decodeIfPresent(String.self, forKey: .sshUser) ?? ""
+        self.sshKeyPath = try c.decodeIfPresent(String.self, forKey: .sshKeyPath) ?? ""
     }
 }
 
@@ -363,6 +455,7 @@ public final class QryBaseAppState: ObservableObject {
     @Published public var showCommitPreviewModal: Bool = false
     @Published public var showSelfHostModal: Bool = false
     @Published public var showCreateConnectionModal: Bool = false
+    @Published public var editingConnection: SavedConnectionItem? = nil
     @Published public var showImportModal: Bool = false
     @Published public var showInsertRowModal: Bool = false
     @Published public var showRawSQLSafeModeModal: Bool = false
@@ -497,13 +590,36 @@ public final class QryBaseAppState: ObservableObject {
         }
     }
 
-    public func addConnection(_ conn: SavedConnectionItem) {
-        connections.insert(conn, at: 0)
+    public func addConnection(_ conn: SavedConnectionItem, password: String? = nil) {
+        if let idx = connections.firstIndex(where: { $0.id == conn.id }) {
+            connections[idx] = conn
+        } else {
+            connections.insert(conn, at: 0)
+        }
+        if activeConnection?.id == conn.id {
+            activeConnection = conn
+        }
+        if persistenceEnabled {
+            if conn.savePasswordInKeychain && !conn.promptPasswordOnConnect,
+               let pw = password, !pw.isEmpty {
+                ConnectionKeychain.save(password: pw, connectionID: conn.id)
+            } else if !conn.savePasswordInKeychain || conn.promptPasswordOnConnect || (password != nil && password!.isEmpty) {
+                ConnectionKeychain.delete(connectionID: conn.id)
+            }
+        }
         persistConnections()
+    }
+
+    public func loadKeychainPassword(for connectionID: String) -> String {
+        guard persistenceEnabled else { return "" }
+        return ConnectionKeychain.load(connectionID: connectionID) ?? ""
     }
 
     public func deleteConnection(id: String) {
         connections.removeAll { $0.id == id }
+        if persistenceEnabled {
+            ConnectionKeychain.delete(connectionID: id)
+        }
         persistConnections()
     }
 
@@ -517,7 +633,7 @@ public final class QryBaseAppState: ObservableObject {
         isErrorStatus = true
     }
 
-    private static func parseRedisDBIndex(_ raw: String) -> Int? {
+    nonisolated private static func parseRedisDBIndex(_ raw: String) -> Int? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if trimmed.hasPrefix("db"), let idx = Int(trimmed.dropFirst(2)), idx >= 0 {
             return idx
@@ -528,7 +644,7 @@ public final class QryBaseAppState: ObservableObject {
         return nil
     }
 
-    private static func probeRedisPing(handle: UInt64) throws {
+    nonisolated private static func probeRedisPing(handle: UInt64) throws {
         let pingRes = try QryBaseCore.executeQuery(handle: handle, sql: "PING", maxRows: 1)
         defer { QryBaseCore.freeCursor(pingRes.result_handle) }
         if let page = try? QryBaseCore.fetchViewport(resultHandle: pingRes.result_handle, rowStart: 0, rowCount: 1),
@@ -539,12 +655,13 @@ public final class QryBaseAppState: ObservableObject {
     }
 
     // MARK: - Connection Lifecycle
-    public func testConnection(_ item: SavedConnectionItem, password: String = "") -> Result<String, Error> {
+    public nonisolated static func performConnectionTest(_ item: SavedConnectionItem, password: String = "") -> Result<String, Error> {
         do {
             let handle: UInt64
             switch item.engine {
             case .sqlite:
-                handle = try QryBaseCore.openSQLite(path: item.sqlitePath ?? ":memory:")
+                let path = item.sqlitePath ?? ":memory:"
+                handle = try QryBaseCore.openSQLite(path: path, readOnly: item.readOnly && path != ":memory:")
             case .postgres:
                 handle = try QryBaseCore.openPostgres(
                     host: item.host,
@@ -585,14 +702,38 @@ public final class QryBaseAppState: ObservableObject {
         }
     }
 
+    public func testConnection(_ item: SavedConnectionItem, password: String = "") -> Result<String, Error> {
+        Self.performConnectionTest(item, password: password)
+    }
+
+    public func testConnectionAsync(_ item: SavedConnectionItem, password: String = "") async -> Result<String, Error> {
+        await Task.detached(priority: .userInitiated) {
+            Self.performConnectionTest(item, password: password)
+        }.value
+    }
+
     public func openConnection(_ item: SavedConnectionItem, password: String = "", seedDemoIfMemory: Bool = true) {
+        if (item.engine == .postgres || item.engine == .redis),
+           item.promptPasswordOnConnect,
+           password.isEmpty {
+            passwordPromptConnection = item
+            showPasswordPromptModal = true
+            return
+        }
+        let effectivePassword: String
+        if password.isEmpty && item.savePasswordInKeychain && !item.promptPasswordOnConnect && (item.engine == .postgres || item.engine == .redis) {
+            effectivePassword = loadKeychainPassword(for: item.id)
+        } else {
+            effectivePassword = password
+        }
         var openedHandle: UInt64 = 0
         var resolvedRedisDB: String? = nil
+        var startupWarning: String? = nil
         do {
             switch item.engine {
             case .sqlite:
                 let path = item.sqlitePath ?? ":memory:"
-                openedHandle = try QryBaseCore.openSQLite(path: path)
+                openedHandle = try QryBaseCore.openSQLite(path: path, readOnly: item.readOnly && path != ":memory:")
                 if seedDemoIfMemory && path == ":memory:" {
                     seedSampleBillingDatabase(handle: openedHandle)
                 }
@@ -601,17 +742,25 @@ public final class QryBaseAppState: ObservableObject {
                     host: item.host,
                     port: item.port,
                     user: item.username,
-                    password: password,
+                    password: effectivePassword,
                     database: item.database,
                     tlsMode: item.tlsMode,
                     caPemPath: item.tlsCaPath ?? ""
                 )
+                if item.readOnly {
+                    let roRes = try QryBaseCore.executeQuery(
+                        handle: openedHandle,
+                        sql: "SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY",
+                        maxRows: 1
+                    )
+                    QryBaseCore.freeCursor(roRes.result_handle)
+                }
             case .redis:
                 openedHandle = try QryBaseCore.openRedis(
                     host: item.host,
                     port: item.port,
                     username: item.username,
-                    password: password,
+                    password: effectivePassword,
                     tlsMode: item.tlsMode,
                     caPemPath: item.tlsCaPath ?? ""
                 )
@@ -628,6 +777,16 @@ public final class QryBaseAppState: ObservableObject {
                         }
                     }
                     resolvedRedisDB = "db\(dbIdx)"
+                }
+            }
+
+            let trimmedStartup = item.startupSql.trimmingCharacters(in: .whitespacesAndNewlines)
+            if item.engine != .redis && !trimmedStartup.isEmpty {
+                do {
+                    let stRes = try QryBaseCore.executeQuery(handle: openedHandle, sql: trimmedStartup, maxRows: 10)
+                    QryBaseCore.freeCursor(stRes.result_handle)
+                } catch {
+                    startupWarning = "Startup SQL warning: \(error.localizedDescription)"
                 }
             }
 
@@ -653,7 +812,7 @@ public final class QryBaseAppState: ObservableObject {
             self.sessionHandle = openedHandle
             openedHandle = 0
             self.activeConnection = item
-            self.activeSessionPassword = password
+            self.activeSessionPassword = effectivePassword
             self.databases = resolvedDatabases
             self.activeDatabase = resolvedActiveDB
             self.schemas = schemaList
@@ -673,8 +832,11 @@ public final class QryBaseAppState: ObservableObject {
             } else {
                 openSqlTab()
             }
-            if !self.isErrorStatus {
-                setStatus("Connected via qrybase-core \(QryBaseCore.coreVersion())")
+            if let warning = startupWarning {
+                setError(warning)
+            } else if !self.isErrorStatus {
+                let roSuffix = item.readOnly ? " · Read-Only" : ""
+                setStatus("Connected via qrybase-core \(QryBaseCore.coreVersion())\(roSuffix)")
             }
         } catch {
             if openedHandle != 0 {
@@ -1074,6 +1236,21 @@ public final class QryBaseAppState: ObservableObject {
         let smLevel = activeConnection?.safeMode ?? "alert"
         let isRedis = activeConnection?.engine == .redis
 
+        if activeConnection?.readOnly == true {
+            do {
+                let roAssess = isRedis
+                    ? try QryBaseCore.evaluateRedisSafeMode(command: trimmed, level: "guarded")
+                    : try QryBaseCore.evaluateSafeMode(sql: trimmed, level: "guarded", dialect: dialect)
+                if roAssess.safety_class != "read_only" {
+                    setError("Connection is configured as Read-Only; write/DDL statements are blocked.")
+                    return
+                }
+            } catch {
+                setError("Read-Only safety check failed (blocked): \(error.localizedDescription)")
+                return
+            }
+        }
+
         if !bypassSafeMode {
             do {
                 let assess = isRedis
@@ -1223,6 +1400,7 @@ public final class QryBaseAppState: ObservableObject {
 
     public var canEditActiveTable: Bool {
         guard activeConnection?.engine != .redis,
+              activeConnection?.readOnly != true,
               let tbl = activeTable,
               tableInfo(named: tbl) != nil else {
             return false
@@ -1266,6 +1444,10 @@ public final class QryBaseAppState: ObservableObject {
               currentRows.indices.contains(rowIndex),
               currentColumns.indices.contains(colIndex),
               currentRows[rowIndex].indices.contains(colIndex) else { return }
+        if activeConnection?.readOnly == true {
+            setError("Connection is Read-Only; cell edits are disabled.")
+            return
+        }
         guard activeConnection?.engine != .redis else {
             setError("Inline SQL editing is not supported on Redis sessions.")
             return
@@ -1303,6 +1485,10 @@ public final class QryBaseAppState: ObservableObject {
 
     public func stageNewRow(values: [String: String?]) {
         guard sessionHandle != 0, let tbl = activeTable else { return }
+        if activeConnection?.readOnly == true {
+            setError("Connection is Read-Only; row insertion is disabled.")
+            return
+        }
         guard activeConnection?.engine != .redis else {
             setError("Row insertion is not supported on Redis sessions.")
             return
@@ -1393,6 +1579,10 @@ public final class QryBaseAppState: ObservableObject {
 
     public func stageDeleteRow(rowIndex: Int) {
         guard sessionHandle != 0, let tbl = activeTable, currentRows.indices.contains(rowIndex), !currentColumns.isEmpty else { return }
+        if activeConnection?.readOnly == true {
+            setError("Connection is Read-Only; row deletion is disabled.")
+            return
+        }
         guard activeConnection?.engine != .redis else {
             setError("Row deletion is not supported on Redis sessions.")
             return
@@ -1479,6 +1669,10 @@ public final class QryBaseAppState: ObservableObject {
 
     public func confirmCommitStaged(biometricVerified: Bool = false) {
         guard sessionHandle != 0, let tbl = activeTable else { return }
+        if activeConnection?.readOnly == true {
+            setError("Connection is Read-Only; committing staged writes is blocked.")
+            return
+        }
         let sm = activeConnection?.safeMode ?? "alert"
         do {
             let affected = try QryBaseCore.commitStagedChecked(
@@ -1779,7 +1973,9 @@ public final class QryBaseAppState: ObservableObject {
             sqlitePath: engine == .sqlite ? item.file_path : nil,
             safeMode: resolvedSafeMode,
             tlsMode: item.tls_mode ?? (engine == .postgres ? "prefer" : "disable"),
-            tlsCaPath: item.tls_ca_path
+            tlsCaPath: item.tls_ca_path,
+            readOnly: item.read_only ?? false,
+            allowAiSchema: item.ai_policy?.lowercased() != "never"
         )
     }
 
@@ -1787,6 +1983,11 @@ public final class QryBaseAppState: ObservableObject {
     public func generateAssistantResponse() {
         let q = aiPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else { return }
+        if activeConnection?.allowAiSchema == false {
+            aiResponse = "Blocked by Connection AI Policy (`Allow Schema Metadata for AI` is disabled in Connection Settings)."
+            aiResponseIsSQL = false
+            return
+        }
         if aiPrivacy == .never {
             aiResponse = "Blocked by AI Privacy Policy (`Never`). Switch policy to `Schema Only` to generate schema-aware SQL."
             aiResponseIsSQL = false
