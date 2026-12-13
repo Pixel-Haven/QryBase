@@ -1011,6 +1011,25 @@ public final class QryBaseAppState: ObservableObject {
         clearStagedUIState()
     }
 
+    public func dismissAllModals() {
+        showDeepLinkApprovalModal = false
+        pendingDeepLink = nil
+        showRawSQLSafeModeModal = false
+        pendingRawSQL = ""
+        pendingRawSafeMode = nil
+        showCommitPreviewModal = false
+        previewPlan = nil
+        showPasswordPromptModal = false
+        passwordPromptConnection = nil
+        showInsertRowModal = false
+        showOpenAnythingModal = false
+        showOpenDatabaseModal = false
+        showImportModal = false
+        showCreateConnectionModal = false
+        editingConnection = nil
+        showSelfHostModal = false
+    }
+
     // MARK: - Tabs, Table Browsing, Sorting, Filtering & Pagination
     @discardableResult
     public func openTableTab(_ tableName: String, schema targetSchema: String? = nil) -> Bool {

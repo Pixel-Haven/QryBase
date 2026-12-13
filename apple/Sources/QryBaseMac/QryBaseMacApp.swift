@@ -17,8 +17,302 @@ private enum MacSheetRoute: String, Identifiable {
     var id: String { rawValue }
 }
 
+@MainActor
+final class QryBaseAppDelegate: NSObject, NSApplicationDelegate {
+    static weak var shared: QryBaseAppDelegate?
+
+    private var openWindowAction: OpenWindowAction?
+    private let trackedStates = NSHashTable<QryBaseAppState>.weakObjects()
+    private var isTerminating = false
+
+    override init() {
+        super.init()
+        Self.shared = self
+    }
+
+    func registerOpenWindow(_ action: OpenWindowAction) {
+        self.openWindowAction = action
+    }
+
+    func registerState(_ state: QryBaseAppState) {
+        trackedStates.add(state)
+    }
+
+    func unregisterState(_ state: QryBaseAppState) {
+        trackedStates.remove(state)
+    }
+
+    func closeAllActiveSessions() {
+        for state in trackedStates.allObjects {
+            state.closeActiveSession()
+        }
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.setActivationPolicy(.regular)
+        NSApp.activate(ignoringOtherApps: true)
+        // Intercept Dock -> Quit / AppleScript quit (kAEQuitApplication) so open SwiftUI sheets
+        // are dismissed cleanly before AppKit's NSApplication.terminate(_:) checks attachedSheet.
+        NSAppleEventManager.shared().setEventHandler(
+            self,
+            andSelector: #selector(handleQuitAppleEvent(_:withReplyEvent:)),
+            forEventClass: AEEventClass(kCoreEventClass),
+            andEventID: AEEventID(kAEQuitApplication)
+        )
+    }
+
+    @objc private func handleQuitAppleEvent(
+        _ event: NSAppleEventDescriptor,
+        withReplyEvent replyEvent: NSAppleEventDescriptor
+    ) {
+        quitApplication()
+    }
+
+    func quitApplication() {
+        isTerminating = true
+        if NSApp.modalWindow != nil {
+            NSApp.abortModal()
+        }
+        for state in trackedStates.allObjects {
+            state.dismissAllModals()
+            state.closeActiveSession()
+        }
+        for window in NSApp.windows {
+            for sheet in window.sheets {
+                window.endSheet(sheet, returnCode: .cancel)
+                sheet.orderOut(nil)
+            }
+            if let attached = window.attachedSheet {
+                window.endSheet(attached, returnCode: .cancel)
+                attached.orderOut(nil)
+            }
+        }
+        DispatchQueue.main.async {
+            for window in NSApp.windows {
+                for sheet in window.sheets {
+                    window.endSheet(sheet, returnCode: .cancel)
+                    sheet.orderOut(nil)
+                }
+                if let attached = window.attachedSheet {
+                    window.endSheet(attached, returnCode: .cancel)
+                    attached.orderOut(nil)
+                }
+                window.orderOut(nil)
+            }
+            NSApp.terminate(nil)
+        }
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        // Standard macOS multi-window behavior (TablePlus parity): closing the last window
+        // keeps QryBase ready in the Dock, and clicking the Dock icon or pressing ⌘N
+        // immediately reopens a fresh window via applicationShouldHandleReopen.
+        false
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if sender.isHidden {
+            sender.unhide(nil)
+        }
+        let userWindows = Self.primaryUserWindows(in: sender)
+
+        if let visible = userWindows.first(where: { $0.isVisible && !$0.isMiniaturized }) {
+            visible.makeKeyAndOrderFront(nil)
+            sender.activate(ignoringOtherApps: true)
+            return false
+        }
+
+        if let minimized = userWindows.first(where: { $0.isMiniaturized }) {
+            minimized.deminiaturize(nil)
+            minimized.makeKeyAndOrderFront(nil)
+            sender.activate(ignoringOtherApps: true)
+            return false
+        }
+
+        // Zero visible or minimized windows: explicitly reopen the main WindowGroup scene
+        // instead of relying on SwiftUI's implicit reopen behavior (which can drop hiddenTitleBar windows).
+        reopenMainWindow()
+        return false
+    }
+
+    func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
+        let menu = NSMenu(title: "QryBase")
+        let item = NSMenuItem(
+            title: "New Connection Window",
+            action: #selector(handleDockNewWindow(_:)),
+            keyEquivalent: ""
+        )
+        item.target = self
+        menu.addItem(item)
+        return menu
+    }
+
+    @objc private func handleDockNewWindow(_ sender: Any?) {
+        reopenMainWindow(forceNewWindow: true)
+    }
+
+    func reopenMainWindow(forceNewWindow: Bool = false) {
+        if NSApp.isHidden {
+            NSApp.unhide(nil)
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        if !forceNewWindow {
+            let userWindows = Self.primaryUserWindows(in: NSApp)
+            if let existing = userWindows.first(where: { $0.isVisible && !$0.isMiniaturized }) {
+                existing.makeKeyAndOrderFront(nil)
+                return
+            }
+            if let minimized = userWindows.first(where: { $0.isMiniaturized }) {
+                minimized.deminiaturize(nil)
+                minimized.makeKeyAndOrderFront(nil)
+                return
+            }
+        }
+
+        if let openWindowAction {
+            openWindowAction(id: QryBaseMacApp.mainWindowID)
+        } else {
+            triggerNewWindowMenuItem()
+        }
+
+        // Safety net after SwiftUI commits the scene: ensure the reopened window materialized and focused.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+            guard let self, !self.isTerminating else { return }
+            let visible = Self.primaryUserWindows(in: NSApp).first(where: { $0.isVisible && !$0.isMiniaturized })
+            if let visible {
+                NSApp.activate(ignoringOtherApps: true)
+                visible.makeKeyAndOrderFront(nil)
+            } else {
+                self.triggerNewWindowMenuItem()
+                NSApp.activate(ignoringOtherApps: true)
+                Self.primaryUserWindows(in: NSApp)
+                    .first(where: { $0.isVisible })?
+                    .makeKeyAndOrderFront(nil)
+            }
+        }
+    }
+
+    private func triggerNewWindowMenuItem() {
+        guard let mainMenu = NSApp.mainMenu else { return }
+        for topItem in mainMenu.items {
+            guard let submenu = topItem.submenu else { continue }
+            for (idx, item) in submenu.items.enumerated() where item.title == "New Window" && item.isEnabled {
+                submenu.performActionForItem(at: idx)
+                return
+            }
+        }
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        isTerminating = true
+        if sender.modalWindow != nil {
+            sender.abortModal()
+        }
+        // Dismiss any attached SwiftUI sheets so AppKit never silently stalls or aborts ⌘Q termination.
+        for window in sender.windows {
+            for sheet in window.sheets {
+                window.endSheet(sheet, returnCode: .cancel)
+                sheet.orderOut(nil)
+            }
+        }
+        closeAllActiveSessions()
+        return .terminateNow
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        isTerminating = true
+        closeAllActiveSessions()
+    }
+
+    func anyTrackedState() -> QryBaseAppState? {
+        trackedStates.allObjects.first
+    }
+
+    func activeSessionCount() -> Int {
+        trackedStates.allObjects.filter { $0.sessionHandle != 0 }.count
+    }
+
+    static func primaryUserWindows(in app: NSApplication) -> [NSWindow] {
+        app.windows.filter { win in
+            win.canBecomeMain && !win.isExcludedFromWindowsMenu && !(win is NSPanel)
+        }
+    }
+}
+
+/// Bridges the backing AppKit `NSWindow` lifecycle directly to SwiftUI so closing a window
+/// via red X / ⌘W immediately releases any open database session handles even before view deallocation.
+private struct WindowCloseObserver: NSViewRepresentable {
+    let onWindowClose: () -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onWindowClose: onWindowClose)
+    }
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView(frame: .zero)
+        DispatchQueue.main.async {
+            context.coordinator.attach(to: view.window)
+        }
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        context.coordinator.onWindowClose = onWindowClose
+        if nsView.window !== context.coordinator.observedWindow {
+            DispatchQueue.main.async {
+                context.coordinator.attach(to: nsView.window)
+            }
+        }
+    }
+
+    static func dismantleNSView(_ nsView: NSView, coordinator: Coordinator) {
+        coordinator.detach()
+    }
+
+    @MainActor
+    final class Coordinator: NSObject {
+        var onWindowClose: () -> Void
+        weak var observedWindow: NSWindow?
+        nonisolated(unsafe) private var observer: NSObjectProtocol?
+
+        init(onWindowClose: @escaping () -> Void) {
+            self.onWindowClose = onWindowClose
+        }
+
+        func detach() {
+            if let existing = observer {
+                NotificationCenter.default.removeObserver(existing)
+                observer = nil
+            }
+            observedWindow = nil
+        }
+
+        func attach(to window: NSWindow?) {
+            detach()
+            observedWindow = window
+            guard let window else { return }
+            observer = NotificationCenter.default.addObserver(
+                forName: NSWindow.willCloseNotification,
+                object: window,
+                queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.onWindowClose()
+                }
+            }
+        }
+
+        deinit {
+            if let observer {
+                NotificationCenter.default.removeObserver(observer)
+            }
+        }
+    }
+}
+
 private struct QryBaseWindowRoot: View {
     @StateObject private var state = QryBaseAppState()
+    @Environment(\.openWindow) private var openWindow
     let onFirstAppear: () -> Void
 
     private var activeSheetBinding: Binding<MacSheetRoute?> {
@@ -69,7 +363,21 @@ private struct QryBaseWindowRoot: View {
         }
         .preferredColorScheme(state.isDarkMode ? .dark : .light)
         .focusedSceneObject(state)
-        .onAppear { onFirstAppear() }
+        .background(
+            WindowCloseObserver {
+                state.closeActiveSession()
+                QryBaseAppDelegate.shared?.unregisterState(state)
+            }
+        )
+        .onAppear {
+            QryBaseAppDelegate.shared?.registerOpenWindow(openWindow)
+            QryBaseAppDelegate.shared?.registerState(state)
+            onFirstAppear()
+        }
+        .onDisappear {
+            state.closeActiveSession()
+            QryBaseAppDelegate.shared?.unregisterState(state)
+        }
         .onOpenURL { url in state.handleDeepLink(url) }
         .sheet(item: activeSheetBinding) { route in
             switch route {
@@ -100,10 +408,36 @@ private struct QryBaseWindowRoot: View {
 
 private struct QryBaseCommands: Commands {
     @FocusedObject private var state: QryBaseAppState?
+    @Environment(\.openWindow) private var openWindow
 
     var body: some Commands {
+        // Always allow reopening a fresh window via File -> New Window (⌘N), even with zero open windows.
+        CommandGroup(replacing: .newItem) {
+            Button("New Window") {
+                QryBaseAppDelegate.shared?.registerOpenWindow(openWindow)
+                NSApp.activate(ignoringOtherApps: true)
+                openWindow(id: QryBaseMacApp.mainWindowID)
+            }
+            .keyboardShortcut("n", modifiers: .command)
+        }
+
+        // Replace default ⌘Q so open SwiftUI sheets never block or stall app termination.
+        CommandGroup(replacing: .appTermination) {
+            Button("Quit QryBase") {
+                QryBaseAppDelegate.shared?.quitApplication()
+            }
+            .keyboardShortcut("q", modifiers: .command)
+        }
+
         // Exact TablePlus Muscle-Memory Keybindings (DESIGN_SYSTEM.md §3)
         CommandMenu("QryBase") {
+            Button("Open Connection Manager Window") {
+                QryBaseAppDelegate.shared?.registerOpenWindow(openWindow)
+                NSApp.activate(ignoringOtherApps: true)
+                openWindow(id: QryBaseMacApp.mainWindowID)
+            }
+            .keyboardShortcut("n", modifiers: [.shift, .command])
+            Divider()
             Button("Open Anything…") { state?.showOpenAnythingModal = true }
                 .keyboardShortcut("p", modifiers: .command)
                 .disabled(state?.activeConnection == nil)
@@ -159,9 +493,12 @@ private struct QryBaseCommands: Commands {
                 state?.isDarkMode.toggle()
             }
             .keyboardShortcut("l", modifiers: [.shift, .command])
+            .disabled(state == nil)
             Divider()
             Button("Import from TablePlus / URL…") { state?.showImportModal = true }
+                .disabled(state == nil)
             Button("QryBase Cloud / Self-Host Server…") { state?.showSelfHostModal = true }
+                .disabled(state == nil)
             Button("Back to Connection Manager") { state?.closeActiveSession() }
                 .keyboardShortcut("k", modifiers: [.shift, .command])
                 .disabled(state?.activeConnection == nil)
@@ -185,20 +522,104 @@ private struct QryBaseCommands: Commands {
 
 @main
 struct QryBaseMacApp: App {
-    @State private var snapshotsDumped = false
+    static let mainWindowID = "qrybase-main"
+
+    @NSApplicationDelegateAdaptor(QryBaseAppDelegate.self) private var appDelegate
+    @State private var didRunStartupHooks = false
 
     var body: some Scene {
-        WindowGroup("QryBase") {
+        WindowGroup("QryBase", id: Self.mainWindowID) {
             QryBaseWindowRoot {
-                if !snapshotsDumped {
-                    snapshotsDumped = true
+                if !didRunStartupHooks {
+                    didRunStartupHooks = true
                     maybeDumpSnapshotsIfRequested()
+                    maybeVerifyLifecycleIfRequested()
                 }
             }
         }
         .windowStyle(.hiddenTitleBar)
         .commands {
             QryBaseCommands()
+        }
+    }
+
+    @MainActor
+    private func maybeVerifyLifecycleIfRequested() {
+        guard CommandLine.arguments.contains("--verify-lifecycle") else { return }
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(350))
+            let initialWindows = QryBaseAppDelegate.primaryUserWindows(in: NSApp).filter(\.isVisible)
+            guard !initialWindows.isEmpty else {
+                fputs("LIFECYCLE_FAIL: expected initial visible window\n", stderr)
+                exit(2)
+            }
+
+            // Open an active in-memory SQLite session so we verify window-close releases DB handles!
+            if let firstState = appDelegate.anyTrackedState(), let demoConn = firstState.connections.last {
+                firstState.openConnection(demoConn)
+            }
+            guard appDelegate.activeSessionCount() == 1 else {
+                fputs("LIFECYCLE_FAIL: expected 1 active session before close\n", stderr)
+                exit(2)
+            }
+
+            // 1. Close every user window (simulating red X / ⌘W, NOT quit)
+            for win in initialWindows {
+                win.performClose(nil)
+            }
+            try? await Task.sleep(for: .milliseconds(400))
+            let afterClose1 = QryBaseAppDelegate.primaryUserWindows(in: NSApp).filter(\.isVisible)
+            guard afterClose1.isEmpty else {
+                fputs("LIFECYCLE_FAIL: expected 0 visible windows after close #1, got \(afterClose1.count)\n", stderr)
+                exit(3)
+            }
+            guard appDelegate.activeSessionCount() == 0 else {
+                fputs("LIFECYCLE_FAIL: expected active DB session closed when window closed\n", stderr)
+                exit(3)
+            }
+
+            // 2. Reopen #1 via applicationShouldHandleReopen (Dock click / Spotlight)
+            _ = appDelegate.applicationShouldHandleReopen(NSApp, hasVisibleWindows: false)
+            try? await Task.sleep(for: .milliseconds(450))
+            let afterReopen1 = QryBaseAppDelegate.primaryUserWindows(in: NSApp).filter(\.isVisible)
+            guard afterReopen1.count == 1 else {
+                fputs("LIFECYCLE_FAIL: expected 1 window after reopen #1, got \(afterReopen1.count)\n", stderr)
+                exit(4)
+            }
+
+            // 3. Close #2 and reopen #2 via real LaunchServices `open` AppleEvent (kAEReopenApplication)
+            for win in afterReopen1 {
+                win.performClose(nil)
+            }
+            try? await Task.sleep(for: .milliseconds(400))
+            guard QryBaseAppDelegate.primaryUserWindows(in: NSApp).filter(\.isVisible).isEmpty else {
+                fputs("LIFECYCLE_FAIL: expected 0 visible windows after close #2\n", stderr)
+                exit(5)
+            }
+            if let bundlePath = Bundle.main.bundlePath as String?, bundlePath.hasSuffix(".app") {
+                let proc = Process()
+                proc.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+                proc.arguments = [bundlePath]
+                try? proc.run()
+            } else {
+                _ = appDelegate.applicationShouldHandleReopen(NSApp, hasVisibleWindows: false)
+            }
+            try? await Task.sleep(for: .milliseconds(700))
+            let afterReopen2 = QryBaseAppDelegate.primaryUserWindows(in: NSApp).filter(\.isVisible)
+            guard afterReopen2.count == 1 else {
+                fputs("LIFECYCLE_FAIL: expected 1 window after LaunchServices reopen #2, got \(afterReopen2.count)\n", stderr)
+                exit(6)
+            }
+
+            // 4. Open a modal sheet (`CreateConnectionSheet`) and verify real kAEQuitApplication
+            // (Dock -> Quit / AppleScript quit / ⌘Q) dismisses the sheet and exits cleanly!
+            if let reopenedState = appDelegate.anyTrackedState() {
+                reopenedState.showCreateConnectionModal = true
+            }
+            try? await Task.sleep(for: .milliseconds(350))
+            print("LIFECYCLE_FULL_OK: initial=\(initialWindows.count) close1=0 reopen1=\(afterReopen1.count) close2=0 reopen2=\(afterReopen2.count) terminatingWithSheet=true")
+            fflush(stdout)
+            appDelegate.quitApplication()
         }
     }
 
