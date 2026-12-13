@@ -36,76 +36,120 @@
     });
   }
 
-  // Mobile Top Navigation Drawer (shared across Home, Docs, Portal & Share)
+  // Mobile Slide-In Side Navigation Drawers (Right primary nav + Left Docs/Portal side nav)
   const topbar = document.querySelector(".topbar");
   const navToggle = document.querySelector(".nav-toggle");
   const topNav = topbar ? topbar.querySelector(".nav") : null;
-  if (topbar && navToggle && topNav) {
+  const sidebarToggle = document.querySelector(".sidebar-toggle");
+  const sideDrawer = document.querySelector(".docs-nav, .portal-sidebar");
+
+  if (topbar || sideDrawer) {
     const backdrop = document.createElement("div");
     backdrop.className = "nav-backdrop";
     backdrop.setAttribute("aria-hidden", "true");
     document.body.appendChild(backdrop);
 
-    function setMenuOpen(open) {
-      topbar.classList.toggle("nav-open", open);
-      backdrop.classList.toggle("open", open);
-      navToggle.setAttribute("aria-expanded", open ? "true" : "false");
+    function makeDrawerHeader(titleText, onClose) {
+      const hdr = document.createElement("div");
+      hdr.className = "drawer-header";
+      const title = document.createElement("span");
+      title.textContent = titleText;
+      const closeBtn = document.createElement("button");
+      closeBtn.type = "button";
+      closeBtn.className = "drawer-close";
+      closeBtn.setAttribute("aria-label", "Close navigation");
+      closeBtn.textContent = "✕";
+      closeBtn.addEventListener("click", onClose);
+      hdr.appendChild(title);
+      hdr.appendChild(closeBtn);
+      return hdr;
     }
 
-    navToggle.addEventListener("click", () => {
-      setMenuOpen(!topbar.classList.contains("nav-open"));
-    });
+    function syncBackdropAndLock() {
+      const navOpen = Boolean(topbar && topbar.classList.contains("nav-open"));
+      const sideOpen = Boolean(sideDrawer && sideDrawer.classList.contains("drawer-open"));
+      const anyOpen = navOpen || sideOpen;
+      backdrop.classList.toggle("open", anyOpen);
+      document.body.classList.toggle("drawer-lock", anyOpen);
+    }
 
-    backdrop.addEventListener("click", () => setMenuOpen(false));
+    function setNavOpen(open) {
+      if (!topbar || !navToggle) return;
+      if (open && sideDrawer && sideDrawer.classList.contains("drawer-open")) {
+        sideDrawer.classList.remove("drawer-open");
+        if (sidebarToggle) sidebarToggle.setAttribute("aria-expanded", "false");
+      }
+      topbar.classList.toggle("nav-open", open);
+      navToggle.setAttribute("aria-expanded", open ? "true" : "false");
+      syncBackdropAndLock();
+    }
 
-    topNav.querySelectorAll("a").forEach((link) => {
-      link.addEventListener("click", () => setMenuOpen(false));
-    });
+    function setSideOpen(open) {
+      if (!sideDrawer || !sidebarToggle) return;
+      if (open && topbar && topbar.classList.contains("nav-open")) {
+        topbar.classList.remove("nav-open");
+        if (navToggle) navToggle.setAttribute("aria-expanded", "false");
+      }
+      sideDrawer.classList.toggle("drawer-open", open);
+      sidebarToggle.setAttribute("aria-expanded", open ? "true" : "false");
+      syncBackdropAndLock();
+    }
+
+    function closeAllDrawers() {
+      setNavOpen(false);
+      setSideOpen(false);
+    }
+
+    if (topNav && navToggle) {
+      if (!topNav.querySelector(".drawer-header")) {
+        topNav.prepend(makeDrawerHeader("Navigation", () => setNavOpen(false)));
+      }
+      navToggle.addEventListener("click", () => {
+        setNavOpen(!topbar.classList.contains("nav-open"));
+      });
+      topNav.querySelectorAll("a").forEach((link) => {
+        link.addEventListener("click", () => setNavOpen(false));
+      });
+    }
+
+    if (sideDrawer && sidebarToggle) {
+      const sideTitle = sideDrawer.classList.contains("docs-nav") ? "Documentation" : "Portal Menu";
+      if (!sideDrawer.querySelector(".drawer-header")) {
+        sideDrawer.prepend(makeDrawerHeader(sideTitle, () => setSideOpen(false)));
+      }
+      sidebarToggle.addEventListener("click", () => {
+        setSideOpen(!sideDrawer.classList.contains("drawer-open"));
+      });
+      sideDrawer.querySelectorAll("a, .portal-nav-btn").forEach((el) => {
+        el.addEventListener("click", () => {
+          if (sideDrawer.classList.contains("docs-nav")) {
+            sideDrawer.querySelectorAll("a").forEach((a) => a.classList.remove("active"));
+            el.classList.add("active");
+          }
+          setSideOpen(false);
+        });
+      });
+    }
+
+    backdrop.addEventListener("click", closeAllDrawers);
 
     document.addEventListener("keydown", (ev) => {
-      if (ev.key === "Escape" && topbar.classList.contains("nav-open")) {
-        setMenuOpen(false);
-        navToggle.focus();
+      if (ev.key === "Escape") {
+        if (topbar && topbar.classList.contains("nav-open")) {
+          setNavOpen(false);
+          if (navToggle) navToggle.focus();
+        } else if (sideDrawer && sideDrawer.classList.contains("drawer-open")) {
+          setSideOpen(false);
+          if (sidebarToggle) sidebarToggle.focus();
+        }
       }
     });
 
     window.addEventListener("resize", () => {
-      if (window.innerWidth > 880 && topbar.classList.contains("nav-open")) {
-        setMenuOpen(false);
-      }
-    });
-  }
-
-  // Collapsible Docs TOC on Mobile & Tablet + Copy Buttons on Docs Code Blocks
-  const docsNav = document.querySelector(".docs-nav");
-  const docsTocToggle = document.querySelector(".docs-toc-toggle");
-  if (docsNav && docsTocToggle) {
-    const tocCurrentLabel = docsTocToggle.querySelector("[data-toc-current]");
-    const tocLinks = Array.from(docsNav.querySelectorAll(".docs-nav-links a"));
-
-    function setTocOpen(open) {
-      docsNav.classList.toggle("toc-open", open);
-      docsTocToggle.setAttribute("aria-expanded", open ? "true" : "false");
-    }
-
-    docsTocToggle.addEventListener("click", () => {
-      setTocOpen(!docsNav.classList.contains("toc-open"));
-    });
-
-    tocLinks.forEach((link) => {
-      link.addEventListener("click", () => {
-        tocLinks.forEach((a) => a.classList.remove("active"));
-        link.classList.add("active");
-        if (tocCurrentLabel) {
-          tocCurrentLabel.textContent = link.textContent || "Jump to section";
-        }
-        setTocOpen(false);
-      });
-    });
-
-    document.addEventListener("keydown", (ev) => {
-      if (ev.key === "Escape" && docsNav.classList.contains("toc-open")) {
-        setTocOpen(false);
+      if (window.innerWidth > 920) {
+        closeAllDrawers();
+      } else if (window.innerWidth > 880 && topbar && topbar.classList.contains("nav-open")) {
+        setNavOpen(false);
       }
     });
   }
