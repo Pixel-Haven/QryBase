@@ -1,0 +1,28 @@
+:8080 {
+	root * /srv/www
+	encode zstd gzip
+
+	header {
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "no-referrer"
+		X-Frame-Options "DENY"
+		Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https: http://127.0.0.1:* http://localhost:*; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+		-Server
+	}
+
+	@health path /healthz
+	respond @health "ok" 200
+
+	@downloads path /downloads/*.dmg /downloads/*.zip /downloads/*.tar.gz /downloads/*.msix /downloads/*.deb
+	header @downloads {
+		Content-Disposition "attachment"
+		Cache-Control "public, max-age=86400"
+	}
+
+	@manifest path /downloads/manifest.json /downloads/SHA256SUMS.txt
+	header @manifest {
+		Cache-Control "no-cache"
+	}
+
+	file_server
+}

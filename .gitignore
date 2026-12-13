@@ -63,11 +63,18 @@ windows/**/*.user
 windows/**/*.suo
 windows/.vs/
 
-# Web / Node
+# Web / Node & Release artifacts
 web/node_modules/
 web/.next/
 web/dist/
 web/.astro/
+web/downloads/*.dmg
+web/downloads/*.zip
+web/downloads/*.tar.gz
+web/downloads/*.msix
+web/downloads/*.deb
+web/downloads/*.AppImage
+dist/
 
 # Local data, dumps & temporary outputs
 *.sqlite

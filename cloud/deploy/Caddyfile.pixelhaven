@@ -1,0 +1,68 @@
+# PixelHaven Production Caddyfile for QryBase
+# Routes marketing site + release downloads, API, Account Portal, and Read-Only Share Viewer.
+
+{$QRYBASE_WEB_DOMAIN:qrybase.dev} {
+	encode zstd gzip
+	header {
+		Strict-Transport-Security "max-age=63072000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "no-referrer"
+		-Server
+	}
+	reverse_proxy qrybase-web:8080
+}
+
+{$QRYBASE_API_DOMAIN:api.qrybase.dev} {
+	encode zstd gzip
+	header {
+		Strict-Transport-Security "max-age=63072000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "no-referrer"
+		-Server
+	}
+	reverse_proxy qrybase-cloud:8080 {
+		header_up X-Forwarded-Proto {scheme}
+	}
+}
+
+{$QRYBASE_ACCOUNT_DOMAIN:account.qrybase.dev} {
+	encode zstd gzip
+	header {
+		Strict-Transport-Security "max-age=63072000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "no-referrer"
+		-Server
+	}
+	@root path /
+	rewrite @root /portal.html
+	@api path /v2/* /oauth/* /.well-known/* /healthz /readyz /metrics
+	handle @api {
+		reverse_proxy qrybase-cloud:8080 {
+			header_up X-Forwarded-Proto {scheme}
+		}
+	}
+	handle {
+		reverse_proxy qrybase-web:8080
+	}
+}
+
+{$QRYBASE_SHARE_DOMAIN:share.qrybase.dev} {
+	encode zstd gzip
+	header {
+		Strict-Transport-Security "max-age=63072000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "no-referrer"
+		-Server
+	}
+	@root path /
+	rewrite @root /share.html
+	@api path /v2/* /healthz /readyz
+	handle @api {
+		reverse_proxy qrybase-cloud:8080 {
+			header_up X-Forwarded-Proto {scheme}
+		}
+	}
+	handle {
+		reverse_proxy qrybase-web:8080
+	}
+}

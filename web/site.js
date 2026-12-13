@@ -318,5 +318,174 @@ qrybase mcp ./local.sqlite`,
     });
   }
 
+  // Live Release Downloads & OS auto-detection from downloads/manifest.json
+  const dlTableBody = document.getElementById("dl-artifacts-body");
+  const dlVersionTag = document.getElementById("dl-version-tag");
+  const dlReleaseMeta = document.getElementById("dl-release-meta");
+  const dlRecTitle = document.getElementById("dl-rec-title");
+  const dlRecSub = document.getElementById("dl-rec-sub");
+  const dlRecBtn = document.getElementById("dl-rec-btn");
+  const dlRecAlt = document.getElementById("dl-rec-alt");
+  const copyShaBtn = document.getElementById("copy-sha256-btn");
+
+  if (copyShaBtn) {
+    copyShaBtn.addEventListener("click", async () => {
+      const cmd = "shasum -a 256 -c SHA256SUMS.txt";
+      try {
+        await navigator.clipboard.writeText(cmd);
+        copyShaBtn.textContent = "Copied!";
+        setTimeout(() => { copyShaBtn.textContent = "Copy Verify Cmd"; }, 1400);
+      } catch {
+        copyShaBtn.textContent = "Copy failed";
+      }
+    });
+  }
+
+  function detectVisitorPlatform() {
+    const ua = (navigator.userAgent || "").toLowerCase();
+    const plat = (navigator.platform || "").toLowerCase();
+    if (ua.includes("win") || plat.includes("win")) return "windows";
+    if (ua.includes("linux") && !ua.includes("android")) return "linux";
+    return "macos";
+  }
+
+  async function loadReleaseDownloads() {
+    if (!dlTableBody) return;
+    try {
+      const res = await fetch("downloads/manifest.json", { cache: "no-store" });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const manifest = await res.json();
+      const artifacts = Array.isArray(manifest.artifacts) ? manifest.artifacts : [];
+      const byName = new Map(artifacts.map((a) => [a.filename, a]));
+
+      if (dlVersionTag && manifest.version) {
+        dlVersionTag.textContent = `v${manifest.version}`;
+      }
+      if (dlReleaseMeta && manifest.commit) {
+        dlReleaseMeta.textContent = `v${manifest.version || "0.1.0"} · commit ${manifest.commit} · ${artifacts.length} artifacts`;
+      }
+
+      // Populate size badges on individual download buttons & metadata captions
+      document.querySelectorAll("[data-artifact]").forEach((el) => {
+        const art = byName.get(el.dataset.artifact);
+        if (art) {
+          el.href = art.url;
+          if (!el.textContent.includes(art.size_human)) {
+            el.textContent = `${el.textContent} (${art.size_human})`;
+          }
+        }
+      });
+      document.querySelectorAll("[data-artifact-meta]").forEach((el) => {
+        const art = byName.get(el.dataset.artifactMeta);
+        if (art) {
+          el.textContent = `${art.size_human} · sha256: ${art.sha256.slice(0, 16)}…`;
+        }
+      });
+
+      // Configure recommended download banner based on visitor OS
+      const visitorOs = detectVisitorPlatform();
+      if (dlRecTitle && dlRecSub && dlRecBtn && dlRecAlt) {
+        const pick = (name) => byName.get(name);
+        if (visitorOs === "linux") {
+          const amd = pick(`QryBase-${manifest.version}-linux-amd64.tar.gz`);
+          const arm = pick(`QryBase-${manifest.version}-linux-arm64.tar.gz`);
+          dlRecTitle.textContent = "Linux (GTK 4 + libadwaita Workbench & CLI)";
+          dlRecSub.textContent = `Wayland-native binary + install.sh${amd ? ` · ${amd.size_human}` : ""}`;
+          if (amd) {
+            dlRecBtn.href = amd.url;
+            dlRecBtn.textContent = `Download Linux x86_64 (${amd.size_human})`;
+          }
+          if (arm) {
+            dlRecAlt.href = arm.url;
+            dlRecAlt.textContent = `Linux ARM64 (${arm.size_human})`;
+          }
+        } else if (visitorOs === "windows") {
+          const win = pick(`qrybase-cli-${manifest.version}-windows-x86_64.zip`);
+          dlRecTitle.textContent = "Windows 10/11 (x64 CLI, MCP Server & qb_ffi.dll)";
+          dlRecSub.textContent = `Native Windows x86_64 bundle${win ? ` · ${win.size_human}` : ""}`;
+          if (win) {
+            dlRecBtn.href = win.url;
+            dlRecBtn.textContent = `Download Windows x64 (.zip · ${win.size_human})`;
+          }
+          dlRecAlt.href = "downloads/SHA256SUMS.txt";
+          dlRecAlt.textContent = "SHA256SUMS.txt";
+        } else {
+          const dmg = pick(`QryBase-${manifest.version}-macos-arm64.dmg`);
+          const zip = pick(`QryBase-${manifest.version}-macos-arm64.zip`);
+          dlRecTitle.textContent = "macOS 14+ (Apple Silicon · Native QryBase.app)";
+          dlRecSub.textContent = `Signed native .dmg installer · Statically linked to Rust libqb_ffi.a${dmg ? ` · ${dmg.size_human}` : ""}`;
+          if (dmg) {
+            dlRecBtn.href = dmg.url;
+            dlRecBtn.textContent = `Download .dmg (${dmg.size_human})`;
+          }
+          if (zip) {
+            dlRecAlt.href = zip.url;
+            dlRecAlt.textContent = `.zip (${zip.size_human})`;
+          }
+        }
+      }
+
+      // Render complete verified artifact inventory table safely via DOM APIs
+      dlTableBody.textContent = "";
+      if (artifacts.length === 0) {
+        const tr = document.createElement("tr");
+        const td = document.createElement("td");
+        td.colSpan = 5;
+        td.className = "null";
+        td.textContent = "No release artifacts built yet — run ./scripts/build-releases.sh";
+        tr.appendChild(td);
+        dlTableBody.appendChild(tr);
+        return;
+      }
+
+      for (const art of artifacts) {
+        const tr = document.createElement("tr");
+
+        const tdFile = document.createElement("td");
+        tdFile.className = "mono";
+        tdFile.textContent = art.filename;
+        tr.appendChild(tdFile);
+
+        const tdPlat = document.createElement("td");
+        tdPlat.className = "mono";
+        tdPlat.textContent = `${art.platform} / ${art.arch} (${art.kind})`;
+        tr.appendChild(tdPlat);
+
+        const tdSize = document.createElement("td");
+        tdSize.className = "mono";
+        tdSize.textContent = art.size_human;
+        tr.appendChild(tdSize);
+
+        const tdHash = document.createElement("td");
+        tdHash.className = "mono";
+        tdHash.style.fontSize = "11px";
+        tdHash.title = art.sha256;
+        tdHash.textContent = `${art.sha256.slice(0, 16)}…${art.sha256.slice(-8)}`;
+        tr.appendChild(tdHash);
+
+        const tdLink = document.createElement("td");
+        const a = document.createElement("a");
+        a.className = "btn btn-sm";
+        a.href = art.url;
+        a.setAttribute("download", art.filename);
+        a.textContent = "Download";
+        tdLink.appendChild(a);
+        tr.appendChild(tdLink);
+
+        dlTableBody.appendChild(tr);
+      }
+    } catch {
+      dlTableBody.textContent = "";
+      const tr = document.createElement("tr");
+      const td = document.createElement("td");
+      td.colSpan = 5;
+      td.className = "null";
+      td.textContent = "Direct download links above are ready; checksum manifest loads when served over HTTP.";
+      tr.appendChild(td);
+      dlTableBody.appendChild(tr);
+    }
+  }
+
   renderDemoWorkbench();
+  loadReleaseDownloads();
 })();

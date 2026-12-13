@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>QryBase by PixelHaven — Query at native speed. Own the base.</title>
   <meta name="description" content="Open-source, clean-room native multi-engine database workbench for macOS, iOS, Linux, and Windows with self-hostable zero-knowledge Suite qb1 E2EE sync.">
-  <link rel="stylesheet" href="styles.css?v=5">
+  <link rel="stylesheet" href="styles.css?v=6">
 </head>
 <body>
   <header class="topbar">
@@ -419,34 +419,112 @@ docker compose exec qrybase-cloud /qrybase-cloud bootstrap</pre>
     <section id="downloads" class="section">
       <div class="section-head">
         <div>
-          <h2>Download &amp; Build QryBase</h2>
-          <p>Native artifacts across every desktop &amp; mobile OS, built directly from this Apache-2.0 monorepo.</p>
+          <h2>Download QryBase <span id="dl-version-tag" class="mono">v0.1.0</span></h2>
+          <p>Pre-built native binaries across macOS, Linux, Windows, CLI/MCP, and self-hosted <code>qrybase-cloud</code>—all SHA-256 verified and built from this Apache-2.0 monorepo.</p>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <span id="dl-release-meta" class="badge mono">Apache-2.0 · Verified Checksums</span>
+          <a class="btn btn-sm" href="downloads/SHA256SUMS.txt" download>SHA256SUMS.txt</a>
         </div>
       </div>
+
+      <div id="dl-recommended-bar" class="dl-hero-banner">
+        <div>
+          <div class="mono" style="font-size:11px;color:var(--qb-emerald);text-transform:uppercase;letter-spacing:0.06em;">Recommended for your platform</div>
+          <div id="dl-rec-title" style="font-size:16px;font-weight:600;color:var(--qb-text-strong);margin-top:2px;">macOS 14+ (Apple Silicon · Native QryBase.app)</div>
+          <div id="dl-rec-sub" class="mono" style="font-size:12px;color:var(--qb-muted);margin-top:2px;">Signed native .dmg installer · Statically linked to Rust libqb_ffi.a</div>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+          <a id="dl-rec-btn" class="btn btn-primary" href="downloads/QryBase-0.1.0-macos-arm64.dmg" download>Download .dmg</a>
+          <a id="dl-rec-alt" class="btn" href="downloads/QryBase-0.1.0-macos-arm64.zip" download>Download .zip</a>
+        </div>
+      </div>
+
       <div class="grid">
         <div class="card">
-          <h3>macOS 14+ (Apple Silicon &amp; Intel)</h3>
-          <p style="margin-bottom:10px;">Standalone <code>QryBase.app</code> statically linked to <code>libqb_ffi.a</code>.</p>
-          <pre class="code-box mono" style="font-size:11.5px;">./apple/Scripts/bundle-macos-app.sh
-open apple/dist/QryBase.app</pre>
+          <h3>macOS 14+ (Apple Silicon)</h3>
+          <p>Standalone signed <code>QryBase.app</code> statically linked to <code>libqb_ffi.a</code> with TablePlus keybindings &amp; Touch ID Safe Mode.</p>
+          <div class="dl-actions">
+            <a class="btn btn-sm btn-primary" href="downloads/QryBase-0.1.0-macos-arm64.dmg" download data-artifact="QryBase-0.1.0-macos-arm64.dmg">Download .dmg</a>
+            <a class="btn btn-sm" href="downloads/QryBase-0.1.0-macos-arm64.zip" download data-artifact="QryBase-0.1.0-macos-arm64.zip">.zip Archive</a>
+          </div>
+          <div class="dl-meta mono" data-artifact-meta="QryBase-0.1.0-macos-arm64.dmg">macOS arm64 · .dmg / .zip</div>
         </div>
+
         <div class="card">
           <h3>Linux (GTK 4 + libadwaita)</h3>
-          <p style="margin-bottom:10px;">Wayland-native workbench &amp; Flathub Flatpak manifest.</p>
-          <pre class="code-box mono" style="font-size:11.5px;">cd linux
-cargo build --release</pre>
+          <p>Wayland-native workbench + <code>qrybase</code> CLI, desktop entry, SVG icon, and 1-command <code>install.sh</code>.</p>
+          <div class="dl-actions">
+            <a class="btn btn-sm btn-primary" href="downloads/QryBase-0.1.0-linux-amd64.tar.gz" download data-artifact="QryBase-0.1.0-linux-amd64.tar.gz">Linux x86_64 (.tar.gz)</a>
+            <a class="btn btn-sm" href="downloads/QryBase-0.1.0-linux-arm64.tar.gz" download data-artifact="QryBase-0.1.0-linux-arm64.tar.gz">Linux ARM64 (.tar.gz)</a>
+          </div>
+          <div class="dl-meta mono" data-artifact-meta="QryBase-0.1.0-linux-amd64.tar.gz">GTK 4 + libadwaita · x86_64 &amp; ARM64</div>
         </div>
+
         <div class="card">
-          <h3>Windows 10/11 (WinUI 3 AOT)</h3>
-          <p style="margin-bottom:10px;">Native AOT executable over <code>qb_ffi.dll</code> + MSIX.</p>
-          <pre class="code-box mono" style="font-size:11.5px;">cargo build --release -p qb-ffi
-dotnet build windows/QryBase.App</pre>
+          <h3>Windows 10/11 (x64 Core, CLI &amp; WinUI 3)</h3>
+          <p>Download pre-built Windows <code>qrybase.exe</code> CLI/MCP + <code>qb_ffi.dll</code> right now; build the WinUI 3 MSIX GUI via <code>dotnet publish</code> or GitHub Actions Windows runner.</p>
+          <div class="dl-actions">
+            <a class="btn btn-sm btn-primary" href="downloads/qrybase-cli-0.1.0-windows-x86_64.zip" download data-artifact="qrybase-cli-0.1.0-windows-x86_64.zip">Windows x64 CLI + DLL (.zip)</a>
+          </div>
+          <div class="dl-meta mono" data-artifact-meta="qrybase-cli-0.1.0-windows-x86_64.zip">Windows x86_64 · qrybase.exe + qb_ffi.dll</div>
         </div>
+
         <div class="card">
-          <h3>CLI &amp; Local MCP Server</h3>
-          <p style="margin-bottom:10px;">Headless PostgreSQL/SQLite query runner &amp; stdio MCP.</p>
-          <pre class="code-box mono" style="font-size:11.5px;">cargo build --release -p qb-cli
-./target/release/qrybase --help</pre>
+          <h3>Standalone CLI &amp; Local MCP Server</h3>
+          <p>Headless SQLite/PostgreSQL query runner, SQL beautifier, TablePlus importer, and Safe-Mode-gated stdio MCP server.</p>
+          <div class="dl-actions">
+            <a class="btn btn-sm" href="downloads/qrybase-cli-0.1.0-macos-arm64.tar.gz" download data-artifact="qrybase-cli-0.1.0-macos-arm64.tar.gz">macOS ARM64</a>
+            <a class="btn btn-sm" href="downloads/qrybase-cli-0.1.0-linux-amd64.tar.gz" download data-artifact="qrybase-cli-0.1.0-linux-amd64.tar.gz">Linux x86_64</a>
+            <a class="btn btn-sm" href="downloads/qrybase-cli-0.1.0-linux-arm64.tar.gz" download data-artifact="qrybase-cli-0.1.0-linux-arm64.tar.gz">Linux ARM64</a>
+          </div>
+          <div class="dl-meta mono" data-artifact-meta="qrybase-cli-0.1.0-macos-arm64.tar.gz">Zero dependencies · Single binary</div>
+        </div>
+
+        <div class="card">
+          <h3>Self-Hosted <code class="mono">qrybase-cloud</code> Server</h3>
+          <p>Static Go + PostgreSQL 18 zero-knowledge sync server bundled with <code>docker-compose.yml</code>, <code>Caddyfile</code>, and <code>.env.example</code>.</p>
+          <div class="dl-actions">
+            <a class="btn btn-sm btn-primary" href="downloads/qrybase-cloud-0.1.0-linux-amd64.tar.gz" download data-artifact="qrybase-cloud-0.1.0-linux-amd64.tar.gz">Server Linux x86_64</a>
+            <a class="btn btn-sm" href="downloads/qrybase-cloud-0.1.0-linux-arm64.tar.gz" download data-artifact="qrybase-cloud-0.1.0-linux-arm64.tar.gz">Server Linux ARM64</a>
+          </div>
+          <div class="dl-meta mono" data-artifact-meta="qrybase-cloud-0.1.0-linux-amd64.tar.gz">Air-gapped ready · CGO_ENABLED=0</div>
+        </div>
+
+        <div class="card">
+          <h3>Build From Source (Apache-2.0)</h3>
+          <p style="margin-bottom:10px;">Reproduce every binary, icon, and checksum locally with a single script.</p>
+          <pre class="code-box mono" style="font-size:11.5px;">./scripts/build-releases.sh
+shasum -a 256 -c web/downloads/SHA256SUMS.txt</pre>
+        </div>
+      </div>
+
+      <div class="dl-checksum-box">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+          <div>
+            <strong class="mono" style="font-size:12.5px;color:var(--qb-text-strong);">Release Artifact Inventory &amp; SHA-256 Checksums</strong>
+            <span id="dl-checksum-sub" class="mono" style="font-size:11.5px;color:var(--qb-muted);margin-left:8px;">Verify every download with <code>shasum -a 256 -c SHA256SUMS.txt</code></span>
+          </div>
+          <div style="display:flex;gap:8px;">
+            <button id="copy-sha256-btn" class="btn btn-sm" type="button">Copy Verify Cmd</button>
+            <a class="btn btn-sm" href="downloads/manifest.json" target="_blank" rel="noopener noreferrer">manifest.json</a>
+          </div>
+        </div>
+        <div class="dl-table-wrap">
+          <table class="qb-grid" id="dl-artifacts-table">
+            <thead>
+              <tr>
+                <th>Artifact</th>
+                <th>Platform</th>
+                <th>Size</th>
+                <th>SHA-256</th>
+                <th>Download</th>
+              </tr>
+            </thead>
+            <tbody id="dl-artifacts-body">
+              <tr><td colspan="5" class="null">Loading release manifest...</td></tr>
+            </tbody>
+          </table>
         </div>
       </div>
     </section>
@@ -464,6 +542,6 @@ dotnet build windows/QryBase.App</pre>
     </div>
   </footer>
 
-  <script src="site.js?v=5"></script>
+  <script src="site.js?v=6"></script>
 </body>
 </html>

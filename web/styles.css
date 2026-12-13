@@ -883,6 +883,47 @@ table.qb-grid tr.diff-delete { background: var(--qb-diff-delete) !important; tex
 .footer-links a { color: var(--qb-muted); text-decoration: none; }
 .footer-links a:hover { color: var(--qb-text-strong); }
 
+/* ================= Downloads ================= */
+.dl-hero-banner {
+  background: var(--qb-panel);
+  border: 1px solid var(--qb-emerald);
+  border-radius: 8px;
+  padding: 16px 20px;
+  margin-bottom: 18px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+}
+
+.dl-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.dl-meta {
+  margin-top: 10px;
+  font-size: 11.5px;
+  color: var(--qb-muted);
+  word-break: break-all;
+}
+
+.dl-checksum-box {
+  margin-top: 18px;
+  background: var(--qb-panel);
+  border: 1px solid var(--qb-border);
+  border-radius: 8px;
+  padding: 16px 18px;
+}
+
+.dl-table-wrap {
+  overflow-x: auto;
+  margin-top: 12px;
+}
+
 @media (max-width: 920px) {
   .wb-body { grid-template-columns: minmax(0, 1fr); }
   .wb-rail, .wb-sidebar, .wb-inspector, .wb-toolbar-icons { display: none; }
