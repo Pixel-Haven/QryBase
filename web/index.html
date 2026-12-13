@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>QryBase by PixelHaven — Query at native speed. Own the base.</title>
   <meta name="description" content="Open-source, clean-room native multi-engine database workbench for macOS, iOS, Linux, and Windows with self-hostable zero-knowledge Suite qb1 E2EE sync.">
-  <link rel="stylesheet" href="styles.css?v=6">
+  <link rel="stylesheet" href="styles.css?v=7">
 </head>
 <body>
   <header class="topbar">
@@ -19,7 +19,15 @@
       <span>QryBase</span>
       <span class="badge">Apache-2.0</span>
     </a>
-    <nav class="nav">
+    <button class="nav-toggle" type="button" aria-label="Toggle navigation menu" aria-expanded="false" aria-controls="primary-nav">
+      <svg class="icon-menu" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+        <line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="17" x2="20" y2="17"/>
+      </svg>
+      <svg class="icon-close" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+        <line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/>
+      </svg>
+    </button>
+    <nav id="primary-nav" class="nav">
       <a href="#workbench">Workbench</a>
       <a href="#platforms">Platforms</a>
       <a href="#engines">Engines</a>
@@ -542,6 +550,6 @@ shasum -a 256 -c web/downloads/SHA256SUMS.txt</pre>
     </div>
   </footer>
 
-  <script src="site.js?v=6"></script>
+  <script src="site.js?v=7"></script>
 </body>
 </html>

@@ -36,6 +36,104 @@
     });
   }
 
+  // Mobile Top Navigation Drawer (shared across Home, Docs, Portal & Share)
+  const topbar = document.querySelector(".topbar");
+  const navToggle = document.querySelector(".nav-toggle");
+  const topNav = topbar ? topbar.querySelector(".nav") : null;
+  if (topbar && navToggle && topNav) {
+    const backdrop = document.createElement("div");
+    backdrop.className = "nav-backdrop";
+    backdrop.setAttribute("aria-hidden", "true");
+    document.body.appendChild(backdrop);
+
+    function setMenuOpen(open) {
+      topbar.classList.toggle("nav-open", open);
+      backdrop.classList.toggle("open", open);
+      navToggle.setAttribute("aria-expanded", open ? "true" : "false");
+    }
+
+    navToggle.addEventListener("click", () => {
+      setMenuOpen(!topbar.classList.contains("nav-open"));
+    });
+
+    backdrop.addEventListener("click", () => setMenuOpen(false));
+
+    topNav.querySelectorAll("a").forEach((link) => {
+      link.addEventListener("click", () => setMenuOpen(false));
+    });
+
+    document.addEventListener("keydown", (ev) => {
+      if (ev.key === "Escape" && topbar.classList.contains("nav-open")) {
+        setMenuOpen(false);
+        navToggle.focus();
+      }
+    });
+
+    window.addEventListener("resize", () => {
+      if (window.innerWidth > 880 && topbar.classList.contains("nav-open")) {
+        setMenuOpen(false);
+      }
+    });
+  }
+
+  // Collapsible Docs TOC on Mobile & Tablet + Copy Buttons on Docs Code Blocks
+  const docsNav = document.querySelector(".docs-nav");
+  const docsTocToggle = document.querySelector(".docs-toc-toggle");
+  if (docsNav && docsTocToggle) {
+    const tocCurrentLabel = docsTocToggle.querySelector("[data-toc-current]");
+    const tocLinks = Array.from(docsNav.querySelectorAll(".docs-nav-links a"));
+
+    function setTocOpen(open) {
+      docsNav.classList.toggle("toc-open", open);
+      docsTocToggle.setAttribute("aria-expanded", open ? "true" : "false");
+    }
+
+    docsTocToggle.addEventListener("click", () => {
+      setTocOpen(!docsNav.classList.contains("toc-open"));
+    });
+
+    tocLinks.forEach((link) => {
+      link.addEventListener("click", () => {
+        tocLinks.forEach((a) => a.classList.remove("active"));
+        link.classList.add("active");
+        if (tocCurrentLabel) {
+          tocCurrentLabel.textContent = link.textContent || "Jump to section";
+        }
+        setTocOpen(false);
+      });
+    });
+
+    document.addEventListener("keydown", (ev) => {
+      if (ev.key === "Escape" && docsNav.classList.contains("toc-open")) {
+        setTocOpen(false);
+      }
+    });
+  }
+
+  document.querySelectorAll(".docs-content pre.code-box").forEach((pre) => {
+    if (pre.parentElement && pre.parentElement.classList.contains("code-wrap")) return;
+    const wrap = document.createElement("div");
+    wrap.className = "code-wrap";
+    pre.parentNode.insertBefore(wrap, pre);
+    wrap.appendChild(pre);
+
+    const copyBtn = document.createElement("button");
+    copyBtn.type = "button";
+    copyBtn.className = "btn btn-sm copy-btn";
+    copyBtn.textContent = "Copy";
+    copyBtn.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(pre.textContent || "");
+        copyBtn.textContent = "Copied";
+        setTimeout(() => { copyBtn.textContent = "Copy"; }, 1400);
+      } catch {
+        copyBtn.textContent = "Failed";
+        setTimeout(() => { copyBtn.textContent = "Copy"; }, 1400);
+      }
+    });
+    wrap.appendChild(copyBtn);
+  });
+
   // Interactive 5-Zone Workbench Preview on index.html
   const banner = document.getElementById("wb-env-banner");
   const safePill = document.getElementById("demo-safe-pill");

@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>QryBase Documentation &amp; Self-Hosting Guide — docs.qrybase.dev</title>
-  <link rel="stylesheet" href="styles.css?v=6">
+  <link rel="stylesheet" href="styles.css?v=7">
 </head>
 <body>
   <header class="topbar">
@@ -18,7 +18,15 @@
       <span>QryBase Docs</span>
       <span class="badge">v0.1</span>
     </a>
-    <nav class="nav">
+    <button class="nav-toggle" type="button" aria-label="Toggle navigation menu" aria-expanded="false" aria-controls="primary-nav">
+      <svg class="icon-menu" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+        <line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="17" x2="20" y2="17"/>
+      </svg>
+      <svg class="icon-close" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+        <line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/>
+      </svg>
+    </button>
+    <nav id="primary-nav" class="nav">
       <a href="index.html">Home</a>
       <a href="docs.html" class="active">Docs</a>
       <a href="share.html">Share Viewer</a>
@@ -28,18 +36,29 @@
   </header>
 
   <div class="docs-layout">
-    <aside class="docs-nav">
-      <h4>Getting Started</h4>
-      <a href="#quickstart">Quickstart</a>
-      <a href="#tableplus-migration">TablePlus Migration</a>
-      <a href="#keybindings">Keybindings</a>
-      <h4>Self-Hosting</h4>
-      <a href="#self-hosting">Docker Compose</a>
-      <a href="#kubernetes">Kubernetes Helm</a>
-      <a href="#bootstrap">Bootstrap Owner Claim</a>
-      <h4>Security &amp; AI</h4>
-      <a href="#e2ee">Suite qb1 E2EE</a>
-      <a href="#mcp">Local MCP Server</a>
+    <aside class="docs-nav" aria-label="Documentation sections">
+      <button class="docs-toc-toggle" type="button" aria-expanded="false" aria-controls="docs-toc-links">
+        <span>On this page</span>
+        <span class="toc-meta">
+          <span data-toc-current>Quickstart</span>
+          <svg class="toc-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polyline points="6 9 12 15 18 9"/>
+          </svg>
+        </span>
+      </button>
+      <div id="docs-toc-links" class="docs-nav-links">
+        <h4>Getting Started</h4>
+        <a href="#quickstart" class="active">Quickstart</a>
+        <a href="#tableplus-migration">TablePlus Migration</a>
+        <a href="#keybindings">Keybindings</a>
+        <h4>Self-Hosting</h4>
+        <a href="#self-hosting">Docker Compose</a>
+        <a href="#kubernetes">Kubernetes Helm</a>
+        <a href="#bootstrap">Bootstrap Owner Claim</a>
+        <h4>Security &amp; AI</h4>
+        <a href="#e2ee">Suite qb1 E2EE</a>
+        <a href="#mcp">Local MCP Server</a>
+      </div>
     </aside>
 
     <article class="docs-content">
@@ -62,12 +81,13 @@ open apple/dist/QryBase.app</pre>
 
       <h2 id="keybindings">3. TablePlus Muscle-Memory Keybindings</h2>
       <div class="data-table-wrap">
-        <table class="qb-grid">
+        <table class="qb-grid docs-keybindings-table">
           <thead><tr><th>Shortcut (macOS)</th><th>Action</th></tr></thead>
           <tbody>
             <tr><td>⌘P</td><td>Open Anything — fuzzy jump to tables, views, or new SQL tab</td></tr>
             <tr><td>⌘K</td><td>Open / Switch Database</td></tr>
             <tr><td>⌘E</td><td>Open new SQL Query tab</td></tr>
+            <tr><td>⌘W / ⇧⌘W</td><td>Close active tab (or window when 0 tabs remain) / Close window</td></tr>
             <tr><td>⌘S</td><td>Preview &amp; Commit staged diffs atomically (with Safe Mode gate)</td></tr>
             <tr><td>⇧⌘⌫</td><td>Discard all uncommitted staged changes</td></tr>
             <tr><td>⌘Z / ⇧⌘Z</td><td>Undo / Redo staged grid edits, inserts, and deletes</td></tr>
@@ -131,6 +151,6 @@ docker compose up -d --build --wait</pre>
     </div>
   </footer>
 
-  <script src="site.js?v=6"></script>
+  <script src="site.js?v=7"></script>
 </body>
 </html>
