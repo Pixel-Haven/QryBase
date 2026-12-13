@@ -99,9 +99,14 @@
       setStatus("API origin must use https:// (or loopback http://) with no path.", true);
       return;
     }
-    const token = tokenEl.value.trim();
+    let token = tokenEl.value.trim();
+    const pastedMatch = token.match(/\/s\/([0-9A-Za-z]{43})/) || token.match(/[?&#]token=([0-9A-Za-z]{43})/);
+    if (pastedMatch) {
+      token = pastedMatch[1];
+      tokenEl.value = token;
+    }
     if (!token) {
-      setStatus("Please provide a 43-character share token.", true);
+      setStatus("Paste a share link or code to view the query.", true);
       return;
     }
     const originSuffix = origin !== "https://api.qrybase.dev"
@@ -123,7 +128,9 @@
         const code = (data && data.code) || "error";
         const detail = (data && data.detail) || resp.statusText || "Unexpected server response";
         if (resp.status === 401 && code === "share_password_required") {
-          setStatus("This shared snapshot is password-protected. Enter the password and submit.", true);
+          const opts = document.getElementById("share-options");
+          if (opts) opts.open = true;
+          setStatus("This shared link is password-protected. Enter the password below and click Open.", true);
           pwEl.focus();
         } else if (resp.status === 410) {
           setStatus("410 Gone: This share link has expired or been revoked.", true);

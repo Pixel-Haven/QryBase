@@ -1,0 +1,144 @@
+# QryBase - Complete Technical Reference for AI Agents (`llms-full.txt`)
+
+- Website: https://qrybase.dev
+- AI Agents Page: https://qrybase.dev/agents
+- Hosted Cloud API: https://api.qrybase.dev
+- License: Apache-2.0 (Clean-Room Native Implementation by PixelHaven)
+- Release Manifest: https://qrybase.dev/downloads/manifest.json
+- Checksums: https://qrybase.dev/downloads/SHA256SUMS.txt
+
+---
+
+## 1. Architecture Overview
+
+- **Core Engine (`core/` - Rust):** Single unified workspace (`qrybase-core`, `libqb_ffi`) providing all native database drivers (PostgreSQL, MySQL/MariaDB, SQLite, Redis/Valkey), SQL/Redis/JSON syntax lexing & formatting, Safe Mode evaluation, staged row diffing (non-auto-committing), schema comparison, CSV/JSON/SQL/Markdown export, TablePlus `Connections.plist` + URL import, local MCP stdio server, and Suite `qb1` E2EE cryptography (`aws-lc-rs`, zero OpenSSL).
+- **Native Desktop & Mobile Clients:**
+  - macOS (`apple/`): SwiftUI + AppKit (`NSTextView` syntax editor, Keychain password storage, Touch ID Guarded Safe Mode), statically linked against `libqb_ffi.a`.
+  - Linux (`linux/`): Rust + GTK 4 + libadwaita.
+  - Windows (`windows/`): C# + WinUI 3 + Direct2D (`qb_ffi.dll`).
+- **Cloud & Self-Hosted Sync Server (`cloud/` - Go + PostgreSQL 18):**
+  - Single static `CGO_ENABLED=0` binary (`qrybase-cloud`) with embedded forward-only PostgreSQL 18 migrations (`//go:embed`).
+  - Supports `PROFILE=saas` (managed PixelHaven cloud) and `PROFILE=selfhosted` (100% air-gapped, unlimited devices, zero outbound calls to `*.qrybase.dev`, self-signed Ed25519 entitlements covering all 12 feature codes).
+
+---
+
+## 2. Supported Database Engines & Syntax Highlighting
+
+- **Native Bundled Drivers:** PostgreSQL (plus Redshift, CockroachDB, Greenplum), MySQL & MariaDB/SingleStore (pure-Rust `rustls` TLS 1.2/1.3), SQLite & LibSQL, Redis / Valkey.
+- **23-Engine Connection Catalog & Multi-Dialect Highlighting:**
+  - SQL dialects: PostgreSQL, Redshift, CockroachDB, Greenplum, Oracle, Snowflake, BigQuery, Athena, Cassandra, InfluxDB, Vertica, MySQL, MariaDB, SQLite, LibSQL, Cloudflare D1, DuckDB, Microsoft SQL Server, ClickHouse.
+  - Key-Value: Redis / Valkey CLI command, option, key, string, number, comment highlighting.
+  - Document / Search / JSON DSL: MongoDB MQL, Elasticsearch DSL, DynamoDB JSON highlighting.
+
+---
+
+## 3. CLI & Local MCP Server
+
+### CLI Commands
+```bash
+# Inspect version
+qrybase version
+
+# Execute SQL with Safe Mode gating and structured JSON output
+qrybase query postgres://user@127.0.0.1:5432/app "SELECT count(*) FROM users;" --safe-mode --format json
+
+# Introspect schema to JSON
+qrybase schema /path/to/database.sqlite --format json
+
+# Format SQL
+qrybase beautify --dialect postgres "select id, email from users where active = true;"
+
+# Import TablePlus Connections.plist (strips plaintext passwords and SSH private keys)
+qrybase import-tableplus ~/Library/Application\ Support/com.tinyapp.TablePlus/Data/Connections.plist
+
+# Start stdio JSON-RPC 2.0 MCP server (read-only Safe Mode enforced)
+qrybase mcp /path/to/database.sqlite
+```
+
+### MCP Client Configuration (Claude Code / Cursor / Codex / Antigravity)
+```json
+{
+  "mcpServers": {
+    "qrybase": {
+      "command": "/path/to/qrybase",
+      "args": ["mcp", "/path/to/database.sqlite"]
+    }
+  }
+}
+```
+
+### MCP Safety Guarantees
+- All MCP queries pass through Rust Safe Mode evaluation (`guarded` read-only policy).
+- Multi-statement piggybacking (e.g., `SELECT 1; DROP TABLE users;`) is parsed by the Rust SQL splitter and blocked fail-closed.
+- No database credentials or row data are transmitted to external AI providers unless explicitly permitted by connection-level AI privacy policy.
+
+---
+
+## 4. `qrybase-cloud` REST API (`/v2`) & Auth
+
+- **Public Endpoints (no Bearer token required):**
+  - `GET /healthz` - service status, profile (`saas` | `selfhosted`), version
+  - `GET /readyz` - PostgreSQL 18 connectivity check
+  - `GET /.well-known/openid-configuration` - OAuth 2.0 / OIDC metadata
+  - `GET /.well-known/oauth-protected-resource` - RFC 9728 protected resource metadata
+  - `GET /v2/entitlement-keys` - Ed25519 JWKS for offline native app verification
+  - `GET /v2/pricing` - deployment plan & policy catalog
+  - `GET /v2/shared/{token}` - read-only shared query snapshot (supports `X-Share-Password` header)
+  - `POST /v2/shared/{token}/report` - report abuse/leak on a shared link
+- **OAuth 2.0 PKCE (S256) + RFC 9207:**
+  - `GET /oauth/authorize` (`client_id`: `qrybase-portal`, `qrybase-macos`, `qrybase-ios`, `qrybase-linux`, `qrybase-windows`, `qrybase-cli`)
+  - `POST /oauth/token` (`authorization_code` + PKCE `code_verifier`, or rotating `refresh_token`)
+  - `POST /oauth/revoke`
+- **Authenticated Endpoints (require `Authorization: Bearer <access_token>`):**
+  - `GET /v2/me` - active account profile & policy flags
+  - `GET /v2/devices`, `POST /v2/devices`, `DELETE /v2/devices/{id}`
+  - `POST /v2/entitlements/issue` - issues signed Ed25519 `qrybase-entitlement+jwt`
+  - `GET /v2/sync/scopes`, `POST /v2/sync/scopes/{id}/push`, `GET /v2/sync/scopes/{id}/pull` (ETag & horizon revisions)
+  - `GET /v2/teams`, `POST /v2/teams`, `GET /v2/teams/{id}`, `POST /v2/teams/{id}/invitations`
+  - `GET /v2/shares`, `POST /v2/shares`, `DELETE /v2/shares/{id}`
+  - `POST /v2/bootstrap/redeem` - redeem one-time owner claim code on `PROFILE=selfhosted`
+
+---
+
+## 5. Zero-Knowledge Encryption (Suite `qb1`)
+
+- Implemented in Rust (`core/crates/qb-keys`) over `aws-lc-rs`.
+- **Device & Scope Grants:** HPKE Base Mode (RFC 9180) with X25519 + HKDF-SHA256 + AES-256-GCM.
+- **Secret Envelopes:** AES-256-GCM with AAD bound to exact connection destination (`host`, `port`, `tls_mode`, SSH target) and Ed25519 signatures.
+- **Server-Side Defense in Depth:** `qrybase-cloud` rejects any non-envelope sync payload containing plaintext secret field names (`password`, `private_key`, `passphrase`, `token`, `secret`).
+
+---
+
+## 6. Self-Hosting `qrybase-cloud`
+
+### Docker Compose
+```bash
+cd cloud/deploy
+cp .env.example .env
+# Generate a 32-byte Ed25519 seed for SIGNING_ED25519_SEED_B64:
+openssl rand -base64 32
+docker compose up -d --build --wait
+# Issue one-time server owner bootstrap claim code:
+docker compose exec qrybase-cloud /qrybase-cloud bootstrap
+```
+
+### Key Environment Variables
+- `PROFILE`: `selfhosted` (default air-gapped) or `saas`
+- `DATABASE_URL`: PostgreSQL 18 connection string (e.g., `postgres://qrybase:...@postgres:5432/qrybase?sslmode=disable`)
+- `LISTEN_ADDR`: `:8080`
+- `PUBLIC_API_ORIGIN`: `https://api.yourdomain.com`
+- `PUBLIC_ACCOUNT_ORIGIN`: `https://yourdomain.com` (strict CORS + OAuth redirect allowlist)
+- `PUBLIC_SHARE_ORIGIN`: `https://yourdomain.com`
+- `SIGNING_ED25519_SEED_B64`: 32-byte random base64/base64url seed
+- `CLIENT_IP_MODE`: `none`, `xff`, or `header` (with `TRUSTED_PROXY_CIDRS` when behind reverse proxy)
+- `OIDC_ISSUER_URL`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET`, `OIDC_ADMIN_GROUP_IDS`: optional upstream OIDC IdP (Keycloak, Okta, Entra ID, PixelPass)
+
+### Kubernetes (Helm)
+```bash
+helm upgrade --install qrybase cloud/deploy/helm/qrybase-cloud \
+  --namespace qrybase --create-namespace \
+  --set config.publicApiOrigin=https://qrybase.acme.internal \
+  --set config.publicAccountOrigin=https://qrybase.acme.internal \
+  --set config.publicShareOrigin=https://qrybase.acme.internal
+```
+Includes a pre-upgrade migration Job hook and egress `NetworkPolicy` (`allowExternalEgress: false` by default).

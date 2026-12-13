@@ -4,8 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="referrer" content="no-referrer">
-  <title>QryBase Share Viewer — share.qrybase.dev</title>
-  <link rel="stylesheet" href="styles.css?v=8">
+  <title>Shared Query — QryBase</title>
+  <link rel="stylesheet" href="styles.css?v=9">
 </head>
 <body>
   <header class="topbar">
@@ -16,8 +16,7 @@
         <path d="M10 42.5L32 55L40.5 50.2" stroke="currentColor" stroke-width="4.5" stroke-linecap="round"/>
         <path d="M38 39L55 51" stroke="#22C55E" stroke-width="5.2" stroke-linecap="round"/>
       </svg>
-      <span>QryBase Share</span>
-      <span class="badge">Read-Only Snapshot</span>
+      <span>QryBase</span>
     </a>
     <button class="nav-toggle" type="button" aria-label="Toggle navigation menu" aria-expanded="false" aria-controls="primary-nav">
       <svg class="icon-menu" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
@@ -30,34 +29,42 @@
     <nav id="primary-nav" class="nav">
       <a href="index.html">Home</a>
       <a href="docs.html">Docs</a>
-      <a href="portal.html">Account Portal</a>
+      <a href="agents.html">For AI Agents</a>
       <button id="theme-toggle" class="btn btn-sm" type="button">Light Mode</button>
-      <a id="deep-link-btn" class="btn btn-sm btn-primary" href="qrybase://share">Open in QryBase App</a>
+      <a id="deep-link-btn" class="btn btn-sm btn-primary" href="qrybase://share">Open in App</a>
     </nav>
   </header>
 
-  <main class="container" style="padding-top:28px;">
-    <form id="share-form" class="card" style="margin-bottom:18px;">
-      <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;">
-        <input id="api-origin" class="input mono" style="flex:1;min-width:min(220px, 100%);" value="https://api.qrybase.dev" placeholder="https://api.qrybase.dev or self-hosted origin" aria-label="QryBase API Origin">
-        <input id="share-token" class="input mono" style="flex:1;min-width:min(260px, 100%);" placeholder="43-char base62 share token" aria-label="Share Token">
-        <input id="share-password" type="password" class="input" style="flex:0 1 180px;min-width:0;width:min(180px, 100%);" placeholder="Password (optional)" aria-label="Share Password">
-        <button id="load-btn" class="btn btn-primary" type="submit">Load Snapshot</button>
+  <main class="container">
+    <form id="share-form" class="auth-card share-gate">
+      <h1>Open a shared query</h1>
+      <p class="auth-sub">Paste a QryBase share link or code to view the read-only SQL and results.</p>
+
+      <div class="auth-form">
+        <input id="share-token" class="input" placeholder="Paste share link or code" aria-label="Share link or code">
+        <button id="load-btn" class="btn btn-primary" type="submit">View Query</button>
       </div>
-      <p id="status-line" class="mono" style="margin:10px 0 0;color:var(--qb-muted);font-size:12px;">
-        Enter a share token or open /s/&lt;token&gt; to view SQL and result rows safely (never auto-executes).
-      </p>
+
+      <p id="status-line" style="margin:12px 0 0;color:var(--qb-muted);font-size:12.5px;"></p>
+
+      <details id="share-options" class="subtle-details">
+        <summary>Password or self-hosted server? ▾</summary>
+        <div class="subtle-details-body">
+          <input id="share-password" type="password" class="input" placeholder="Password (if protected)" aria-label="Share Password">
+          <input id="api-origin" class="input mono" value="https://api.qrybase.dev" placeholder="https://api.qrybase.dev" aria-label="Server URL">
+        </div>
+      </details>
     </form>
 
-    <section id="snapshot-view" style="display:none;">
+    <section id="snapshot-view" style="display:none;margin-top:24px;">
       <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;margin-bottom:12px;">
         <div>
-          <h2 id="share-title" style="margin:0;font-size:20px;"></h2>
+          <h2 id="share-title" style="margin:0;font-size:20px;color:var(--qb-text-strong);"></h2>
           <div id="share-meta" class="mono" style="margin-top:4px;font-size:11.5px;color:var(--qb-muted);"></div>
         </div>
         <div style="display:flex;gap:8px;">
-          <button id="download-csv-btn" class="btn" type="button">Export CSV</button>
-          <button id="report-btn" class="btn" type="button" style="color:var(--qb-prod-accent);">Report Leak</button>
+          <button id="download-csv-btn" class="btn btn-sm" type="button">Download CSV</button>
+          <button id="report-btn" class="btn btn-sm btn-danger" type="button">Report</button>
         </div>
       </div>
 
@@ -72,7 +79,7 @@
     </section>
   </main>
 
-  <script src="site.js?v=8"></script>
-  <script src="share.js?v=8"></script>
+  <script src="site.js?v=9"></script>
+  <script src="share.js?v=9"></script>
 </body>
 </html>

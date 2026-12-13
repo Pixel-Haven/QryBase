@@ -3,8 +3,9 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>QryBase Documentation &amp; Self-Hosting Guide — docs.qrybase.dev</title>
-  <link rel="stylesheet" href="styles.css?v=8">
+  <title>QryBase Docs</title>
+  <meta name="description" content="Simple getting started guide for QryBase: install, import from TablePlus, shortcuts, AI agents, and self-hosting.">
+  <link rel="stylesheet" href="styles.css?v=9">
 </head>
 <body>
   <header class="topbar">
@@ -22,7 +23,6 @@
           <path d="M38 39L55 51" stroke="#22C55E" stroke-width="5.2" stroke-linecap="round"/>
         </svg>
         <span>QryBase Docs</span>
-        <span class="badge">v0.1</span>
       </a>
     </div>
     <button class="nav-toggle" type="button" aria-label="Toggle navigation menu" aria-expanded="false" aria-controls="primary-nav">
@@ -36,119 +36,94 @@
     <nav id="primary-nav" class="nav">
       <a href="index.html">Home</a>
       <a href="docs.html" class="active">Docs</a>
-      <a href="share.html">Share Viewer</a>
+      <a href="agents.html">For AI Agents</a>
       <button id="theme-toggle" class="btn btn-sm" type="button">Light Mode</button>
-      <a class="btn btn-sm btn-primary" href="portal.html">Account Portal</a>
+      <a class="btn btn-sm btn-primary" href="portal.html">Sign In</a>
     </nav>
   </header>
 
   <div class="docs-layout">
     <aside id="docs-sidebar" class="docs-nav" aria-label="Documentation sections">
       <div id="docs-toc-links" class="docs-nav-links">
-        <h4>Getting Started</h4>
-        <a href="#quickstart" class="active">Quickstart</a>
-        <a href="#tableplus-migration">TablePlus Migration</a>
-        <a href="#keybindings">Keybindings</a>
-        <h4>Self-Hosting</h4>
-        <a href="#self-hosting">Docker Compose</a>
-        <a href="#kubernetes">Kubernetes Helm</a>
-        <a href="#bootstrap">Bootstrap Owner Claim</a>
-        <h4>Security &amp; AI</h4>
-        <a href="#e2ee">Suite qb1 E2EE</a>
-        <a href="#mcp">Local MCP Server</a>
+        <h4>Basics</h4>
+        <a href="#install" class="active">Install &amp; Connect</a>
+        <a href="#import">Import from TablePlus</a>
+        <a href="#shortcuts">Keyboard Shortcuts</a>
+        <h4>Next Steps</h4>
+        <a href="#ai">Use with AI Agents</a>
+        <a href="#self-hosting">Self-Host Sync</a>
       </div>
     </aside>
 
     <article class="docs-content">
-      <span class="badge">Documentation · docs.qrybase.dev</span>
-      <h1>QryBase Engineering &amp; Self-Hosting Guide</h1>
+      <h1>Getting Started with QryBase</h1>
       <p style="color:var(--qb-muted);font-size:15px;">
-        Everything you need to run QryBase natively, migrate from TablePlus in one click, connect coding agents via MCP, and self-host <code>qrybase-cloud</code> inside your own VPC.
+        Everything you need to start browsing and querying your databases in under a minute.
+        If you're using Claude Code, Cursor, Codex, or Antigravity, check out <a href="agents.html">For AI Agents</a> instead.
       </p>
 
-      <h2 id="quickstart">1. Quickstart</h2>
-      <p>Build and launch the standalone native macOS workbench (6.6 MB statically linked against <code>libqb_ffi.a</code>):</p>
-      <pre class="code-box mono">./apple/Scripts/bundle-macos-app.sh
-open apple/dist/QryBase.app</pre>
-      <p style="margin-top:12px;">Or run the full workspace verification suite (OpenAPI, 20 Rust crates, Go cloud server):</p>
-      <pre class="code-box mono">task default</pre>
+      <h2 id="install">1. Install &amp; Connect</h2>
+      <p>Grab the installer for your OS on the <a href="index.html#downloads">download page</a>:</p>
+      <ul>
+        <li><strong>macOS:</strong> Open the <code>.dmg</code> and drag <strong>QryBase</strong> into Applications.</li>
+        <li><strong>Linux:</strong> Extract the <code>.tar.gz</code> and run <code>./install.sh</code>.</li>
+        <li><strong>Connect:</strong> Click <strong>Create Connection</strong>, pick PostgreSQL, MySQL, SQLite, or Redis, enter your host or paste a database URL, and click <strong>Test Connection</strong>.</li>
+      </ul>
+      <p style="color:var(--qb-muted);font-size:13.5px;">
+        Passwords are saved in your Mac Keychain and never stored in plain text. Inline table edits always wait until you press <code>⌘S</code> to review and save.
+      </p>
 
-      <h2 id="tableplus-migration">2. One-Click Migration from TablePlus</h2>
-      <p>Click <strong>Import from TablePlus</strong> in the Welcome window (or run the CLI command below). QryBase parses <code>Connections.plist</code> XML cleanly while intentionally stripping any plaintext passwords or SSH private keys:</p>
-      <pre class="code-box mono">qrybase import-tableplus ~/Library/Application\ Support/com.tinyapp.TablePlus/Data/Connections.plist</pre>
+      <h2 id="import">2. Import from TablePlus</h2>
+      <p>Already have connections in TablePlus? Click <strong>Import from TablePlus</strong> in QryBase's welcome screen and select your <code>Connections.plist</code> file — or paste any <code>postgres://</code>, <code>mysql://</code>, <code>sqlite://</code>, or <code>redis://</code> URL.</p>
 
-      <h2 id="keybindings">3. TablePlus Muscle-Memory Keybindings</h2>
+      <h2 id="shortcuts">3. Keyboard Shortcuts</h2>
       <div class="data-table-wrap">
         <table class="qb-grid docs-keybindings-table">
-          <thead><tr><th>Shortcut (macOS)</th><th>Action</th></tr></thead>
+          <thead><tr><th>Shortcut</th><th>Action</th></tr></thead>
           <tbody>
-            <tr><td>⌘P</td><td>Open Anything — fuzzy jump to tables, views, or new SQL tab</td></tr>
-            <tr><td>⌘K</td><td>Open / Switch Database</td></tr>
-            <tr><td>⌘E</td><td>Open new SQL Query tab</td></tr>
-            <tr><td>⌘W / ⇧⌘W</td><td>Close active tab (or window when 0 tabs remain) / Close window</td></tr>
-            <tr><td>⌘S</td><td>Preview &amp; Commit staged diffs atomically (with Safe Mode gate)</td></tr>
-            <tr><td>⇧⌘⌫</td><td>Discard all uncommitted staged changes</td></tr>
-            <tr><td>⌘Z / ⇧⌘Z</td><td>Undo / Redo staged grid edits, inserts, and deletes</td></tr>
-            <tr><td>⌘I</td><td>Beautify SQL</td></tr>
-            <tr><td>⌘↩ / ⇧⌘↩</td><td>Run Current Statement / Run All Statements</td></tr>
-            <tr><td>⌘0 / ⌥Space</td><td>Toggle Left Object Sidebar / Toggle Right Details Inspector</td></tr>
-            <tr><td>⇧⌘L</td><td>Switch Pure-Neutral Dark / Light Theme</td></tr>
+            <tr><td>⌘P</td><td>Quick jump to any table, view, or SQL tab</td></tr>
+            <tr><td>⌘K</td><td>Switch or create a database</td></tr>
+            <tr><td>⌘E</td><td>Open a new SQL query tab</td></tr>
+            <tr><td>⌘W / ⇧⌘W</td><td>Close current tab / Close window</td></tr>
+            <tr><td>⌘↩ / ⇧⌘↩</td><td>Run current query / Run all queries</td></tr>
+            <tr><td>⌘I</td><td>Format SQL</td></tr>
+            <tr><td>⌘S</td><td>Review and save pending edits</td></tr>
+            <tr><td>⌘0</td><td>Toggle left sidebar</td></tr>
+            <tr><td>⇧⌘L</td><td>Switch Dark / Light mode</td></tr>
           </tbody>
         </table>
       </div>
 
-      <h2 id="self-hosting">4. Self-Hosting <code>qrybase-cloud</code> (Docker Compose)</h2>
-      <p><code>qrybase-cloud</code> runs in <code>PROFILE=selfhosted</code> with zero outbound calls to <code>*.qrybase.dev</code>, unlimited devices, and self-signed Ed25519 entitlements covering all 12 Pro/Team feature codes.</p>
+      <h2 id="ai">4. Connect Your AI Coding Agent</h2>
+      <p>Want Claude Code, Cursor, Codex, or Antigravity to inspect your database schemas or run read-only queries safely?</p>
+      <p>
+        <a class="btn btn-primary btn-sm" href="agents.html">Open the AI Agents Page</a>
+        <a class="btn btn-sm" style="margin-left:6px;" href="llms.txt">Read llms.txt</a>
+      </p>
+
+      <h2 id="self-hosting">5. Self-Host Sync (Optional)</h2>
+      <p>QryBase works 100% offline with zero server needed. If your team wants private encrypted sync on your own server, run the single Docker Compose stack:</p>
       <pre class="code-box mono">cd cloud/deploy
 cp .env.example .env
-# Generate a 32-byte Ed25519 seed for SIGNING_ED25519_SEED_B64:
-openssl rand -base64 32
-docker compose up -d --build --wait</pre>
-
-      <h2 id="kubernetes">5. Air-Gapped Kubernetes Deployment (Helm)</h2>
-      <p>The chart in <code>cloud/deploy/helm/qrybase-cloud/</code> includes a pre-upgrade migration Job hook and a strict egress <code>NetworkPolicy</code> with <code>allowExternalEgress: false</code> by default.</p>
-      <pre class="code-box mono">helm upgrade --install qrybase cloud/deploy/helm/qrybase-cloud \
-  --namespace qrybase --create-namespace \
-  --set config.publicApiOrigin=https://qrybase.acme.internal \
-  --set config.publicShareOrigin=https://share.qrybase.acme.internal \
-  --set config.publicAccountOrigin=https://account.qrybase.acme.internal</pre>
-
-      <h2 id="bootstrap">6. Bootstrap Owner Claim</h2>
-      <p>Generate a one-time server owner bootstrap token in your self-hosted container, then redeem it in the <a href="portal.html">Account Portal</a>:</p>
-      <pre class="code-box mono">docker compose exec qrybase-cloud /qrybase-cloud bootstrap</pre>
-
-      <h2 id="e2ee">7. Zero-Knowledge Suite <code>qb1</code> E2EE</h2>
-      <p>Implemented cleanly in <code>core/crates/qb-keys</code> over <code>aws-lc-rs</code> (zero OpenSSL):</p>
-      <ul>
-        <li><strong>HPKE (RFC 9180):</strong> X25519 + HKDF-SHA256 + AES-256-GCM Base Mode device &amp; scope key grants.</li>
-        <li><strong>Destination Binding:</strong> Secret envelopes bind AAD to exact host, port, TLS mode, and SSH target.</li>
-        <li><strong>Defense in Depth:</strong> <code>qrybase-cloud</code> actively rejects any non-envelope sync record containing plaintext secret keys (<code>password</code>, <code>private_key</code>, <code>token</code>, etc.).</li>
-      </ul>
-
-      <h2 id="mcp">8. Local MCP Server for Coding Agents</h2>
-      <p>Connect Claude Code, Cursor, Codex, or Antigravity to inspect schemas and run Safe-Mode-gated read queries over stdio JSON-RPC 2.0:</p>
-      <pre class="code-box mono">{
-  "mcpServers": {
-    "qrybase": {
-      "command": "/path/to/qrybase",
-      "args": ["mcp", "/path/to/database.sqlite"]
-    }
-  }
-}</pre>
+docker compose up -d --build</pre>
+      <p style="margin-top:12px;color:var(--qb-muted);font-size:13.5px;">
+        For full technical specs (Kubernetes Helm, OIDC, encryption architecture, and REST API), see <a href="llms-full.txt">llms-full.txt</a>.
+      </p>
     </article>
   </div>
 
   <footer class="footer">
     <div class="footer-inner">
-      <div><strong>QryBase</strong> · Apache-2.0 Open Source by PixelHaven</div>
+      <div><strong>QryBase</strong> by PixelHaven · Apache-2.0 Open Source</div>
       <div class="footer-links">
         <a href="index.html">Home</a>
-        <a href="portal.html">Account Portal</a>
-        <a href="share.html">Share Viewer</a>
+        <a href="agents.html">For AI Agents</a>
+        <a href="llms.txt">llms.txt</a>
+        <a href="portal.html">Sign In</a>
       </div>
     </div>
   </footer>
 
-  <script src="site.js?v=8"></script>
+  <script src="site.js?v=9"></script>
 </body>
 </html>

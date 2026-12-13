@@ -628,6 +628,7 @@
   function updateAuthChrome(profile) {
     const signedIn = Boolean(profile);
     isSignedIn = signedIn;
+    document.body.classList.toggle("portal-authed", signedIn);
     signinCard.style.display = signedIn ? "none" : "block";
     userPill.style.display = signedIn ? "inline-block" : "none";
     refreshBtn.style.display = signedIn && getRefreshToken() ? "inline-flex" : "none";

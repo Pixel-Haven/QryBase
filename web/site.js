@@ -154,7 +154,7 @@
     });
   }
 
-  document.querySelectorAll(".docs-content pre.code-box").forEach((pre) => {
+  document.querySelectorAll(".docs-content pre.code-box, .agent-content pre.code-box").forEach((pre) => {
     if (pre.parentElement && pre.parentElement.classList.contains("code-wrap")) return;
     const wrap = document.createElement("div");
     wrap.className = "code-wrap";
@@ -176,6 +176,20 @@
       }
     });
     wrap.appendChild(copyBtn);
+  });
+
+  document.querySelectorAll("[data-copy-text]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const orig = btn.textContent;
+      try {
+        await navigator.clipboard.writeText(btn.dataset.copyText || "");
+        btn.textContent = "Copied!";
+        setTimeout(() => { btn.textContent = orig; }, 1600);
+      } catch {
+        btn.textContent = "Copy failed";
+        setTimeout(() => { btn.textContent = orig; }, 1600);
+      }
+    });
   });
 
   // Interactive 5-Zone Workbench Preview on index.html
@@ -492,7 +506,9 @@ qrybase mcp ./local.sqlite`,
   }
 
   async function loadReleaseDownloads() {
-    if (!dlTableBody) return;
+    const heroDlBtn = document.getElementById("hero-dl-btn");
+    const hasArtifactEls = Boolean(document.querySelector("[data-artifact]"));
+    if (!dlTableBody && !dlRecBtn && !heroDlBtn && !hasArtifactEls) return;
     try {
       const res = await fetch("downloads/manifest.json", { cache: "no-store" });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -503,8 +519,8 @@ qrybase mcp ./local.sqlite`,
       if (dlVersionTag && manifest.version) {
         dlVersionTag.textContent = `v${manifest.version}`;
       }
-      if (dlReleaseMeta && manifest.commit) {
-        dlReleaseMeta.textContent = `v${manifest.version || "0.1.0"} · commit ${manifest.commit} · ${artifacts.length} artifacts`;
+      if (dlReleaseMeta && manifest.version) {
+        dlReleaseMeta.textContent = `v${manifest.version} · Open Source`;
       }
 
       // Populate size badges on individual download buttons & metadata captions
@@ -520,42 +536,67 @@ qrybase mcp ./local.sqlite`,
       document.querySelectorAll("[data-artifact-meta]").forEach((el) => {
         const art = byName.get(el.dataset.artifactMeta);
         if (art) {
-          el.textContent = `${art.size_human} · sha256: ${art.sha256.slice(0, 16)}…`;
+          el.textContent = `${art.size_human} · Verified`;
         }
       });
 
-      // Configure recommended download banner based on visitor OS
+      // Configure hero + recommended download button based on visitor OS
       const visitorOs = detectVisitorPlatform();
+      const pick = (name) => byName.get(name);
+      if (heroDlBtn) {
+        if (visitorOs === "linux") {
+          const amd = pick(`QryBase-${manifest.version}-linux-amd64.tar.gz`);
+          if (amd) {
+            heroDlBtn.href = amd.url;
+            heroDlBtn.setAttribute("download", amd.filename);
+            heroDlBtn.textContent = `Download for Linux (${amd.size_human})`;
+          }
+        } else if (visitorOs === "windows") {
+          const win = pick(`qrybase-cli-${manifest.version}-windows-x86_64.zip`);
+          if (win) {
+            heroDlBtn.href = win.url;
+            heroDlBtn.setAttribute("download", win.filename);
+            heroDlBtn.textContent = `Download for Windows (${win.size_human})`;
+          }
+        } else {
+          const dmg = pick(`QryBase-${manifest.version}-macos-arm64.dmg`);
+          if (dmg) {
+            heroDlBtn.href = dmg.url;
+            heroDlBtn.setAttribute("download", dmg.filename);
+            heroDlBtn.textContent = `Download for macOS (${dmg.size_human})`;
+          }
+        }
+      }
+
       if (dlRecTitle && dlRecSub && dlRecBtn && dlRecAlt) {
-        const pick = (name) => byName.get(name);
         if (visitorOs === "linux") {
           const amd = pick(`QryBase-${manifest.version}-linux-amd64.tar.gz`);
           const arm = pick(`QryBase-${manifest.version}-linux-arm64.tar.gz`);
-          dlRecTitle.textContent = "Linux (GTK 4 + libadwaita Workbench & CLI)";
-          dlRecSub.textContent = `Wayland-native binary + install.sh${amd ? ` · ${amd.size_human}` : ""}`;
+          dlRecTitle.textContent = "QryBase for Linux";
+          dlRecSub.textContent = `Native GTK 4 app${amd ? ` · ${amd.size_human}` : ""}`;
           if (amd) {
             dlRecBtn.href = amd.url;
             dlRecBtn.textContent = `Download Linux x86_64 (${amd.size_human})`;
           }
           if (arm) {
             dlRecAlt.href = arm.url;
-            dlRecAlt.textContent = `Linux ARM64 (${arm.size_human})`;
+            dlRecAlt.textContent = `ARM64 (${arm.size_human})`;
           }
         } else if (visitorOs === "windows") {
           const win = pick(`qrybase-cli-${manifest.version}-windows-x86_64.zip`);
-          dlRecTitle.textContent = "Windows 10/11 (x64 CLI, MCP Server & qb_ffi.dll)";
-          dlRecSub.textContent = `Native Windows x86_64 bundle${win ? ` · ${win.size_human}` : ""}`;
+          dlRecTitle.textContent = "QryBase for Windows";
+          dlRecSub.textContent = `Windows x64 CLI & tools${win ? ` · ${win.size_human}` : ""}`;
           if (win) {
             dlRecBtn.href = win.url;
-            dlRecBtn.textContent = `Download Windows x64 (.zip · ${win.size_human})`;
+            dlRecBtn.textContent = `Download Windows (.zip · ${win.size_human})`;
           }
           dlRecAlt.href = "downloads/SHA256SUMS.txt";
-          dlRecAlt.textContent = "SHA256SUMS.txt";
+          dlRecAlt.textContent = "Checksums";
         } else {
           const dmg = pick(`QryBase-${manifest.version}-macos-arm64.dmg`);
           const zip = pick(`QryBase-${manifest.version}-macos-arm64.zip`);
-          dlRecTitle.textContent = "macOS 14+ (Apple Silicon · Native QryBase.app)";
-          dlRecSub.textContent = `Signed native .dmg installer · Statically linked to Rust libqb_ffi.a${dmg ? ` · ${dmg.size_human}` : ""}`;
+          dlRecTitle.textContent = "QryBase for macOS";
+          dlRecSub.textContent = `Apple Silicon (macOS 14+)${dmg ? ` · ${dmg.size_human}` : ""}`;
           if (dmg) {
             dlRecBtn.href = dmg.url;
             dlRecBtn.textContent = `Download .dmg (${dmg.size_human})`;
@@ -566,6 +607,8 @@ qrybase mcp ./local.sqlite`,
           }
         }
       }
+
+      if (!dlTableBody) return;
 
       // Render complete verified artifact inventory table safely via DOM APIs
       dlTableBody.textContent = "";
@@ -617,6 +660,7 @@ qrybase mcp ./local.sqlite`,
         dlTableBody.appendChild(tr);
       }
     } catch {
+      if (!dlTableBody) return;
       dlTableBody.textContent = "";
       const tr = document.createElement("tr");
       const td = document.createElement("td");

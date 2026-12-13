@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>QryBase for AI Agents — MCP, CLI &amp; llms.txt</title>
+  <meta name="description" content="Machine-readable docs, llms.txt, local MCP server setup, CLI commands, and self-hosting specs for AI coding agents.">
+  <link rel="stylesheet" href="styles.css?v=9">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-left">
+      <button class="sidebar-toggle" type="button" aria-label="Toggle agent sections" aria-expanded="false" aria-controls="docs-sidebar">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="3" y="4" width="18" height="16" rx="2"/><line x1="9" y1="4" x2="9" y2="20"/>
+        </svg>
+      </button>
+      <a class="brand" href="index.html">
+        <svg width="24" height="24" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+          <path d="M32 8L54 20.5L32 33L10 20.5Z" stroke="currentColor" stroke-width="4.5" stroke-linejoin="round"/>
+          <path d="M10 31.5L32 44L44.5 36.8" stroke="currentColor" stroke-width="4.5" stroke-linecap="round"/>
+          <path d="M10 42.5L32 55L40.5 50.2" stroke="currentColor" stroke-width="4.5" stroke-linecap="round"/>
+          <path d="M38 39L55 51" stroke="#22C55E" stroke-width="5.2" stroke-linecap="round"/>
+        </svg>
+        <span>QryBase</span>
+        <span class="badge">AI Agents</span>
+      </a>
+    </div>
+    <button class="nav-toggle" type="button" aria-label="Toggle navigation menu" aria-expanded="false" aria-controls="primary-nav">
+      <svg class="icon-menu" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+        <line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="17" x2="20" y2="17"/>
+      </svg>
+      <svg class="icon-close" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+        <line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/>
+      </svg>
+    </button>
+    <nav id="primary-nav" class="nav">
+      <a href="index.html">Home</a>
+      <a href="docs.html">Docs</a>
+      <a href="agents.html" class="active">For AI Agents</a>
+      <button id="theme-toggle" class="btn btn-sm" type="button">Light Mode</button>
+      <a class="btn btn-sm btn-primary" href="portal.html">Sign In</a>
+    </nav>
+  </header>
+
+  <div class="docs-layout">
+    <aside id="docs-sidebar" class="docs-nav" aria-label="AI Agent sections">
+      <div id="docs-toc-links" class="docs-nav-links">
+        <h4>For Agents</h4>
+        <a href="#prompt" class="active">Copy Prompt</a>
+        <a href="#llms-files">llms.txt &amp; Specs</a>
+        <a href="#mcp">MCP Server</a>
+        <a href="#cli">CLI Reference</a>
+        <h4>Technical Specs</h4>
+        <a href="#downloads-tech">CLI &amp; Server Binaries</a>
+        <a href="#selfhost-tech">Self-Hosting &amp; API</a>
+      </div>
+    </aside>
+
+    <article class="docs-content agent-content">
+      <span class="badge mono">llms.txt · MCP · CLI · OpenAPI /v2</span>
+      <h1>QryBase for AI Agents</h1>
+      <p style="color:var(--qb-muted);font-size:15px;">
+        Everything technical lives here so the main site stays simple for humans.
+        Hand your AI coding agent (Claude Code, Cursor, Codex, Antigravity, or Windsurf) the prompt or <code>llms.txt</code> link below.
+      </p>
+
+      <div id="prompt" class="agent-prompt-box">
+        <div style="min-width:0;flex:1;">
+          <div class="mono" style="font-size:11px;color:var(--qb-emerald);text-transform:uppercase;letter-spacing:0.06em;margin-bottom:4px;">Paste into your AI Agent</div>
+          <div class="mono" style="font-size:12.5px;color:var(--qb-text-strong);">
+            Read https://qrybase.dev/llms.txt and help me install QryBase, connect my database via MCP, or self-host qrybase-cloud.
+          </div>
+        </div>
+        <button class="btn btn-primary btn-sm" type="button" data-copy-text="Read https://qrybase.dev/llms.txt and help me install QryBase, connect my database via MCP, or self-host qrybase-cloud.">Copy Prompt</button>
+      </div>
+
+      <h2 id="llms-files">1. Machine-Readable Context Files</h2>
+      <div class="grid-2" style="margin-top:12px;">
+        <div class="card">
+          <h3><code>/llms.txt</code></h3>
+          <p style="margin-bottom:12px;">Compact index of QryBase downloads, CLI usage, MCP setup, and endpoints.</p>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <a class="btn btn-sm btn-primary" href="llms.txt">Open llms.txt</a>
+            <button class="btn btn-sm" type="button" data-copy-text="https://qrybase.dev/llms.txt">Copy URL</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3><code>/llms-full.txt</code></h3>
+          <p style="margin-bottom:12px;">Complete technical spec: CLI flags, MCP tools, `/v2` REST API, Suite `qb1` E2EE, Docker &amp; Helm.</p>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <a class="btn btn-sm btn-primary" href="llms-full.txt">Open llms-full.txt</a>
+            <button class="btn btn-sm" type="button" data-copy-text="https://qrybase.dev/llms-full.txt">Copy URL</button>
+          </div>
+        </div>
+      </div>
+
+      <h2 id="mcp">2. Local MCP Server Setup</h2>
+      <p>Connect QryBase's built-in stdio JSON-RPC 2.0 MCP server to inspect table schemas and run Safe-Mode-gated read-only queries without exposing write privileges to agents:</p>
+      <pre class="code-box mono">{
+  "mcpServers": {
+    "qrybase": {
+      "command": "/path/to/qrybase",
+      "args": ["mcp", "/path/to/database.sqlite"]
+    }
+  }
+}</pre>
+      <p style="margin-top:10px;color:var(--qb-muted);font-size:13px;">
+        MCP tools exposed: <code>list_tables</code>, <code>describe_table</code>, and <code>read_query</code> (write/DDL queries are automatically blocked by Safe Mode).
+      </p>
+
+      <h2 id="cli">3. CLI Quick Reference</h2>
+      <pre class="code-box mono"># Run a Safe-Mode-gated query and output JSON
+qrybase query postgres://user@127.0.0.1:5432/app "SELECT count(*) FROM users;" --safe-mode --format json
+
+# Inspect schema as JSON
+qrybase schema /path/to/local.sqlite --format json
+
+# Import TablePlus Connections.plist (strips plaintext passwords &amp; SSH keys)
+qrybase import-tableplus ~/Library/Application\ Support/com.tinyapp.TablePlus/Data/Connections.plist
+
+# Start local read-only MCP server over stdio
+qrybase mcp /path/to/local.sqlite</pre>
+
+      <h2 id="downloads-tech">4. Direct CLI, Server &amp; Checksum Downloads</h2>
+      <div class="grid" style="margin-top:12px;">
+        <div class="card">
+          <h3>CLI &amp; MCP Binaries</h3>
+          <p>Zero-dependency single binaries for agents and CI pipelines.</p>
+          <div class="dl-actions">
+            <a class="btn btn-sm" href="downloads/qrybase-cli-0.1.0-macos-arm64.tar.gz" download data-artifact="qrybase-cli-0.1.0-macos-arm64.tar.gz">macOS arm64</a>
+            <a class="btn btn-sm" href="downloads/qrybase-cli-0.1.0-linux-amd64.tar.gz" download data-artifact="qrybase-cli-0.1.0-linux-amd64.tar.gz">Linux x64</a>
+            <a class="btn btn-sm" href="downloads/qrybase-cli-0.1.0-linux-arm64.tar.gz" download data-artifact="qrybase-cli-0.1.0-linux-arm64.tar.gz">Linux arm64</a>
+            <a class="btn btn-sm" href="downloads/qrybase-cli-0.1.0-windows-x86_64.zip" download data-artifact="qrybase-cli-0.1.0-windows-x86_64.zip">Windows x64</a>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3><code>qrybase-cloud</code> Server</h3>
+          <p>Static Go + PostgreSQL 18 zero-knowledge sync server (`CGO_ENABLED=0`).</p>
+          <div class="dl-actions">
+            <a class="btn btn-sm btn-primary" href="downloads/qrybase-cloud-0.1.0-linux-amd64.tar.gz" download data-artifact="qrybase-cloud-0.1.0-linux-amd64.tar.gz">Linux x64</a>
+            <a class="btn btn-sm" href="downloads/qrybase-cloud-0.1.0-linux-arm64.tar.gz" download data-artifact="qrybase-cloud-0.1.0-linux-arm64.tar.gz">Linux arm64</a>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3>Release Metadata</h3>
+          <p>Machine-readable download manifest and SHA-256 checksums.</p>
+          <div class="dl-actions">
+            <a class="btn btn-sm" href="downloads/manifest.json">manifest.json</a>
+            <a class="btn btn-sm" href="downloads/SHA256SUMS.txt" download>SHA256SUMS.txt</a>
+          </div>
+        </div>
+      </div>
+
+      <h2 id="selfhost-tech">5. Self-Hosting, API &amp; Security Specs</h2>
+      <ul>
+        <li><strong>Hosted Cloud API:</strong> <code>https://api.qrybase.dev</code> (<code>/healthz</code>, <code>/readyz</code>, <code>/.well-known/openid-configuration</code>, <code>/v2/entitlement-keys</code>, <code>/v2/pricing</code>)</li>
+        <li><strong>Zero-Knowledge E2EE (Suite <code>qb1</code>):</strong> AES-256-GCM + HPKE X25519 (RFC 9180) + Ed25519 signatures implemented in Rust <code>qb-keys</code> over <code>aws-lc-rs</code>. Plaintext secret keys are actively rejected by <code>qrybase-cloud</code>.</li>
+        <li><strong>Air-Gapped Self-Hosting:</strong> Set <code>PROFILE=selfhosted</code> in Docker Compose or Helm (<code>cloud/deploy/helm/qrybase-cloud</code>) for zero outbound calls to <code>*.qrybase.dev</code>, unlimited devices, and self-signed Ed25519 entitlements.</li>
+      </ul>
+      <p style="margin-top:12px;">
+        <a class="btn btn-sm" href="llms-full.txt">Read Full Technical Spec (llms-full.txt)</a>
+      </p>
+    </article>
+  </div>
+
+  <footer class="footer">
+    <div class="footer-inner">
+      <div><strong>QryBase</strong> by PixelHaven · Apache-2.0 Open Source</div>
+      <div class="footer-links">
+        <a href="index.html">Home</a>
+        <a href="docs.html">Docs</a>
+        <a href="llms.txt">llms.txt</a>
+        <a href="llms-full.txt">llms-full.txt</a>
+        <a href="portal.html">Sign In</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="site.js?v=9"></script>
+</body>
+</html>

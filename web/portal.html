@@ -4,13 +4,13 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="referrer" content="no-referrer">
-  <title>QryBase Account &amp; Team Portal — account.qrybase.dev</title>
-  <link rel="stylesheet" href="styles.css?v=8">
+  <title>Sign In — QryBase</title>
+  <link rel="stylesheet" href="styles.css?v=9">
 </head>
-<body>
+<body class="portal-page">
   <header class="topbar">
     <div class="topbar-left">
-      <button class="sidebar-toggle" type="button" aria-label="Toggle portal menu" aria-expanded="false" aria-controls="portal-sidebar">
+      <button class="sidebar-toggle" type="button" aria-label="Toggle account menu" aria-expanded="false" aria-controls="portal-sidebar">
         <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <rect x="3" y="4" width="18" height="16" rx="2"/><line x1="9" y1="4" x2="9" y2="20"/>
         </svg>
@@ -22,9 +22,9 @@
           <path d="M10 42.5L32 55L40.5 50.2" stroke="currentColor" stroke-width="4.5" stroke-linecap="round"/>
           <path d="M38 39L55 51" stroke="#22C55E" stroke-width="5.2" stroke-linecap="round"/>
         </svg>
-        <span>QryBase Portal</span>
-        <span id="portal-profile-badge" class="badge badge-neutral mono">Not Connected</span>
+        <span>QryBase</span>
       </a>
+      <span id="portal-profile-badge" class="badge badge-neutral mono portal-authed-only" style="display:none;"></span>
     </div>
     <button class="nav-toggle" type="button" aria-label="Toggle navigation menu" aria-expanded="false" aria-controls="primary-nav">
       <svg class="icon-menu" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
@@ -37,322 +37,314 @@
     <nav id="primary-nav" class="nav">
       <a href="index.html">Home</a>
       <a href="docs.html">Docs</a>
-      <a href="share.html">Share Viewer</a>
+      <a href="agents.html">For AI Agents</a>
       <button id="theme-toggle" class="btn btn-sm" type="button">Light Mode</button>
       <span id="portal-user-pill" class="badge mono" style="display:none;"></span>
-      <button id="portal-refresh-btn" class="btn btn-sm" type="button" style="display:none;">Rotate Token</button>
+      <button id="portal-refresh-btn" class="btn btn-sm" type="button" style="display:none;">Refresh Session</button>
       <button id="portal-signout-btn" class="btn btn-sm btn-danger" type="button" style="display:none;">Sign Out</button>
     </nav>
   </header>
 
   <div class="portal-shell">
-    <!-- Left Navigation Sidebar -->
-    <aside id="portal-sidebar" class="portal-sidebar" aria-label="Portal sections">
-      <div class="portal-nav-label">Workspace</div>
+    <!-- Left Navigation Sidebar (shown ONLY after sign-in) -->
+    <aside id="portal-sidebar" class="portal-sidebar" aria-label="Account sections">
+      <div class="portal-nav-label">Account</div>
       <button class="portal-nav-btn active" data-pane="overview" type="button">
-        <span>Overview</span><span class="mono portal-nav-sub" style="font-size:11px;opacity:0.7;">/v2/me</span>
+        <span>Overview</span>
       </button>
       <button class="portal-nav-btn" data-pane="devices" type="button">
-        <span>Devices &amp; Entitlements</span><span id="nav-device-count" class="badge badge-neutral mono">0</span>
+        <span>Devices</span><span id="nav-device-count" class="badge badge-neutral mono">0</span>
       </button>
       <button class="portal-nav-btn" data-pane="sync" type="button">
-        <span>E2EE Sync Scopes</span><span id="nav-scope-count" class="badge badge-neutral mono">0</span>
+        <span>Sync</span><span id="nav-scope-count" class="badge badge-neutral mono">0</span>
       </button>
 
-      <div class="portal-nav-label">Collaboration</div>
+      <div class="portal-nav-label">Team</div>
       <button class="portal-nav-btn" data-pane="teams" type="button">
-        <span>Teams &amp; RBAC</span><span id="nav-team-count" class="badge badge-neutral mono">0</span>
+        <span>Teams</span><span id="nav-team-count" class="badge badge-neutral mono">0</span>
       </button>
       <button class="portal-nav-btn" data-pane="shares" type="button">
         <span>Shared Links</span><span id="nav-share-count" class="badge badge-neutral mono">0</span>
       </button>
 
-      <div class="portal-nav-label">Administration</div>
-      <button class="portal-nav-btn" data-pane="bootstrap" type="button">
-        <span>Self-Host &amp; Bootstrap</span>
-      </button>
+      <div class="portal-nav-label">Settings</div>
       <button class="portal-nav-btn" data-pane="pricing" type="button">
-        <span>Plan &amp; Policies</span>
+        <span>Plan</span>
+      </button>
+      <button class="portal-nav-btn" data-pane="bootstrap" type="button">
+        <span>Self-Host Setup</span>
       </button>
 
       <div class="portal-sidebar-note">
-        <div class="mono" style="color:var(--qb-emerald);font-weight:600;margin-bottom:3px;">Zero-Knowledge Portal</div>
-        Database passwords &amp; SSH keys stay sealed inside Suite <code>qb1</code> envelopes—never readable here.
+        <div style="color:var(--qb-emerald);font-weight:600;margin-bottom:3px;">End-to-End Encrypted</div>
+        Your database passwords and keys stay encrypted on your devices.
       </div>
     </aside>
 
-    <!-- Main Content Area -->
+    <!-- Main Area -->
     <main class="portal-main">
-      <!-- Runtime Server Switcher Bar (QryBase Cloud vs Any Self-Hosted Origin) -->
-      <div class="portal-server-bar">
-        <span class="mono" style="font-size:11.5px;color:var(--qb-muted);font-weight:600;">SERVER ORIGIN:</span>
-        <input id="portal-origin" class="input mono" style="flex:1;min-width:min(220px, 100%);" value="https://api.qrybase.dev" placeholder="https://api.qrybase.dev or https://qrybase.acme.internal" aria-label="QryBase Cloud API Origin">
-        <button id="btn-use-cloud" class="btn btn-sm" type="button">QryBase Cloud</button>
-        <button id="btn-check-server" class="btn btn-sm" type="button">Check Server</button>
-        <span id="server-health-pill" class="badge badge-neutral mono">Checking…</span>
-      </div>
-
       <div id="portal-banner" class="alert-banner" style="display:none;"></div>
 
-      <!-- OAuth2 PKCE S256 Sign-In Gate (shown when not signed in) -->
-      <section id="portal-signin-card" class="card" style="margin-bottom:20px;">
-        <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:flex-start;gap:16px;">
-          <div style="max-width:560px;">
-            <span class="badge mono">OAuth 2.0 PKCE (S256) + RFC 9207</span>
-            <h2 style="margin:10px 0 6px;font-size:22px;">Sign in to QryBase Account Portal</h2>
-            <p style="color:var(--qb-muted);font-size:13.5px;margin:0 0 14px;">
-              Authenticate via your target server's OAuth 2.0 PKCE flow (<code>client_id=qrybase-portal</code>) to manage devices, Ed25519 entitlements, zero-knowledge sync scopes, Teams RBAC, and hosted Share Links.
-            </p>
-            <form id="signin-form" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
-              <input id="signin-email" class="input" type="email" style="flex:1;min-width:min(240px, 100%);" placeholder="email@company.com (login_hint)" value="maya@pixelhaven.dev" required>
-              <button id="btn-pkce-signin" class="btn btn-primary" type="submit">Sign In with OAuth2 PKCE</button>
+      <!-- CLEAN SIGN-IN GATE (Only thing visible before signing in) -->
+      <section id="portal-signin-card" class="auth-card">
+        <h1>Sign in to QryBase</h1>
+        <p class="auth-sub">Sync connections across your devices and collaborate with your team.</p>
+
+        <form id="signin-form" class="auth-form">
+          <input id="signin-email" class="input" type="email" placeholder="you@company.com" autocomplete="email" required>
+          <button id="btn-pkce-signin" class="btn btn-primary" type="submit">Continue</button>
+        </form>
+
+        <p style="margin:14px 0 0;font-size:12.5px;color:var(--qb-muted);">
+          Just want the desktop app? <a href="index.html#downloads">Download QryBase free</a> — no account needed.
+        </p>
+
+        <details class="subtle-details">
+          <summary>Using a self-hosted server? ▾</summary>
+          <div class="subtle-details-body">
+            <input id="portal-origin" class="input mono" value="https://api.qrybase.dev" placeholder="https://qrybase.yourdomain.com" aria-label="Server URL">
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+              <button id="btn-check-server" class="btn btn-sm" type="button">Check Server</button>
+              <button id="btn-use-cloud" class="btn btn-sm" type="button">Use Default</button>
+              <span id="server-health-pill" class="badge badge-neutral mono">Checking…</span>
+            </div>
+          </div>
+        </details>
+      </section>
+
+      <!-- AUTHENTICATED WORKSPACE PANES (hidden until signed in) -->
+      <div class="portal-authed-only">
+        <!-- PANE 1: OVERVIEW -->
+        <section id="pane-overview" class="portal-pane active">
+          <div class="grid" style="margin-bottom:18px;">
+            <div class="card">
+              <div class="wb-field-label mono">ACCOUNT</div>
+              <h3 id="ov-email" style="margin:4px 0;">—</h3>
+              <p id="ov-account-id" class="mono" style="font-size:11.5px;"></p>
+            </div>
+            <div class="card">
+              <div class="wb-field-label mono">SERVER</div>
+              <h3 id="ov-profile" class="mono" style="margin:4px 0;">—</h3>
+              <p id="ov-policies" style="font-size:12px;">Sync &amp; sharing policies</p>
+            </div>
+            <div class="card">
+              <div class="wb-field-label mono">SECURITY</div>
+              <h3 id="ov-jwks-count" class="mono" style="margin:4px 0;">—</h3>
+              <p id="ov-jwks-kid" class="mono" style="font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;"></p>
+            </div>
+          </div>
+
+          <div class="card">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;flex-wrap:wrap;gap:8px;">
+              <div>
+                <h3 style="margin:0;">Included Features</h3>
+                <p style="font-size:12.5px;">Features unlocked on your account.</p>
+              </div>
+              <button id="btn-reload-all" class="btn btn-sm" type="button">Refresh</button>
+            </div>
+            <div id="ov-features" class="feature-grid"></div>
+          </div>
+        </section>
+
+        <!-- PANE 2: DEVICES -->
+        <section id="pane-devices" class="portal-pane">
+          <div class="card" style="margin-bottom:16px;">
+            <h3 style="margin-bottom:10px;">Add Device</h3>
+            <form id="register-device-form" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+              <input id="dev-name" class="input" style="flex:1;min-width:min(180px, 100%);" placeholder="Device Name (e.g. MacBook Pro)" required>
+              <select id="dev-platform" class="select">
+                <option value="macos">macOS</option>
+                <option value="linux">Linux</option>
+                <option value="windows">Windows</option>
+                <option value="ios">iOS / iPadOS</option>
+              </select>
+              <input id="dev-os" class="input" style="width:min(150px, 100%);" value="macOS" placeholder="OS Version">
+              <button class="btn btn-primary" type="submit">Add Device</button>
             </form>
           </div>
-          <div style="min-width:min(240px, 100%);flex:1;background:var(--qb-canvas);border:1px solid var(--qb-border);border-radius:6px;padding:12px;font-size:12px;color:var(--qb-muted);">
-            <div style="color:var(--qb-text-strong);font-weight:600;margin-bottom:6px;">Self-Hosting?</div>
-            Point <strong>Server Origin</strong> above to your local or internal <code>qrybase-cloud</code> container (with <code>PUBLIC_ACCOUNT_ORIGIN</code> set) and sign in with zero calls to <code>*.qrybase.dev</code>.
-          </div>
-        </div>
-      </section>
 
-      <!-- PANE 1: OVERVIEW -->
-      <section id="pane-overview" class="portal-pane active">
-        <div class="grid" style="margin-bottom:18px;">
-          <div class="card">
-            <div class="wb-field-label mono">ACCOUNT</div>
-            <h3 id="ov-email" style="margin:4px 0;">Not signed in</h3>
-            <p id="ov-account-id" class="mono" style="font-size:11.5px;">Sign in via PKCE above to load profile.</p>
-          </div>
-          <div class="card">
-            <div class="wb-field-label mono">DEPLOYMENT PROFILE</div>
-            <h3 id="ov-profile" class="mono" style="margin:4px 0;">—</h3>
-            <p id="ov-policies" style="font-size:12px;">Password sync · History sync · Shares</p>
-          </div>
-          <div class="card">
-            <div class="wb-field-label mono">ENTITLEMENT SIGNING JWKS</div>
-            <h3 id="ov-jwks-count" class="mono" style="margin:4px 0;">—</h3>
-            <p id="ov-jwks-kid" class="mono" style="font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">/v2/entitlement-keys</p>
-          </div>
-        </div>
-
-        <div class="card">
-          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;flex-wrap:wrap;gap:8px;">
-            <div>
-              <h3 style="margin:0;">12 Entitlement Feature Codes</h3>
-              <p style="font-size:12.5px;">Verified offline by every QryBase native app using the server's Ed25519 JWKS.</p>
+          <div class="card" style="margin-bottom:16px;">
+            <h3 style="margin-bottom:10px;">Connected Devices (<span id="devices-count-label">0</span>)</h3>
+            <div class="data-table-wrap">
+              <table class="qb-grid">
+                <thead>
+                  <tr><th>Name</th><th>Platform</th><th>OS / App</th><th>Device ID</th><th>Last Seen</th><th>Actions</th></tr>
+                </thead>
+                <tbody id="devices-tbody"></tbody>
+              </table>
             </div>
-            <button id="btn-reload-all" class="btn btn-sm" type="button">Refresh Live Data</button>
           </div>
-          <div id="ov-features" class="feature-grid"></div>
-        </div>
-      </section>
 
-      <!-- PANE 2: DEVICES & ENTITLEMENTS -->
-      <section id="pane-devices" class="portal-pane">
-        <div class="card" style="margin-bottom:16px;">
-          <h3 style="margin-bottom:10px;">Register Device</h3>
-          <form id="register-device-form" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
-            <input id="dev-name" class="input" style="flex:1;min-width:min(180px, 100%);" placeholder="Device Name (e.g. MacBook Pro M4)" value="Workstation MacBook Pro" required>
-            <select id="dev-platform" class="select">
-              <option value="macos">macOS</option>
-              <option value="linux">Linux</option>
-              <option value="windows">Windows</option>
-              <option value="ios">iOS / iPadOS</option>
-            </select>
-            <input id="dev-os" class="input" style="width:min(150px, 100%);" value="macOS 15.2" placeholder="OS Version">
-            <button class="btn btn-primary" type="submit">Register Device</button>
-          </form>
-        </div>
-
-        <div class="card" style="margin-bottom:16px;">
-          <h3 style="margin-bottom:10px;">Registered Devices (<span id="devices-count-label">0</span>)</h3>
-          <div class="data-table-wrap">
-            <table class="qb-grid">
-              <thead>
-                <tr><th>Name</th><th>Platform</th><th>OS / App</th><th>Device ID</th><th>Last Seen</th><th>Actions</th></tr>
-              </thead>
-              <tbody id="devices-tbody">
-                <tr><td colspan="6" class="null">Sign in to view registered devices.</td></tr>
-              </tbody>
-            </table>
-          </div>
-        </div>
-
-        <div id="entitlement-inspector" class="card" style="display:none;">
-          <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
-            <h3 style="margin:0;">Signed Ed25519 Entitlement JWT (<code>qrybase-entitlement+jwt</code>)</h3>
-            <span id="ent-kid-badge" class="badge mono"></span>
-          </div>
-          <pre id="ent-jwt-json" class="code-box mono"></pre>
-        </div>
-      </section>
-
-      <!-- PANE 3: E2EE SYNC SCOPES -->
-      <section id="pane-sync" class="portal-pane">
-        <div class="card" style="margin-bottom:16px;">
-          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
-            <div>
-              <h3 style="margin:0;">Zero-Knowledge E2EE Sync Scopes (<code>/v2/sync/scopes</code>)</h3>
-              <p id="sync-limits-line" class="mono" style="font-size:11.5px;margin-top:4px;">Sign in to inspect personal, history, and team scopes.</p>
+          <div id="entitlement-inspector" class="card" style="display:none;">
+            <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
+              <h3 style="margin:0;">Device License Token</h3>
+              <span id="ent-kid-badge" class="badge mono"></span>
             </div>
-            <span id="sync-etag-badge" class="badge badge-neutral mono">ETag: —</span>
+            <pre id="ent-jwt-json" class="code-box mono"></pre>
           </div>
-          <div class="data-table-wrap">
-            <table class="qb-grid">
-              <thead>
-                <tr><th>Scope</th><th>Type</th><th>Role</th><th>Epoch</th><th>Horizon Rev</th><th>Status</th></tr>
-              </thead>
-              <tbody id="sync-tbody">
-                <tr><td colspan="6" class="null">Sign in to inspect sync scopes.</td></tr>
-              </tbody>
-            </table>
-          </div>
-        </div>
-      </section>
+        </section>
 
-      <!-- PANE 4: TEAMS & RBAC -->
-      <section id="pane-teams" class="portal-pane">
-        <div class="card" style="margin-bottom:16px;">
-          <h3 style="margin-bottom:10px;">Create Team Workspace</h3>
-          <form id="create-team-form" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
-            <input id="team-name" class="input" style="flex:1;min-width:min(180px, 100%);" placeholder="Team Name (e.g. PixelHaven Core)" required>
-            <input id="team-slug" class="input mono" style="width:min(180px, 100%);" placeholder="slug (pixelhaven-core)" required>
-            <button class="btn btn-primary" type="submit">Create Team</button>
-          </form>
-        </div>
-
-        <div class="card" style="margin-bottom:16px;">
-          <h3 style="margin-bottom:10px;">Your Teams</h3>
-          <div class="data-table-wrap">
-            <table class="qb-grid">
-              <thead>
-                <tr><th>Name</th><th>Slug</th><th>Password Sync</th><th>Seat Limit</th><th>Team ID</th><th>Actions</th></tr>
-              </thead>
-              <tbody id="teams-tbody">
-                <tr><td colspan="6" class="null">Sign in to view or create teams.</td></tr>
-              </tbody>
-            </table>
-          </div>
-        </div>
-
-        <div id="team-detail-panel" class="card" style="display:none;">
-          <h3 id="team-detail-title" style="margin-bottom:8px;">Team Details</h3>
-          <p id="team-seats-line" class="mono" style="font-size:12px;margin-bottom:12px;"></p>
-
-          <form id="invite-member-form" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:14px;">
-            <input id="invite-email" class="input" type="email" style="flex:1;min-width:min(220px, 100%);" placeholder="teammate@company.com" required>
-            <select id="invite-role" class="select">
-              <option value="editor">Editor</option>
-              <option value="admin">Admin</option>
-              <option value="viewer">Viewer</option>
-            </select>
-            <button class="btn btn-primary" type="submit">Send Invitation</button>
-          </form>
-
-          <div class="grid-2">
-            <div>
-              <div class="wb-field-label mono" style="margin-bottom:6px;">MEMBERS</div>
-              <div class="data-table-wrap">
-                <table class="qb-grid">
-                  <thead><tr><th>Email</th><th>Role</th></tr></thead>
-                  <tbody id="team-members-tbody"></tbody>
-                </table>
+        <!-- PANE 3: SYNC -->
+        <section id="pane-sync" class="portal-pane">
+          <div class="card" style="margin-bottom:16px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
+              <div>
+                <h3 style="margin:0;">Encrypted Sync Vaults</h3>
+                <p id="sync-limits-line" class="mono" style="font-size:11.5px;margin-top:4px;"></p>
               </div>
+              <span id="sync-etag-badge" class="badge badge-neutral mono"></span>
             </div>
-            <div>
-              <div class="wb-field-label mono" style="margin-bottom:6px;">PENDING INVITATIONS</div>
-              <div class="data-table-wrap">
-                <table class="qb-grid">
-                  <thead><tr><th>Email</th><th>Role</th><th>Status</th><th>Action</th></tr></thead>
-                  <tbody id="team-invites-tbody"></tbody>
-                </table>
+            <div class="data-table-wrap">
+              <table class="qb-grid">
+                <thead>
+                  <tr><th>Vault</th><th>Type</th><th>Role</th><th>Epoch</th><th>Revision</th><th>Status</th></tr>
+                </thead>
+                <tbody id="sync-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- PANE 4: TEAMS -->
+        <section id="pane-teams" class="portal-pane">
+          <div class="card" style="margin-bottom:16px;">
+            <h3 style="margin-bottom:10px;">Create Team</h3>
+            <form id="create-team-form" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+              <input id="team-name" class="input" style="flex:1;min-width:min(180px, 100%);" placeholder="Team Name" required>
+              <input id="team-slug" class="input mono" style="width:min(180px, 100%);" placeholder="team-slug" required>
+              <button class="btn btn-primary" type="submit">Create Team</button>
+            </form>
+          </div>
+
+          <div class="card" style="margin-bottom:16px;">
+            <h3 style="margin-bottom:10px;">Your Teams</h3>
+            <div class="data-table-wrap">
+              <table class="qb-grid">
+                <thead>
+                  <tr><th>Name</th><th>Slug</th><th>Password Sync</th><th>Seats</th><th>ID</th><th>Actions</th></tr>
+                </thead>
+                <tbody id="teams-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div id="team-detail-panel" class="card" style="display:none;">
+            <h3 id="team-detail-title" style="margin-bottom:8px;">Team Details</h3>
+            <p id="team-seats-line" class="mono" style="font-size:12px;margin-bottom:12px;"></p>
+
+            <form id="invite-member-form" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:14px;">
+              <input id="invite-email" class="input" type="email" style="flex:1;min-width:min(220px, 100%);" placeholder="teammate@company.com" required>
+              <select id="invite-role" class="select">
+                <option value="editor">Editor</option>
+                <option value="admin">Admin</option>
+                <option value="viewer">Viewer</option>
+              </select>
+              <button class="btn btn-primary" type="submit">Invite</button>
+            </form>
+
+            <div class="grid-2">
+              <div>
+                <div class="wb-field-label mono" style="margin-bottom:6px;">MEMBERS</div>
+                <div class="data-table-wrap">
+                  <table class="qb-grid">
+                    <thead><tr><th>Email</th><th>Role</th></tr></thead>
+                    <tbody id="team-members-tbody"></tbody>
+                  </table>
+                </div>
+              </div>
+              <div>
+                <div class="wb-field-label mono" style="margin-bottom:6px;">INVITATIONS</div>
+                <div class="data-table-wrap">
+                  <table class="qb-grid">
+                    <thead><tr><th>Email</th><th>Role</th><th>Status</th><th>Action</th></tr></thead>
+                    <tbody id="team-invites-tbody"></tbody>
+                  </table>
+                </div>
               </div>
             </div>
           </div>
-        </div>
-      </section>
+        </section>
 
-      <!-- PANE 5: SHARED LINKS -->
-      <section id="pane-shares" class="portal-pane">
-        <div class="card" style="margin-bottom:16px;">
-          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
-            <h3 style="margin:0;">Create Read-Only Share Snapshot</h3>
-            <span id="share-limits-badge" class="badge badge-neutral mono">Limits: —</span>
-          </div>
-          <form id="create-share-form" style="display:flex;flex-direction:column;gap:10px;">
-            <div style="display:flex;flex-wrap:wrap;gap:8px;">
-              <input id="new-share-title" class="input" style="flex:2;min-width:min(200px, 100%);" placeholder="Snapshot Title (e.g. Monthly Revenue Summary)" value="Revenue Snapshot" required>
-              <input id="new-share-pw" class="input" type="password" style="flex:1;min-width:min(150px, 100%);" placeholder="Password (optional, >=4 chars)">
-              <input id="new-share-hours" class="input mono" type="number" style="width:min(110px, 100%);" value="24" min="1" max="720" title="Expires in hours">
-              <label style="display:inline-flex;align-items:center;gap:6px;font-size:12.5px;color:var(--qb-muted);">
-                <input id="new-share-dl" type="checkbox" checked> Allow CSV
-              </label>
+        <!-- PANE 5: SHARED LINKS -->
+        <section id="pane-shares" class="portal-pane">
+          <div class="card" style="margin-bottom:16px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
+              <h3 style="margin:0;">Create Shared Query Link</h3>
+              <span id="share-limits-badge" class="badge badge-neutral mono"></span>
             </div>
-            <textarea id="new-share-sql" class="textarea mono" rows="2">SELECT email, plan, mrr_cents FROM subscriptions ORDER BY mrr_cents DESC;</textarea>
-            <div style="display:flex;justify-content:flex-end;">
-              <button class="btn btn-primary" type="submit">Create Hosted Share Link</button>
-            </div>
-          </form>
-
-          <div id="created-share-callout" class="alert-banner alert-ok" style="display:none;margin-top:12px;margin-bottom:0;">
-            <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;">
-              <div style="min-width:0;max-width:100%;">
-                <strong>Share Created (raw token shown once):</strong>
-                <div id="created-share-token" class="mono" style="margin-top:3px;font-size:12px;overflow-wrap:anywhere;word-break:break-all;"></div>
+            <form id="create-share-form" style="display:flex;flex-direction:column;gap:10px;">
+              <div style="display:flex;flex-wrap:wrap;gap:8px;">
+                <input id="new-share-title" class="input" style="flex:2;min-width:min(200px, 100%);" placeholder="Title (e.g. Monthly Revenue)" required>
+                <input id="new-share-pw" class="input" type="password" style="flex:1;min-width:min(150px, 100%);" placeholder="Password (optional)">
+                <input id="new-share-hours" class="input mono" type="number" style="width:min(110px, 100%);" value="24" min="1" max="720" title="Expires in hours">
+                <label style="display:inline-flex;align-items:center;gap:6px;font-size:12.5px;color:var(--qb-muted);">
+                  <input id="new-share-dl" type="checkbox" checked> Allow CSV
+                </label>
               </div>
-              <a id="created-share-viewer-link" class="btn btn-sm btn-primary" href="share.html" target="_blank" rel="noopener noreferrer">Open in Share Viewer</a>
+              <textarea id="new-share-sql" class="textarea mono" rows="2" placeholder="SELECT ..."></textarea>
+              <div style="display:flex;justify-content:flex-end;">
+                <button class="btn btn-primary" type="submit">Create Link</button>
+              </div>
+            </form>
+
+            <div id="created-share-callout" class="alert-banner alert-ok" style="display:none;margin-top:12px;margin-bottom:0;">
+              <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;">
+                <div style="min-width:0;max-width:100%;">
+                  <strong>Share link created:</strong>
+                  <div id="created-share-token" class="mono" style="margin-top:3px;font-size:12px;overflow-wrap:anywhere;word-break:break-all;"></div>
+                </div>
+                <a id="created-share-viewer-link" class="btn btn-sm btn-primary" href="share.html" target="_blank" rel="noopener noreferrer">Open Link</a>
+              </div>
             </div>
           </div>
-        </div>
 
-        <div class="card">
-          <h3 style="margin-bottom:10px;">Hosted Share Links</h3>
-          <div class="data-table-wrap">
-            <table class="qb-grid">
-              <thead>
-                <tr><th>Title</th><th>Protected</th><th>CSV</th><th>Created</th><th>Status</th><th>Action</th></tr>
-              </thead>
-              <tbody id="shares-tbody">
-                <tr><td colspan="6" class="null">Sign in to manage share links.</td></tr>
-              </tbody>
-            </table>
+          <div class="card">
+            <h3 style="margin-bottom:10px;">Your Shared Links</h3>
+            <div class="data-table-wrap">
+              <table class="qb-grid">
+                <thead>
+                  <tr><th>Title</th><th>Password</th><th>CSV</th><th>Created</th><th>Status</th><th>Action</th></tr>
+                </thead>
+                <tbody id="shares-tbody"></tbody>
+              </table>
+            </div>
           </div>
-        </div>
-      </section>
+        </section>
 
-      <!-- PANE 6: SELF-HOST & BOOTSTRAP -->
-      <section id="pane-bootstrap" class="portal-pane">
-        <div class="card" style="margin-bottom:16px;">
-          <h3 style="margin-bottom:6px;">Redeem Self-Hosted Server Owner Bootstrap Claim</h3>
-          <p style="margin-bottom:12px;">Run <code>/qrybase-cloud bootstrap</code> in your self-hosted container, then redeem the one-time claim code below to promote your account to Server Admin.</p>
-          <form id="bootstrap-form" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
-            <input id="bs-code" class="input mono" style="flex:1;min-width:min(220px, 100%);" placeholder="One-time bootstrap claim code" required>
-            <input id="bs-email" class="input" type="email" style="flex:1;min-width:min(200px, 100%);" placeholder="admin@acme.internal" required>
-            <input id="bs-name" class="input" style="width:min(160px, 100%);" placeholder="Display Name">
-            <button class="btn btn-primary" type="submit">Claim Server Ownership</button>
-          </form>
-        </div>
-
-        <div class="card">
-          <h3 style="margin-bottom:8px;">Live OIDC &amp; Protected Resource Discovery</h3>
-          <pre id="discovery-json" class="code-box mono">Click "Check Server" above to load /.well-known/openid-configuration.</pre>
-        </div>
-      </section>
-
-      <!-- PANE 7: PLAN & PRICING -->
-      <section id="pane-pricing" class="portal-pane">
-        <div class="card">
-          <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:12px;">
-            <h3 style="margin:0;">Live Server Plan Catalog (<code>GET /v2/pricing</code>)</h3>
-            <span id="pricing-profile-pill" class="badge mono">—</span>
+        <!-- PANE 6: SELF-HOST SETUP -->
+        <section id="pane-bootstrap" class="portal-pane">
+          <div class="card" style="margin-bottom:16px;">
+            <h3 style="margin-bottom:6px;">Claim Self-Hosted Server Ownership</h3>
+            <p style="margin-bottom:12px;">Enter the one-time setup code from your self-hosted server to become admin.</p>
+            <form id="bootstrap-form" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+              <input id="bs-code" class="input mono" style="flex:1;min-width:min(220px, 100%);" placeholder="Setup code" required>
+              <input id="bs-email" class="input" type="email" style="flex:1;min-width:min(200px, 100%);" placeholder="you@company.com" required>
+              <input id="bs-name" class="input" style="width:min(160px, 100%);" placeholder="Name">
+              <button class="btn btn-primary" type="submit">Claim Ownership</button>
+            </form>
           </div>
-          <div id="pricing-plans-grid" class="grid"></div>
-        </div>
-      </section>
+
+          <div class="card">
+            <h3 style="margin-bottom:8px;">Server Discovery</h3>
+            <pre id="discovery-json" class="code-box mono"></pre>
+          </div>
+        </section>
+
+        <!-- PANE 7: PLAN -->
+        <section id="pane-pricing" class="portal-pane">
+          <div class="card">
+            <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:12px;">
+              <h3 style="margin:0;">Plans</h3>
+              <span id="pricing-profile-pill" class="badge mono"></span>
+            </div>
+            <div id="pricing-plans-grid" class="grid"></div>
+          </div>
+        </section>
+      </div>
     </main>
   </div>
 
-  <script src="site.js?v=8"></script>
-  <script src="portal.js?v=8"></script>
+  <script src="site.js?v=9"></script>
+  <script src="portal.js?v=9"></script>
 </body>
 </html>

@@ -1431,8 +1431,103 @@ table.qb-grid tr.diff-delete { background: var(--qb-diff-delete) !important; tex
   }
 }
 
-@media (max-width: 380px) {
-  .brand .badge {
-    display: none;
-  }
+/* ================= Minimal Centered Auth & Share Gates ================= */
+body.portal-page:not(.portal-authed) .portal-sidebar,
+body.portal-page:not(.portal-authed) .sidebar-toggle,
+body.portal-page:not(.portal-authed) .portal-authed-only {
+  display: none !important;
+}
+
+body.portal-page:not(.portal-authed) .portal-shell {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: calc(100vh - 58px);
+  padding: 24px 16px;
+}
+
+body.portal-page:not(.portal-authed) .portal-main {
+  max-width: 440px;
+  padding: 0;
+}
+
+.auth-card {
+  background: var(--qb-panel);
+  border: 1px solid var(--qb-border);
+  border-radius: 12px;
+  padding: 28px 26px;
+  box-shadow: var(--qb-shadow);
+}
+
+.auth-card h1 {
+  margin: 0 0 6px;
+  font-size: 22px;
+  letter-spacing: -0.02em;
+  color: var(--qb-text-strong);
+}
+
+.auth-card .auth-sub {
+  margin: 0 0 20px;
+  font-size: 13.5px;
+  color: var(--qb-muted);
+}
+
+.auth-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.auth-form .input,
+.auth-form .btn {
+  width: 100%;
+  min-height: 40px;
+}
+
+.subtle-details {
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--qb-border);
+  font-size: 12.5px;
+  color: var(--qb-muted);
+}
+
+.subtle-details summary {
+  cursor: pointer;
+  color: var(--qb-muted);
+  user-select: none;
+  list-style: none;
+}
+
+.subtle-details summary::-webkit-details-marker { display: none; }
+.subtle-details summary:hover { color: var(--qb-text); }
+
+.subtle-details-body {
+  margin-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.agent-prompt-box {
+  background: var(--qb-panel);
+  border: 1px solid var(--qb-emerald);
+  border-radius: 10px;
+  padding: 16px 18px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 20px;
+}
+
+.share-gate {
+  max-width: 480px;
+  margin: 48px auto 24px;
+}
+
+@media (max-width: 640px) {
+  .auth-card { padding: 22px 18px; }
+  .share-gate { margin-top: 20px; }
 }
