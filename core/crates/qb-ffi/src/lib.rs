@@ -18,7 +18,8 @@ use qb_session::{
 };
 use qb_sql::{
     SafeModeAction, SqlDialect, beautify_sql, complete_sql, evaluate_redis_safe_mode,
-    evaluate_safe_mode, split_statements, statement_at_cursor, tokenize,
+    evaluate_safe_mode, split_statements, statement_at_cursor, tokenize, tokenize_json_dsl,
+    tokenize_redis,
 };
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
@@ -372,8 +373,12 @@ pub unsafe extern "C" fn qb_sql_highlight_tokens_json(
 ) -> *mut c_char {
     ffi_guard_ptr(|| {
         let s = c_str_to_rust(sql);
-        let d = parse_dialect(&c_str_to_rust(dialect));
-        let tokens = tokenize(&s, d);
+        let raw_dialect = c_str_to_rust(dialect);
+        let tokens = match raw_dialect.trim().to_ascii_lowercase().as_str() {
+            "redis" | "valkey" => tokenize_redis(&s),
+            "mongodb" | "mongo" | "elasticsearch" | "dynamodb" | "json" => tokenize_json_dsl(&s),
+            _ => tokenize(&s, parse_dialect(&raw_dialect)),
+        };
         json_ok(&tokens)
     })
 }

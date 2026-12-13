@@ -194,7 +194,9 @@ struct WelcomeView: View {
                                             theme: t,
                                             isSelected: selectedConnID == conn.id,
                                             onSelect: { selectedConnID = conn.id },
-                                            onOpen: { state.openConnection(conn) },
+                                            onOpen: {
+                                                Task { await state.openConnectionAsync(conn) }
+                                            },
                                             onOpenWithPassword: {
                                                 state.passwordPromptConnection = conn
                                                 state.showPasswordPromptModal = true
@@ -213,25 +215,36 @@ struct WelcomeView: View {
                     .padding(.vertical, 10)
                 }
 
-                if !state.statusMessage.isEmpty {
+                if state.isBusy || !state.statusMessage.isEmpty {
                     Rectangle().fill(t.border).frame(height: 1)
                     HStack(spacing: 6) {
-                        Image(systemName: state.isErrorStatus ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
-                            .font(.system(size: 11))
-                            .foregroundStyle(state.isErrorStatus ? Color(hex: 0xE5484D) : QryBasePalette.brandEmerald)
-                        Text(state.statusMessage)
-                            .font(.system(size: 11, design: .monospaced))
-                            .foregroundStyle(state.isErrorStatus ? Color(hex: 0xE5484D) : t.muted)
-                            .lineLimit(2)
-                        Spacer()
-                        Button {
-                            state.statusMessage = ""
-                        } label: {
-                            Image(systemName: "xmark")
-                                .font(.system(size: 10))
+                        if state.isBusy {
+                            ProgressView()
+                                .controlSize(.mini)
+                            Text(state.backgroundActivityLabel.isEmpty ? "Working…" : state.backgroundActivityLabel)
+                                .font(.system(size: 11, design: .monospaced))
                                 .foregroundStyle(t.muted)
+                                .lineLimit(1)
+                        } else {
+                            Image(systemName: state.isErrorStatus ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                                .font(.system(size: 11))
+                                .foregroundStyle(state.isErrorStatus ? Color(hex: 0xE5484D) : QryBasePalette.brandEmerald)
+                            Text(state.statusMessage)
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundStyle(state.isErrorStatus ? Color(hex: 0xE5484D) : t.muted)
+                                .lineLimit(2)
                         }
-                        .buttonStyle(.plain)
+                        Spacer()
+                        if !state.isBusy {
+                            Button {
+                                state.statusMessage = ""
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(t.muted)
+                            }
+                            .buttonStyle(.plain)
+                        }
                     }
                     .padding(.horizontal, 12)
                     .padding(.vertical, 7)
@@ -252,29 +265,39 @@ struct WelcomeView: View {
             return
         }
         var backupPassword = ""
-        if conn.engine == .postgres {
-            let alert = NSAlert()
-            alert.messageText = "Authenticate Backup for \(conn.name)"
-            alert.informativeText = "Enter password for \(conn.username)@\(conn.host):\(conn.port)/\(conn.database) (leave blank if passwordless)."
-            alert.addButton(withTitle: "Continue")
-            alert.addButton(withTitle: "Cancel")
-            let pwField = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
-            alert.accessoryView = pwField
-            guard alert.runModal() == .alertFirstButtonReturn else { return }
-            backupPassword = pwField.stringValue
-            pwField.stringValue = ""
+        if conn.engine.driverFamily == .postgres || conn.engine.driverFamily == .mysql {
+            let storedPw = conn.savePasswordInKeychain && !conn.promptPasswordOnConnect
+                ? state.loadKeychainPassword(for: conn.id)
+                : ""
+            if !storedPw.isEmpty {
+                backupPassword = storedPw
+            } else {
+                let alert = NSAlert()
+                alert.messageText = "Authenticate Backup for \(conn.name)"
+                alert.informativeText = "Enter password for \(conn.username)@\(conn.host):\(conn.port)/\(conn.database) (leave blank if passwordless)."
+                alert.addButton(withTitle: "Continue")
+                alert.addButton(withTitle: "Cancel")
+                let pwField = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
+                alert.accessoryView = pwField
+                guard alert.runModal() == .alertFirstButtonReturn else { return }
+                backupPassword = pwField.stringValue
+                pwField.stringValue = ""
+            }
         }
         let panel = NSSavePanel()
         panel.title = "Backup \(conn.name) to SQL Dump"
         panel.nameFieldStringValue = "\(conn.database)-backup.sql"
         panel.allowedContentTypes = [UTType(filenameExtension: "sql") ?? .plainText]
         if panel.runModal() == .OK, let url = panel.url {
-            do {
-                let dump = try state.generateSQLBackup(for: conn, password: backupPassword)
-                try dump.write(to: url, atomically: true, encoding: .utf8)
-                state.setStatus("Backed up \(conn.name) to \(url.lastPathComponent)")
-            } catch {
-                state.setError("Backup failed: \(error.localizedDescription)")
+            let pw = backupPassword
+            Task {
+                do {
+                    let dump = try await state.generateSQLBackupAsync(for: conn, password: pw)
+                    try dump.write(to: url, atomically: true, encoding: .utf8)
+                    state.setStatus("Backed up \(conn.name) to \(url.lastPathComponent)")
+                } catch {
+                    state.setError("Backup failed: \(error.localizedDescription)")
+                }
             }
         }
     }
@@ -288,29 +311,31 @@ struct WelcomeView: View {
         if panel.runModal() == .OK, let url = panel.url {
             let ext = url.pathExtension.lowercased()
             if ext == "sql" {
-                do {
-                    let script = try String(contentsOf: url, encoding: .utf8)
-                    let restoredConn = SavedConnectionItem(
-                        name: "Restored (\(url.deletingPathExtension().lastPathComponent))",
-                        engine: .sqlite,
-                        environment: .local,
-                        subtitle: ":memory: (restored from \(url.lastPathComponent))",
-                        database: url.deletingPathExtension().lastPathComponent,
-                        sqlitePath: ":memory:",
-                        safeMode: "off"
-                    )
-                    state.openConnection(restoredConn, seedDemoIfMemory: false)
-                    state.sqlText = script
-                    state.runCurrentSQL(bypassSafeMode: true)
-                    if state.isErrorStatus {
-                        return
+                Task {
+                    do {
+                        let script = try String(contentsOf: url, encoding: .utf8)
+                        let restoredConn = SavedConnectionItem(
+                            name: "Restored (\(url.deletingPathExtension().lastPathComponent))",
+                            engine: .sqlite,
+                            environment: .local,
+                            subtitle: ":memory: (restored from \(url.lastPathComponent))",
+                            database: url.deletingPathExtension().lastPathComponent,
+                            sqlitePath: ":memory:",
+                            safeMode: "off"
+                        )
+                        await state.openConnectionAsync(restoredConn, seedDemoIfMemory: false)
+                        state.sqlText = script
+                        await state.runCurrentSQLAsync(bypassSafeMode: true)
+                        if state.isErrorStatus {
+                            return
+                        }
+                        if let firstTbl = state.schema?.tables.first?.name {
+                            await state.openTableTabAsync(firstTbl)
+                        }
+                        state.setStatus("Restored SQL backup from \(url.lastPathComponent)")
+                    } catch {
+                        state.setError("Restore failed: \(error.localizedDescription)")
                     }
-                    if let firstTbl = state.schema?.tables.first?.name {
-                        state.openTableTab(firstTbl)
-                    }
-                    state.setStatus("Restored SQL backup from \(url.lastPathComponent)")
-                } catch {
-                    state.setError("Restore failed: \(error.localizedDescription)")
                 }
             } else {
                 let fileConn = SavedConnectionItem(
@@ -323,7 +348,7 @@ struct WelcomeView: View {
                     safeMode: "off"
                 )
                 state.addConnection(fileConn)
-                state.openConnection(fileConn)
+                Task { await state.openConnectionAsync(fileConn) }
             }
         }
     }

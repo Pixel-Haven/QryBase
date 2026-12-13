@@ -26,6 +26,7 @@ final class QryBaseAppDelegate: NSObject, NSApplicationDelegate {
 
     private var openWindowAction: OpenWindowAction?
     private let trackedStates = NSHashTable<QryBaseAppState>.weakObjects()
+    private let windowStateMap = NSMapTable<NSWindow, QryBaseAppState>.weakToWeakObjects()
     private var isTerminating = false
 
     override init() {
@@ -41,8 +42,24 @@ final class QryBaseAppDelegate: NSObject, NSApplicationDelegate {
         trackedStates.add(state)
     }
 
+    func registerWindow(_ window: NSWindow, for state: QryBaseAppState) {
+        windowStateMap.setObject(state, forKey: window)
+        trackedStates.add(state)
+    }
+
+    func unregisterWindow(_ window: NSWindow) {
+        windowStateMap.removeObject(forKey: window)
+    }
+
     func unregisterState(_ state: QryBaseAppState) {
         trackedStates.remove(state)
+    }
+
+    func stateForWindow(_ window: NSWindow?) -> QryBaseAppState? {
+        if let window, let mapped = windowStateMap.object(forKey: window) {
+            return mapped
+        }
+        return nil
     }
 
     func closeAllActiveSessions() {
@@ -62,6 +79,55 @@ final class QryBaseAppDelegate: NSObject, NSApplicationDelegate {
             forEventClass: AEEventClass(kCoreEventClass),
             andEventID: AEEventID(kAEQuitApplication)
         )
+        DispatchQueue.main.async { [weak self] in
+            self?.installSmartCloseMenuHook()
+        }
+    }
+
+    /// Ensures any AppKit-synthesized `File -> Close (⌘W)` (`performClose:`) item routes through
+    /// `handleSmartClose(_:)` so `⌘W` always closes the active workspace tab before the window.
+    func installSmartCloseMenuHook() {
+        guard let mainMenu = NSApp.mainMenu else { return }
+        for topItem in mainMenu.items {
+            guard let submenu = topItem.submenu else { continue }
+            for item in submenu.items {
+                if item.keyEquivalent.lowercased() == "w",
+                   item.keyEquivalentModifierMask == [.command],
+                   item.action == #selector(NSWindow.performClose(_:)) {
+                    item.target = self
+                    item.action = #selector(handleSmartClose(_:))
+                }
+            }
+        }
+    }
+
+    @objc func handleSmartClose(_ sender: Any?) {
+        guard let keyWin = NSApp.keyWindow ?? NSApp.mainWindow ?? Self.primaryUserWindows(in: NSApp).first(where: \.isVisible) else {
+            return
+        }
+        if keyWin.isSheet {
+            if let parent = keyWin.sheetParent, let parentState = stateForWindow(parent) {
+                parentState.dismissAllModals()
+                return
+            }
+            keyWin.sheetParent?.endSheet(keyWin, returnCode: .cancel)
+            return
+        }
+        if let attached = keyWin.attachedSheet {
+            if let state = stateForWindow(keyWin) {
+                state.dismissAllModals()
+            } else {
+                keyWin.endSheet(attached, returnCode: .cancel)
+            }
+            return
+        }
+        if let state = stateForWindow(keyWin),
+           state.activeConnection != nil,
+           let tabID = state.activeTabID ?? state.tabs.last?.id {
+            state.closeTab(tabID)
+            return
+        }
+        keyWin.performClose(sender)
     }
 
     @objc private func handleQuitAppleEvent(
@@ -245,10 +311,11 @@ final class QryBaseAppDelegate: NSObject, NSApplicationDelegate {
 /// Bridges the backing AppKit `NSWindow` lifecycle directly to SwiftUI so closing a window
 /// via red X / ⌘W immediately releases any open database session handles even before view deallocation.
 private struct WindowCloseObserver: NSViewRepresentable {
+    let state: QryBaseAppState
     let onWindowClose: () -> Void
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(onWindowClose: onWindowClose)
+        Coordinator(state: state, onWindowClose: onWindowClose)
     }
 
     func makeNSView(context: Context) -> NSView {
@@ -260,6 +327,7 @@ private struct WindowCloseObserver: NSViewRepresentable {
     }
 
     func updateNSView(_ nsView: NSView, context: Context) {
+        context.coordinator.state = state
         context.coordinator.onWindowClose = onWindowClose
         if nsView.window !== context.coordinator.observedWindow {
             DispatchQueue.main.async {
@@ -274,11 +342,13 @@ private struct WindowCloseObserver: NSViewRepresentable {
 
     @MainActor
     final class Coordinator: NSObject {
+        weak var state: QryBaseAppState?
         var onWindowClose: () -> Void
         weak var observedWindow: NSWindow?
         nonisolated(unsafe) private var observer: NSObjectProtocol?
 
-        init(onWindowClose: @escaping () -> Void) {
+        init(state: QryBaseAppState, onWindowClose: @escaping () -> Void) {
+            self.state = state
             self.onWindowClose = onWindowClose
         }
 
@@ -287,6 +357,9 @@ private struct WindowCloseObserver: NSViewRepresentable {
                 NotificationCenter.default.removeObserver(existing)
                 observer = nil
             }
+            if let prevWin = observedWindow {
+                QryBaseAppDelegate.shared?.unregisterWindow(prevWin)
+            }
             observedWindow = nil
         }
 
@@ -294,6 +367,10 @@ private struct WindowCloseObserver: NSViewRepresentable {
             detach()
             observedWindow = window
             guard let window else { return }
+            if let state {
+                QryBaseAppDelegate.shared?.registerWindow(window, for: state)
+            }
+            QryBaseAppDelegate.shared?.installSmartCloseMenuHook()
             window.styleMask.insert(.fullSizeContentView)
             window.titleVisibility = .hidden
             window.titlebarAppearsTransparent = true
@@ -359,7 +436,7 @@ private struct QryBaseWindowRoot: View {
         .preferredColorScheme(state.isDarkMode ? .dark : .light)
         .focusedSceneObject(state)
         .background(
-            WindowCloseObserver {
+            WindowCloseObserver(state: state) {
                 state.closeActiveSession()
                 QryBaseAppDelegate.shared?.unregisterState(state)
             }
@@ -422,6 +499,18 @@ private struct QryBaseCommands: Commands {
             .keyboardShortcut("n", modifiers: .command)
         }
 
+        // Smart ⌘W: close ONLY the active workspace tab when tabs are open; close the window when 0 tabs remain.
+        CommandGroup(replacing: .saveItem) {
+            Button((state?.activeConnection != nil && !(state?.tabs.isEmpty ?? true)) ? "Close Tab" : "Close Window") {
+                QryBaseAppDelegate.shared?.handleSmartClose(nil)
+            }
+            .keyboardShortcut("w", modifiers: .command)
+            Button("Close Window") {
+                NSApp.keyWindow?.performClose(nil)
+            }
+            .keyboardShortcut("w", modifiers: [.shift, .command])
+        }
+
         // Replace default ⌘Q so open SwiftUI sheets never block or stall app termination.
         CommandGroup(replacing: .appTermination) {
             Button("Quit QryBase") {
@@ -443,8 +532,10 @@ private struct QryBaseCommands: Commands {
                 .keyboardShortcut("p", modifiers: .command)
                 .disabled(state?.activeConnection == nil)
             Button("Open Database…") {
-                state?.loadDatabasesIfNeeded()
                 state?.showOpenDatabaseModal = true
+                if let st = state {
+                    Task { await st.loadDatabasesAsync() }
+                }
             }
                 .keyboardShortcut("k", modifiers: .command)
                 .disabled(state?.activeConnection == nil)
@@ -467,13 +558,17 @@ private struct QryBaseCommands: Commands {
             Divider()
             Button("Run Current Query") {
                 ensureSQLTabVisible()
-                state?.runFirstStatementSQL()
+                if let st = state {
+                    Task { await st.runFirstStatementSQLAsync() }
+                }
             }
             .keyboardShortcut(.return, modifiers: .command)
             .disabled(state?.activeConnection == nil)
             Button("Run All Statements") {
                 ensureSQLTabVisible()
-                state?.runCurrentSQL()
+                if let st = state {
+                    Task { await st.runCurrentSQLAsync() }
+                }
             }
             .keyboardShortcut(.return, modifiers: [.shift, .command])
             .disabled(state?.activeConnection == nil)
@@ -558,23 +653,66 @@ struct QryBaseMacApp: App {
                 exit(2)
             }
 
-            // Open an active in-memory SQLite session so we verify window-close releases DB handles!
-            if let firstState = appDelegate.anyTrackedState(), let demoConn = firstState.connections.last {
-                firstState.openConnection(demoConn)
-            }
-            guard appDelegate.activeSessionCount() == 1 else {
-                fputs("LIFECYCLE_FAIL: expected 1 active session before close\n", stderr)
+            // Open an active in-memory SQLite session with 2 tabs so we verify ⌘W closes tabs BEFORE closing the window!
+            guard let firstState = appDelegate.anyTrackedState(),
+                  let demoConn = firstState.connections.last else {
+                fputs("LIFECYCLE_FAIL: expected tracked state and demo connection\n", stderr)
                 exit(2)
             }
-
-            // 1. Close every user window (simulating red X / ⌘W, NOT quit)
-            for win in initialWindows {
-                win.performClose(nil)
+            await firstState.openConnectionAsync(demoConn)
+            await firstState.openTableTabAsync("users")
+            firstState.openSqlTab()
+            guard appDelegate.activeSessionCount() == 1, firstState.tabs.count == 2 else {
+                fputs("LIFECYCLE_FAIL: expected 1 active session and 2 tabs before ⌘W, got sessions=\(appDelegate.activeSessionCount()) tabs=\(firstState.tabs.count)\n", stderr)
+                exit(2)
             }
+            initialWindows.first?.makeKeyAndOrderFront(nil)
+            appDelegate.installSmartCloseMenuHook()
+            try? await Task.sleep(for: .milliseconds(200))
+
+            @MainActor
+            func sendCmdW() {
+                if let win = NSApp.keyWindow ?? QryBaseAppDelegate.primaryUserWindows(in: NSApp).first(where: { $0.isVisible }),
+                   let evt = NSEvent.keyEvent(
+                       with: .keyDown,
+                       location: .zero,
+                       modifierFlags: [.command],
+                       timestamp: ProcessInfo.processInfo.systemUptime,
+                       windowNumber: win.windowNumber,
+                       context: nil,
+                       characters: "w",
+                       charactersIgnoringModifiers: "w",
+                       isARepeat: false,
+                       keyCode: 13
+                   ) {
+                    _ = NSApp.mainMenu?.performKeyEquivalent(with: evt)
+                }
+            }
+
+            // 1a. First ⌘W closes ONLY the active SQL tab (window stays open, 1 tab remains)
+            sendCmdW()
+            try? await Task.sleep(for: .milliseconds(250))
+            guard firstState.tabs.count == 1,
+                  QryBaseAppDelegate.primaryUserWindows(in: NSApp).filter(\.isVisible).count == 1 else {
+                fputs("LIFECYCLE_FAIL: 1st ⌘W should close only active tab (expected tabs=1, win=1; got tabs=\(firstState.tabs.count), win=\(QryBaseAppDelegate.primaryUserWindows(in: NSApp).filter(\.isVisible).count))\n", stderr)
+                exit(3)
+            }
+
+            // 1b. Second ⌘W closes ONLY the remaining table tab (window stays open on empty canvas, 0 tabs)
+            sendCmdW()
+            try? await Task.sleep(for: .milliseconds(250))
+            guard firstState.tabs.isEmpty,
+                  QryBaseAppDelegate.primaryUserWindows(in: NSApp).filter(\.isVisible).count == 1 else {
+                fputs("LIFECYCLE_FAIL: 2nd ⌘W should close last tab and keep window open (got tabs=\(firstState.tabs.count), win=\(QryBaseAppDelegate.primaryUserWindows(in: NSApp).filter(\.isVisible).count))\n", stderr)
+                exit(3)
+            }
+
+            // 1c. Third ⌘W (0 tabs open!) closes the window and releases DB session!
+            sendCmdW()
             try? await Task.sleep(for: .milliseconds(400))
             let afterClose1 = QryBaseAppDelegate.primaryUserWindows(in: NSApp).filter(\.isVisible)
             guard afterClose1.isEmpty else {
-                fputs("LIFECYCLE_FAIL: expected 0 visible windows after close #1, got \(afterClose1.count)\n", stderr)
+                fputs("LIFECYCLE_FAIL: expected 0 visible windows after 3rd ⌘W close, got \(afterClose1.count)\n", stderr)
                 exit(3)
             }
             guard appDelegate.activeSessionCount() == 0 else {

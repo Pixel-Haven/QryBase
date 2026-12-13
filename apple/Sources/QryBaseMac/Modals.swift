@@ -327,25 +327,28 @@ struct CommitPreviewSheet: View {
                                       state.activeTableSchema == targetSchema else { return }
                                 if ok {
                                     authFeedback = ""
-                                    state.confirmCommitStaged(biometricVerified: true)
+                                    Task { await state.confirmCommitStagedAsync(biometricVerified: true) }
                                 } else {
                                     authFeedback = errMsg ?? "Authentication cancelled."
                                 }
                             }
                         } else if typedConfirm.trimmingCharacters(in: .whitespaces) == "CONFIRM" {
                             authFeedback = ""
-                            state.confirmCommitStaged(biometricVerified: true)
+                            Task { await state.confirmCommitStagedAsync(biometricVerified: true) }
                         } else {
                             authFeedback = "Type CONFIRM above to authorize this guarded commit."
                         }
                     }
-                    .disabled(isAuthenticating)
+                    .disabled(isAuthenticating || state.isBusy)
                     .buttonStyle(.borderedProminent)
                     .tint(Color(hex: 0xE5484D))
                 } else {
-                    Button("Commit Transaction") { state.confirmCommitStaged(biometricVerified: false) }
-                        .buttonStyle(.borderedProminent)
-                        .tint(state.activeConnection?.environment.accent ?? t.emerald)
+                    Button(state.isBusy ? "Committing…" : "Commit Transaction") {
+                        Task { await state.confirmCommitStagedAsync(biometricVerified: false) }
+                    }
+                    .disabled(state.isBusy)
+                    .buttonStyle(.borderedProminent)
+                    .tint(state.activeConnection?.environment.accent ?? t.emerald)
                 }
             }
         }
@@ -449,25 +452,26 @@ struct RawSQLSafeModeSheet: View {
                                       !targetSQL.isEmpty else { return }
                                 if ok {
                                     authFeedback = ""
-                                    state.confirmPendingRawSQL(biometricVerified: true)
+                                    Task { await state.confirmPendingRawSQLAsync(biometricVerified: true) }
                                 } else {
                                     authFeedback = errMsg ?? "Authentication cancelled."
                                 }
                             }
                         } else if typedConfirm.trimmingCharacters(in: .whitespaces) == "CONFIRM" {
                             authFeedback = ""
-                            state.confirmPendingRawSQL(biometricVerified: true)
+                            Task { await state.confirmPendingRawSQLAsync(biometricVerified: true) }
                         } else {
                             authFeedback = "Type CONFIRM above to authorize this guarded SQL execution."
                         }
                     }
-                    .disabled(isAuthenticating)
+                    .disabled(isAuthenticating || state.isBusy)
                     .buttonStyle(.borderedProminent)
                     .tint(Color(hex: 0xE5484D))
                 } else {
                     Button("Approve & Execute") {
-                        state.confirmPendingRawSQL(biometricVerified: false)
+                        Task { await state.confirmPendingRawSQLAsync(biometricVerified: false) }
                     }
+                    .disabled(state.isBusy)
                     .buttonStyle(.borderedProminent)
                     .tint(Color(hex: 0xE5484D))
                 }
@@ -678,7 +682,7 @@ struct OpenDatabaseSheet: View {
         guard let db = selectedDB ?? filteredDatabases.first else { return }
         state.showOpenDatabaseModal = false
         if db != state.activeDatabase {
-            state.switchDatabase(db)
+            Task { await state.switchDatabaseAsync(db) }
         }
     }
 
@@ -695,10 +699,19 @@ struct OpenDatabaseSheet: View {
 
     var body: some View {
         VStack(spacing: 12) {
-            Text("Open database")
-                .font(.system(size: 13.5, weight: .semibold))
-                .foregroundStyle(t.text)
-                .frame(maxWidth: .infinity, alignment: .center)
+            ZStack {
+                Text("Open database")
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundStyle(t.text)
+                if state.isLoadingDatabases {
+                    HStack {
+                        Spacer()
+                        ProgressView()
+                            .controlSize(.mini)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity)
 
             // Rounded search field with environment-accent focus ring (Image 3)
             HStack(spacing: 7) {
@@ -833,11 +846,18 @@ struct OpenDatabaseSheet: View {
         .frame(width: 376)
         .background(t.panel)
         .onAppear {
-            state.loadDatabasesIfNeeded()
             selectedDB = state.databases.contains(state.activeDatabase)
                 ? state.activeDatabase
                 : state.databases.first
             searchFocused = true
+            Task {
+                await state.loadDatabasesAsync()
+                if selectedDB == nil || !state.databases.contains(selectedDB ?? "") {
+                    selectedDB = state.databases.contains(state.activeDatabase)
+                        ? state.activeDatabase
+                        : state.databases.first
+                }
+            }
         }
         .onChange(of: query) { _, _ in
             if let cur = selectedDB, !filteredDatabases.contains(cur) {
@@ -863,6 +883,7 @@ struct NewDatabaseSheet: View {
     @State private var encoding: String = "Default"
     @State private var collation: String = "Default"
     @State private var errorMessage: String = ""
+    @State private var isCreating: Bool = false
     @FocusState private var nameFocused: Bool
 
     private var t: QryBaseTheme { state.theme }
@@ -884,21 +905,26 @@ struct NewDatabaseSheet: View {
     }
 
     private func createAndReturn() {
+        guard !isCreating else { return }
         let trimmed = dbName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             errorMessage = "Enter a database name."
             return
         }
-        do {
-            try state.createDatabase(
-                name: trimmed,
-                encoding: encoding == "Default" ? "" : encoding,
-                collation: collation == "Default" ? "" : collation
-            )
-            state.showNewDatabaseModal = false
-            state.showOpenDatabaseModal = true
-        } catch {
-            errorMessage = error.localizedDescription
+        let enc = encoding == "Default" ? "" : encoding
+        let col = collation == "Default" ? "" : collation
+        isCreating = true
+        errorMessage = ""
+        Task {
+            do {
+                try await state.createDatabaseAsync(name: trimmed, encoding: enc, collation: col)
+                isCreating = false
+                state.showNewDatabaseModal = false
+                state.showOpenDatabaseModal = true
+            } catch {
+                isCreating = false
+                errorMessage = error.localizedDescription
+            }
         }
     }
 
@@ -972,6 +998,14 @@ struct NewDatabaseSheet: View {
             }
 
             HStack(spacing: 8) {
+                if isCreating {
+                    HStack(spacing: 5) {
+                        ProgressView().controlSize(.mini)
+                        Text("Creating…")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(t.muted)
+                    }
+                }
                 Spacer()
                 Button("Cancel") {
                     state.showNewDatabaseModal = false
@@ -987,9 +1021,10 @@ struct NewDatabaseSheet: View {
                 )
                 .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                 .buttonStyle(.plain)
+                .disabled(isCreating)
                 .keyboardShortcut(.cancelAction)
 
-                Button("OK") {
+                Button(isCreating ? "Creating…" : "OK") {
                     createAndReturn()
                 }
                 .font(.system(size: 12.5, weight: .semibold))
@@ -998,7 +1033,7 @@ struct NewDatabaseSheet: View {
                 .background(envAccent)
                 .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                 .buttonStyle(.plain)
-                .disabled(dbName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .disabled(isCreating || dbName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 .keyboardShortcut(.defaultAction)
             }
             .padding(.top, 4)
@@ -1291,8 +1326,8 @@ struct OpenAnythingSheet: View {
                     .listRowBackground(t.panel)
                     .contentShape(Rectangle())
                     .onTapGesture {
-                        state.openTableTab(tbl.name, schema: tbl.schema)
                         state.showOpenAnythingModal = false
+                        Task { await state.openTableTabAsync(tbl.name, schema: tbl.schema) }
                     }
                 }
                 ForEach(views) { v in
@@ -1305,8 +1340,8 @@ struct OpenAnythingSheet: View {
                     .listRowBackground(t.panel)
                     .contentShape(Rectangle())
                     .onTapGesture {
-                        state.openTableTab(v.name, schema: v.schema)
                         state.showOpenAnythingModal = false
+                        Task { await state.openTableTabAsync(v.name, schema: v.schema) }
                     }
                 }
             }
@@ -1693,7 +1728,7 @@ struct CreateConnectionSheet: View {
         state.editingConnection = nil
         state.showCreateConnectionModal = false
         if connectImmediately {
-            state.openConnection(conn, password: pw)
+            Task { await state.openConnectionAsync(conn, password: pw) }
         } else {
             state.setStatus(wasEditing ? "Updated connection \"\(conn.name)\"" : "Saved connection \"\(conn.name)\" — double-click or click Connect to open")
         }
@@ -2417,12 +2452,14 @@ struct CreateConnectionSheet: View {
         if engine != .redis {
             settingsSectionHeader("Startup SQL (Optional)")
             VStack(spacing: 0) {
-                TextEditor(text: $startupSql)
-                    .font(.system(size: 12, design: .monospaced))
-                    .foregroundStyle(t.text)
-                    .scrollContentBackground(.hidden)
-                    .frame(height: 110)
-                    .padding(10)
+                SyntaxHighlightedQueryEditor(
+                    text: $startupSql,
+                    dialect: engine.dialect,
+                    isDarkMode: state.isDarkMode,
+                    fontSize: 12,
+                    backgroundHex: t.isDark ? 0x222222 : 0xFFFFFF
+                )
+                .frame(height: 110)
             }
             .background(t.panel)
             .overlay(
@@ -2742,6 +2779,6 @@ struct PasswordPromptSheet: View {
         }
         state.showPasswordPromptModal = false
         state.passwordPromptConnection = nil
-        state.openConnection(conn, password: pw)
+        Task { await state.openConnectionAsync(conn, password: pw) }
     }
 }

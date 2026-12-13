@@ -64,31 +64,51 @@ impl SqlToken {
 const KEYWORDS: &[&str] = &[
     "ADD",
     "ALL",
+    "ALLOW",
     "ALTER",
     "ANALYZE",
     "AND",
+    "ANY",
+    "ARRAY",
     "AS",
     "ASC",
     "ATTACH",
+    "AUTO_INCREMENT",
     "BEGIN",
     "BETWEEN",
+    "BIGINT",
+    "BOOL",
+    "BOOLEAN",
     "BY",
     "CALL",
+    "CASCADE",
     "CASE",
     "CAST",
+    "CHAR",
+    "CHARACTER",
+    "CHARSET",
     "CHECK",
     "CLUSTER",
     "COALESCE",
+    "COLLATE",
     "COLUMN",
     "COMMIT",
+    "CONCURRENTLY",
     "CONFLICT",
     "CONSTRAINT",
     "COPY",
     "CREATE",
     "CROSS",
     "CURRENT_DATE",
+    "CURRENT_TIME",
     "CURRENT_TIMESTAMP",
+    "CURRENT_USER",
     "DATABASE",
+    "DATABASES",
+    "DATE",
+    "DATETIME",
+    "DECIMAL",
+    "DECLARE",
     "DEFAULT",
     "DELETE",
     "DESC",
@@ -97,20 +117,31 @@ const KEYWORDS: &[&str] = &[
     "DISCARD",
     "DISTINCT",
     "DO",
+    "DOUBLE",
     "DROP",
     "ELSE",
     "END",
+    "ENGINE",
+    "ENUM",
     "EXCEPT",
+    "EXEC",
+    "EXECUTE",
     "EXISTS",
     "EXPLAIN",
     "FALSE",
     "FETCH",
     "FILTER",
+    "FILTERING",
+    "FINAL",
+    "FLOAT",
     "FOR",
     "FOREIGN",
+    "FORMAT",
     "FROM",
     "FULL",
     "FUNCTION",
+    "GLOBAL",
+    "GO",
     "GRANT",
     "GROUP",
     "HAVING",
@@ -120,82 +151,177 @@ const KEYWORDS: &[&str] = &[
     "INDEX",
     "INNER",
     "INSERT",
+    "INSTALL",
+    "INT",
+    "INTEGER",
     "INTERSECT",
+    "INTERVAL",
     "INTO",
     "IS",
     "JOIN",
+    "JSON",
+    "JSONB",
     "KEY",
+    "KEYSPACE",
+    "LATERAL",
     "LEFT",
     "LIKE",
     "LIMIT",
+    "LOAD",
+    "MATERIALIZED",
     "MERGE",
+    "NATURAL",
     "NOT",
     "NULL",
+    "NUMERIC",
+    "NVARCHAR",
     "OFFSET",
     "ON",
+    "ONLY",
     "OR",
     "ORDER",
     "OUTER",
     "OVER",
     "PARTITION",
+    "PIVOT",
     "PRAGMA",
+    "PREWHERE",
     "PRIMARY",
+    "PROCEDURE",
     "PROGRAM",
+    "QUALIFY",
     "RECURSIVE",
     "REFERENCES",
+    "REGEXP",
     "REINDEX",
     "RENAME",
     "REPLACE",
+    "RESTRICT",
     "RETURNING",
     "REVOKE",
     "RIGHT",
     "ROLLBACK",
+    "ROW",
+    "ROWS",
+    "SAMPLE",
     "SCHEMA",
     "SELECT",
+    "SERIAL",
     "SET",
+    "SETTINGS",
     "SHOW",
+    "SIMILAR",
+    "SMALLINT",
+    "SOME",
+    "START",
+    "STRICT",
+    "SUMMARIZE",
     "TABLE",
+    "TABLES",
     "TEMP",
     "TEMPORARY",
+    "TEXT",
     "THEN",
+    "TIME",
+    "TIMESTAMP",
+    "TIMESTAMPTZ",
+    "TOP",
     "TRANSACTION",
+    "TRIGGER",
     "TRUE",
     "TRUNCATE",
+    "TTL",
     "UNION",
     "UNIQUE",
+    "UNPIVOT",
+    "UNSIGNED",
     "UPDATE",
+    "UPSERT",
+    "USE",
     "USING",
+    "UUID",
     "VACUUM",
     "VALUES",
+    "VARCHAR",
     "VIEW",
     "WHEN",
     "WHERE",
     "WINDOW",
     "WITH",
+    "WITHOUT",
 ];
 
 const BUILTIN_FUNCTIONS: &[&str] = &[
+    "ABS",
+    "ARRAY_AGG",
     "AVG",
+    "CEIL",
+    "CEILING",
+    "COALESCE",
+    "CONCAT",
+    "CONCAT_WS",
     "COUNT",
+    "CURDATE",
+    "DATE_ADD",
+    "DATE_DIFF",
+    "DATE_FORMAT",
+    "DATE_PART",
+    "DATE_TRUNC",
+    "DECODE",
+    "DENSE_RANK",
+    "EXTRACT",
+    "FIRST_VALUE",
+    "FLOOR",
+    "GENERATE_SERIES",
+    "GETDATE",
+    "GREATEST",
+    "GROUP_CONCAT",
+    "IFNULL",
+    "ISNULL",
+    "JSON_AGG",
+    "JSON_EXTRACT",
+    "JSON_OBJECT",
+    "JSONB_BUILD_OBJECT",
+    "LAG",
+    "LAST_VALUE",
+    "LEAD",
+    "LEAST",
+    "LEFT",
+    "LENGTH",
+    "LOWER",
+    "LPAD",
+    "LTRIM",
     "MAX",
     "MIN",
-    "SUM",
     "NOW",
-    "LOWER",
-    "UPPER",
-    "TRIM",
-    "SUBSTRING",
-    "CONCAT",
-    "COALESCE",
     "NULLIF",
-    "JSON_AGG",
-    "JSONB_BUILD_OBJECT",
-    "DATE_TRUNC",
-    "EXTRACT",
-    "ROW_NUMBER",
+    "NVL",
     "RANK",
-    "DENSE_RANK",
+    "READ_CSV",
+    "READ_PARQUET",
+    "REGEXP_MATCHES",
+    "REGEXP_REPLACE",
+    "REPLACE",
+    "RIGHT",
+    "ROUND",
+    "ROW_NUMBER",
+    "RPAD",
+    "RTRIM",
+    "SPLIT_PART",
+    "STRING_AGG",
+    "SUBSTR",
+    "SUBSTRING",
+    "SUM",
+    "SYSDATE",
+    "TO_CHAR",
+    "TO_DATE",
+    "TO_JSON",
+    "TO_TIMESTAMP",
+    "TRIM",
+    "UNNEST",
+    "UPPER",
     "UUIDV7",
+    "VERSION",
 ];
 
 /// Tokenize SQL text cleanly with dialect-specific quoting, comments, and UTF-16 spans.
@@ -2167,6 +2293,437 @@ mod tests {
             tokenize(&pg_dos, SqlDialect::Postgres)
                 .iter()
                 .any(|t| t.kind == SqlTokenKind::StringLiteral)
+        );
+    }
+}
+
+const REDIS_COMMANDS: &[&str] = &[
+    "ACL",
+    "APPEND",
+    "AUTH",
+    "BGREWRITEAOF",
+    "BGSAVE",
+    "BITCOUNT",
+    "BLPOP",
+    "BRPOP",
+    "CLIENT",
+    "CLUSTER",
+    "COMMAND",
+    "CONFIG",
+    "COPY",
+    "DBSIZE",
+    "DECR",
+    "DECRBY",
+    "DEL",
+    "DUMP",
+    "ECHO",
+    "EVAL",
+    "EVALSHA",
+    "EXEC",
+    "EXISTS",
+    "EXPIRE",
+    "EXPIREAT",
+    "FLUSHALL",
+    "FLUSHDB",
+    "GEOADD",
+    "GEODIST",
+    "GEOPOS",
+    "GEOSEARCH",
+    "GET",
+    "GETDEL",
+    "GETEX",
+    "GETRANGE",
+    "GETSET",
+    "HDEL",
+    "HEXISTS",
+    "HGET",
+    "HGETALL",
+    "HINCRBY",
+    "HINCRBYFLOAT",
+    "HKEYS",
+    "HLEN",
+    "HMGET",
+    "HMSET",
+    "HSCAN",
+    "HSET",
+    "HVALS",
+    "INCR",
+    "INCRBY",
+    "INCRBYFLOAT",
+    "INFO",
+    "KEYS",
+    "LINDEX",
+    "LLEN",
+    "LPOP",
+    "LPUSH",
+    "LRANGE",
+    "LREM",
+    "LSET",
+    "LTRIM",
+    "MEMORY",
+    "MGET",
+    "MSET",
+    "MULTI",
+    "OBJECT",
+    "PERSIST",
+    "PEXPIRE",
+    "PING",
+    "PSETEX",
+    "PSUBSCRIBE",
+    "PTTL",
+    "PUBLISH",
+    "RENAME",
+    "RENAMENX",
+    "RPOP",
+    "RPUSH",
+    "SADD",
+    "SAVE",
+    "SCAN",
+    "SCARD",
+    "SDIFF",
+    "SELECT",
+    "SET",
+    "SETEX",
+    "SETNX",
+    "SINTER",
+    "SISMEMBER",
+    "SMEMBERS",
+    "SMOVE",
+    "SORT",
+    "SPOP",
+    "SRANDMEMBER",
+    "SREM",
+    "SSCAN",
+    "STRLEN",
+    "SUBSCRIBE",
+    "SUNION",
+    "TIME",
+    "TTL",
+    "TYPE",
+    "UNLINK",
+    "UNWATCH",
+    "WATCH",
+    "XADD",
+    "XDEL",
+    "XLEN",
+    "XRANGE",
+    "XREAD",
+    "ZADD",
+    "ZCARD",
+    "ZCOUNT",
+    "ZINCRBY",
+    "ZRANGE",
+    "ZRANK",
+    "ZREM",
+    "ZREVRANGE",
+    "ZSCAN",
+    "ZSCORE",
+];
+
+const REDIS_OPTIONS: &[&str] = &[
+    "BYLEX",
+    "BYSCORE",
+    "CH",
+    "COUNT",
+    "EX",
+    "EXAT",
+    "GET",
+    "GT",
+    "KEEPTTL",
+    "LIMIT",
+    "LT",
+    "MATCH",
+    "NX",
+    "PX",
+    "PXAT",
+    "REV",
+    "TYPE",
+    "WITHSCORES",
+    "XX",
+];
+
+/// Tokenize Redis / Valkey CLI command lines for syntax highlighting with exact UTF-16 spans.
+#[must_use]
+pub fn tokenize_redis(src: &str) -> Vec<SqlToken> {
+    let bytes = src.as_bytes();
+    let len = bytes.len();
+    let mut i = 0usize;
+    let mut utf16_pos = 0usize;
+    let mut tokens = Vec::new();
+    let mut at_line_start = true;
+
+    while i < len {
+        let start = i;
+        let utf16_start = utf16_pos;
+        let b = bytes[i];
+
+        let kind = if b.is_ascii_whitespace() {
+            while i < len && bytes[i].is_ascii_whitespace() {
+                if bytes[i] == b'\n' {
+                    at_line_start = true;
+                }
+                i += 1;
+            }
+            SqlTokenKind::Whitespace
+        } else if b == b'#' || (b == b'/' && i + 1 < len && bytes[i + 1] == b'/') {
+            while i < len && bytes[i] != b'\n' {
+                i += 1;
+            }
+            SqlTokenKind::Comment
+        } else if b == b'"' || b == b'\'' {
+            let q = b;
+            i += 1;
+            while i < len {
+                if bytes[i] == b'\\' && i + 1 < len {
+                    i += 2;
+                    continue;
+                }
+                if bytes[i] == q {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            at_line_start = false;
+            SqlTokenKind::StringLiteral
+        } else {
+            while i < len && !bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            let word = &src[start..i];
+            let upper = word.to_ascii_uppercase();
+            let k = if at_line_start && REDIS_COMMANDS.contains(&upper.as_str()) {
+                SqlTokenKind::Keyword
+            } else if !at_line_start && REDIS_OPTIONS.contains(&upper.as_str()) {
+                SqlTokenKind::Function
+            } else if word
+                .strip_prefix('-')
+                .unwrap_or(word)
+                .chars()
+                .all(|c| c.is_ascii_digit() || c == '.')
+                && word.chars().any(|c| c.is_ascii_digit())
+            {
+                SqlTokenKind::NumberLiteral
+            } else if word.contains(':') || word.contains('*') {
+                SqlTokenKind::Parameter
+            } else {
+                SqlTokenKind::Identifier
+            };
+            at_line_start = false;
+            k
+        };
+
+        let slice = &src[start..i];
+        let utf16_len = slice.encode_utf16().count();
+        tokens.push(SqlToken {
+            kind,
+            byte_start: start,
+            byte_end: i,
+            utf16_start,
+            utf16_len,
+        });
+        utf16_pos += utf16_len;
+    }
+    tokens
+}
+
+/// Tokenize JSON / MongoDB MQL / Elasticsearch Query DSL / DynamoDB JSON for syntax highlighting.
+#[must_use]
+pub fn tokenize_json_dsl(src: &str) -> Vec<SqlToken> {
+    let bytes = src.as_bytes();
+    let len = bytes.len();
+    let mut i = 0usize;
+    let mut utf16_pos = 0usize;
+    let mut tokens = Vec::new();
+
+    while i < len {
+        let start = i;
+        let utf16_start = utf16_pos;
+        let b = bytes[i];
+
+        let kind = if b.is_ascii_whitespace() {
+            while i < len && bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            SqlTokenKind::Whitespace
+        } else if b == b'/' && i + 1 < len && bytes[i + 1] == b'/' {
+            while i < len && bytes[i] != b'\n' {
+                i += 1;
+            }
+            SqlTokenKind::Comment
+        } else if b == b'/' && i + 1 < len && bytes[i + 1] == b'*' {
+            i += 2;
+            while i + 1 < len && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                i += 1;
+            }
+            if i + 1 < len {
+                i += 2;
+            } else {
+                i = len;
+            }
+            SqlTokenKind::Comment
+        } else if b == b'"' || b == b'\'' {
+            let q = b;
+            i += 1;
+            while i < len {
+                if bytes[i] == b'\\' && i + 1 < len {
+                    i += 2;
+                    continue;
+                }
+                if bytes[i] == q {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            // Look ahead past whitespace for `:` to highlight JSON object keys / `$operators`.
+            let mut j = i;
+            while j < len && bytes[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            let inner = &src[start + 1..i.saturating_sub(1).max(start + 1)];
+            if j < len && bytes[j] == b':' {
+                if inner.starts_with('$') {
+                    SqlTokenKind::Keyword
+                } else {
+                    SqlTokenKind::Parameter
+                }
+            } else {
+                SqlTokenKind::StringLiteral
+            }
+        } else if b.is_ascii_digit() || (b == b'-' && i + 1 < len && bytes[i + 1].is_ascii_digit())
+        {
+            if b == b'-' {
+                i += 1;
+            }
+            while i < len
+                && (bytes[i].is_ascii_digit()
+                    || matches!(bytes[i], b'.' | b'e' | b'E' | b'+' | b'-'))
+            {
+                i += 1;
+            }
+            SqlTokenKind::NumberLiteral
+        } else if b.is_ascii_alphabetic() || b == b'_' || b == b'$' {
+            while i < len && (bytes[i].is_ascii_alphanumeric() || matches!(bytes[i], b'_' | b'$')) {
+                i += 1;
+            }
+            let word = &src[start..i];
+            if word.starts_with('$') || matches!(word, "true" | "false" | "null" | "db" | "new") {
+                SqlTokenKind::Keyword
+            } else if matches!(
+                word,
+                "find"
+                    | "findOne"
+                    | "aggregate"
+                    | "insertOne"
+                    | "insertMany"
+                    | "updateOne"
+                    | "updateMany"
+                    | "deleteOne"
+                    | "deleteMany"
+                    | "countDocuments"
+                    | "sort"
+                    | "limit"
+                    | "skip"
+                    | "ObjectId"
+                    | "ISODate"
+            ) {
+                SqlTokenKind::Function
+            } else {
+                SqlTokenKind::Identifier
+            }
+        } else if matches!(
+            b,
+            b'{' | b'}' | b'[' | b']' | b':' | b',' | b'(' | b')' | b'.' | b';'
+        ) {
+            i += 1;
+            SqlTokenKind::Punctuation
+        } else {
+            let step = src[i..].chars().next().map_or(1, char::len_utf8);
+            i += step;
+            SqlTokenKind::Operator
+        };
+
+        let slice = &src[start..i];
+        let utf16_len = slice.encode_utf16().count();
+        tokens.push(SqlToken {
+            kind,
+            byte_start: start,
+            byte_end: i,
+            utf16_start,
+            utf16_len,
+        });
+        utf16_pos += utf16_len;
+    }
+    tokens
+}
+
+#[cfg(test)]
+mod non_sql_lexer_tests {
+    use super::*;
+
+    #[test]
+    fn tokenizes_redis_commands_options_keys_and_literals() {
+        let cmd = "SET session:42 \"hello\" EX 300 NX\n# comment\nZRANGE board 0 -1 WITHSCORES";
+        let toks = tokenize_redis(cmd);
+        assert!(
+            toks.iter()
+                .any(|t| t.kind == SqlTokenKind::Keyword && t.slice(cmd) == "SET")
+        );
+        assert!(
+            toks.iter()
+                .any(|t| t.kind == SqlTokenKind::Parameter && t.slice(cmd) == "session:42")
+        );
+        assert!(
+            toks.iter()
+                .any(|t| t.kind == SqlTokenKind::StringLiteral && t.slice(cmd) == "\"hello\"")
+        );
+        assert!(
+            toks.iter()
+                .any(|t| t.kind == SqlTokenKind::Function && t.slice(cmd) == "EX")
+        );
+        assert!(
+            toks.iter()
+                .any(|t| t.kind == SqlTokenKind::NumberLiteral && t.slice(cmd) == "300")
+        );
+        assert!(toks.iter().any(|t| t.kind == SqlTokenKind::Comment));
+        assert!(
+            toks.iter()
+                .any(|t| t.kind == SqlTokenKind::Keyword && t.slice(cmd) == "ZRANGE")
+        );
+        assert!(
+            toks.iter()
+                .any(|t| t.kind == SqlTokenKind::Function && t.slice(cmd) == "WITHSCORES")
+        );
+    }
+
+    #[test]
+    fn tokenizes_mongodb_and_elasticsearch_json_dsl() {
+        let mql = "db.users.find({ \"status\": { \"$eq\": \"active\" }, \"age\": 30 })";
+        let toks = tokenize_json_dsl(mql);
+        assert!(
+            toks.iter()
+                .any(|t| t.kind == SqlTokenKind::Keyword && t.slice(mql) == "db")
+        );
+        assert!(
+            toks.iter()
+                .any(|t| t.kind == SqlTokenKind::Function && t.slice(mql) == "find")
+        );
+        assert!(
+            toks.iter()
+                .any(|t| t.kind == SqlTokenKind::Parameter && t.slice(mql) == "\"status\"")
+        );
+        assert!(
+            toks.iter()
+                .any(|t| t.kind == SqlTokenKind::Keyword && t.slice(mql) == "\"$eq\"")
+        );
+        assert!(
+            toks.iter()
+                .any(|t| t.kind == SqlTokenKind::StringLiteral && t.slice(mql) == "\"active\"")
+        );
+        assert!(
+            toks.iter()
+                .any(|t| t.kind == SqlTokenKind::NumberLiteral && t.slice(mql) == "30")
         );
     }
 }

@@ -623,4 +623,112 @@ final class QryBaseKitTests: XCTestCase {
 
         state.closeActiveSession()
     }
+
+    @MainActor
+    func testMultiDialectSyntaxHighlightingAndAsyncTabCaching() async throws {
+        // 1. SQL dialects (Postgres, MySQL, SQLite, DuckDB, MSSQL, ClickHouse)
+        let pgTokens = try QryBaseCore.highlightTokens(
+            "SELECT u.email, count(o.id) FROM users u WHERE o.status = 'paid' AND o.total > 100 -- top",
+            dialect: "postgres"
+        )
+        XCTAssertTrue(pgTokens.contains(where: { $0.kind == "keyword" }))
+        XCTAssertTrue(pgTokens.contains(where: { $0.kind == "function" }))
+        XCTAssertTrue(pgTokens.contains(where: { $0.kind == "string_literal" }))
+        XCTAssertTrue(pgTokens.contains(where: { $0.kind == "number_literal" }))
+        XCTAssertTrue(pgTokens.contains(where: { $0.kind == "comment" }))
+
+        for sqlDialect in ["mysql", "sqlite", "duckdb", "mssql", "clickhouse"] {
+            let toks = try QryBaseCore.highlightTokens("SELECT COUNT(*) FROM orders WHERE id = 42;", dialect: sqlDialect)
+            XCTAssertTrue(toks.contains(where: { $0.kind == "keyword" }), "Missing keyword token for \(sqlDialect)")
+            XCTAssertTrue(toks.contains(where: { $0.kind == "number_literal" }), "Missing number token for \(sqlDialect)")
+        }
+
+        // 2. Redis / Valkey CLI commands, keys, options, strings, numbers, comments
+        let redisTokens = try QryBaseCore.highlightTokens("SET user:42 \"hello\" EX 60 # cache", dialect: "redis")
+        XCTAssertTrue(redisTokens.contains(where: { $0.kind == "keyword" }))
+        XCTAssertTrue(redisTokens.contains(where: { $0.kind == "parameter" }))
+        XCTAssertTrue(redisTokens.contains(where: { $0.kind == "string_literal" }))
+        XCTAssertTrue(redisTokens.contains(where: { $0.kind == "function" }))
+        XCTAssertTrue(redisTokens.contains(where: { $0.kind == "number_literal" }))
+        XCTAssertTrue(redisTokens.contains(where: { $0.kind == "comment" }))
+
+        // 3. MongoDB MQL & Elasticsearch / DynamoDB JSON DSL
+        let mongoTokens = try QryBaseCore.highlightTokens(
+            "db.users.find({ \"status\": { \"$eq\": \"active\" }, \"active\": true })",
+            dialect: "mongodb"
+        )
+        XCTAssertTrue(mongoTokens.contains(where: { $0.kind == "keyword" }))
+        XCTAssertTrue(mongoTokens.contains(where: { $0.kind == "function" }))
+        XCTAssertTrue(mongoTokens.contains(where: { $0.kind == "parameter" }))
+        XCTAssertTrue(mongoTokens.contains(where: { $0.kind == "string_literal" }))
+
+        let esTokens = try QryBaseCore.highlightTokens(
+            "{ \"query\": { \"match\": { \"status\": \"paid\" } }, \"size\": 25 }",
+            dialect: "elasticsearch"
+        )
+        XCTAssertTrue(esTokens.contains(where: { $0.kind == "parameter" }))
+        XCTAssertTrue(esTokens.contains(where: { $0.kind == "string_literal" }))
+        XCTAssertTrue(esTokens.contains(where: { $0.kind == "number_literal" }))
+
+        // 4. ConnectionEngine dialects & legacy Redis syntaxDialect upgrade
+        XCTAssertEqual(ConnectionEngine.redis.dialect, "redis")
+        XCTAssertEqual(ConnectionEngine.mongodb.dialect, "mongodb")
+        XCTAssertEqual(ConnectionEngine.elasticsearch.dialect, "elasticsearch")
+        XCTAssertEqual(ConnectionEngine.dynamodb.dialect, "dynamodb")
+        let legacyRedis = SavedConnectionItem(
+            name: "Legacy Redis",
+            engine: .redis,
+            dialect: "postgres",
+            environment: .local,
+            subtitle: "127.0.0.1:6379"
+        )
+        XCTAssertEqual(legacyRedis.syntaxDialect, "redis")
+
+        // 5. Async off-main-thread connection, lazy DB list, tab caching, and query execution
+        let state = QryBaseAppState(persistToDisk: false)
+        let localConn = try XCTUnwrap(state.connections.last)
+        await state.openConnectionAsync(localConn)
+        XCTAssertFalse(state.isBusy)
+        XCTAssertNotEqual(state.sessionHandle, 0)
+        XCTAssertTrue(state.tabs.isEmpty)
+        XCTAssertFalse(state.databasesLoaded)
+
+        await state.loadDatabasesAsync()
+        XCTAssertTrue(state.databasesLoaded)
+        XCTAssertFalse(state.isBusy)
+
+        await state.openTableTabAsync("users")
+        XCTAssertEqual(state.tabs.count, 1)
+        XCTAssertEqual(state.activeTable, "users")
+        let usersHandle1 = state.lastResultHandle
+        XCTAssertNotEqual(usersHandle1, 0)
+
+        await state.openTableTabAsync("orders")
+        XCTAssertEqual(state.tabs.count, 2)
+        XCTAssertEqual(state.activeTable, "orders")
+        XCTAssertEqual(state.currentRows.count, 3)
+
+        // Switching back to "users" must restore exact cached cursor handle with ZERO server calls!
+        await state.openTableTabAsync("users")
+        XCTAssertEqual(state.activeTable, "users")
+        XCTAssertEqual(state.lastResultHandle, usersHandle1, "Tab switch must restore cached viewport with 0 server queries")
+        XCTAssertEqual(state.currentRows.count, 6)
+
+        // Closing active "users" tab restores cached "orders" tab cleanly
+        let usersTabID = try XCTUnwrap(state.activeTabID)
+        state.closeTab(usersTabID)
+        XCTAssertEqual(state.tabs.count, 1)
+        XCTAssertEqual(state.activeTable, "orders")
+        XCTAssertEqual(state.currentRows.count, 3)
+
+        // Async SQL execution
+        state.openSqlTab(withSQL: "SELECT COUNT(*) AS cnt FROM users;")
+        await state.runCurrentSQLAsync()
+        XCTAssertFalse(state.isBusy)
+        XCTAssertFalse(state.isErrorStatus, state.statusMessage)
+        XCTAssertEqual(state.sqlRows.first?.first?.text, "6")
+
+        state.closeActiveSession()
+        XCTAssertFalse(state.isBusy)
+    }
 }

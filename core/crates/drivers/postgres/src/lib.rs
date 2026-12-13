@@ -682,16 +682,13 @@ impl PostgresDriver {
             .map_err(|e| classify_pg_error(&e, "CREATE DATABASE failed", false))
     }
 
-    /// List accessible PostgreSQL databases for the far-left vertical DB rail & `⌘K` switcher.
+    /// List accessible PostgreSQL databases for the `⌘K` switcher (fast catalog-only query — avoids
+    /// slow per-database `pg_database_size` disk scans over remote RDS connections).
     pub async fn list_databases(&self) -> QbResult<Vec<DatabaseInfo>> {
         let rows = self
             .client
             .query(
-                "SELECT datname,
-                        CASE WHEN has_database_privilege(datname, 'CONNECT')
-                             THEN pg_database_size(oid)::bigint
-                             ELSE NULL
-                        END
+                "SELECT datname
                  FROM pg_database
                  WHERE datistemplate = false
                  ORDER BY datname ASC",
@@ -703,11 +700,10 @@ impl PostgresDriver {
         let mut out = Vec::with_capacity(rows.len());
         for row in rows {
             let name: String = try_get_col(&row, 0)?;
-            let size: Option<i64> = try_get_col(&row, 1)?;
             out.push(DatabaseInfo {
                 is_default: name == self.database,
                 name,
-                size_bytes: size.and_then(|s| u64::try_from(s).ok()),
+                size_bytes: None,
             });
         }
         Ok(out)
@@ -735,53 +731,156 @@ impl PostgresDriver {
         Ok(out)
     }
 
-    /// Introspect tables, inline columns, primary keys, indexes, foreign keys, views, functions, and sizes.
+    /// Introspect tables, inline columns, primary keys, indexes, foreign keys, views, and functions
+    /// using fast `pg_catalog` queries pipelined concurrently over a single RTT (no slow per-table
+    /// `pg_relation_size` filesystem scans or correlated `information_schema` subqueries).
     pub async fn introspect_schema(&self, schema_name: &str) -> QbResult<SchemaInfo> {
-        let table_rows = self
-            .client
-            .query(
-                "SELECT c.relname,
-                        GREATEST(c.reltuples::bigint, 0)::bigint,
-                        COALESCE(pg_relation_size(c.oid), 0)::bigint,
-                        COALESCE(pg_indexes_size(c.oid), 0)::bigint,
-                        COALESCE(pg_total_relation_size(c.oid), 0)::bigint,
-                        obj_description(c.oid, 'pg_class')
-                 FROM pg_class c
-                 JOIN pg_namespace n ON n.oid = c.relnamespace
-                 WHERE n.nspname = $1 AND c.relkind IN ('r', 'p')
-                 ORDER BY c.relname ASC",
-                &[&schema_name],
-            )
-            .await
-            .map_err(|e| classify_pg_error(&e, "postgres metadata query failed", false))?;
+        let tables_fut = async {
+            self.client
+                .query(
+                    "SELECT c.relname,
+                            GREATEST(c.reltuples::bigint, 0)::bigint,
+                            GREATEST(c.relpages::bigint, 0)::bigint * 8192,
+                            obj_description(c.oid, 'pg_class')
+                     FROM pg_class c
+                     JOIN pg_namespace n ON n.oid = c.relnamespace
+                     WHERE n.nspname = $1 AND c.relkind IN ('r', 'p')
+                     ORDER BY c.relname ASC",
+                    &[&schema_name],
+                )
+                .await
+                .map_err(|e| classify_pg_error(&e, "postgres metadata query failed", false))
+        };
 
-        let col_rows = self
-            .client
-            .query(
-                "SELECT c.table_name,
-                        c.column_name,
-                        c.udt_name,
-                        (c.is_nullable = 'YES') AS is_nullable,
-                        c.column_default,
-                        EXISTS (
-                            SELECT 1
-                            FROM information_schema.table_constraints tc
-                            JOIN information_schema.key_column_usage kcu
-                              ON tc.constraint_name = kcu.constraint_name
-                             AND tc.table_schema = kcu.table_schema
-                            WHERE tc.constraint_type = 'PRIMARY KEY'
-                              AND tc.table_schema = c.table_schema
-                              AND tc.table_name = c.table_name
-                              AND kcu.table_name = c.table_name
-                              AND kcu.column_name = c.column_name
-                        ) AS is_pk
-                 FROM information_schema.columns c
-                 WHERE c.table_schema = $1
-                 ORDER BY c.table_name ASC, c.ordinal_position ASC",
-                &[&schema_name],
-            )
-            .await
-            .map_err(|e| classify_pg_error(&e, "postgres metadata query failed", false))?;
+        let cols_fut = async {
+            self.client
+                .query(
+                    "SELECT c.relname,
+                            a.attname,
+                            t.typname,
+                            (NOT a.attnotnull) AS is_nullable,
+                            pg_get_expr(ad.adbin, ad.adrelid) AS column_default,
+                            COALESCE(pk.is_pk, false) AS is_pk
+                     FROM pg_attribute a
+                     JOIN pg_class c ON c.oid = a.attrelid
+                     JOIN pg_namespace n ON n.oid = c.relnamespace
+                     JOIN pg_type t ON t.oid = a.atttypid
+                     LEFT JOIN pg_attrdef ad ON ad.adrelid = a.attrelid AND ad.adnum = a.attnum
+                     LEFT JOIN (
+                         SELECT ix.indrelid, unnest(ix.indkey) AS attnum, true AS is_pk
+                         FROM pg_index ix
+                         WHERE ix.indisprimary
+                     ) pk ON pk.indrelid = a.attrelid AND pk.attnum = a.attnum
+                     WHERE n.nspname = $1
+                       AND c.relkind IN ('r', 'p')
+                       AND a.attnum > 0
+                       AND NOT a.attisdropped
+                     ORDER BY c.relname ASC, a.attnum ASC",
+                    &[&schema_name],
+                )
+                .await
+                .map_err(|e| classify_pg_error(&e, "postgres column introspection failed", false))
+        };
+
+        let fks_fut = async {
+            self.client
+                .query(
+                    "SELECT src_tbl.relname,
+                            con.conname,
+                            src_att.attname,
+                            ref_ns.nspname,
+                            ref_tbl.relname,
+                            ref_att.attname,
+                            CASE con.confdeltype
+                                WHEN 'a' THEN 'NO ACTION'
+                                WHEN 'r' THEN 'RESTRICT'
+                                WHEN 'c' THEN 'CASCADE'
+                                WHEN 'n' THEN 'SET NULL'
+                                WHEN 'd' THEN 'SET DEFAULT'
+                                ELSE NULL
+                            END,
+                            CASE con.confupdtype
+                                WHEN 'a' THEN 'NO ACTION'
+                                WHEN 'r' THEN 'RESTRICT'
+                                WHEN 'c' THEN 'CASCADE'
+                                WHEN 'n' THEN 'SET NULL'
+                                WHEN 'd' THEN 'SET DEFAULT'
+                                ELSE NULL
+                            END
+                     FROM pg_constraint con
+                     JOIN pg_class src_tbl ON src_tbl.oid = con.conrelid
+                     JOIN pg_namespace src_ns ON src_ns.oid = src_tbl.relnamespace
+                     JOIN pg_class ref_tbl ON ref_tbl.oid = con.confrelid
+                     JOIN pg_namespace ref_ns ON ref_ns.oid = ref_tbl.relnamespace
+                     JOIN LATERAL unnest(con.conkey, con.confkey) WITH ORDINALITY AS cols(src_attnum, ref_attnum, ord) ON TRUE
+                     JOIN pg_attribute src_att ON src_att.attrelid = src_tbl.oid AND src_att.attnum = cols.src_attnum
+                     JOIN pg_attribute ref_att ON ref_att.attrelid = ref_tbl.oid AND ref_att.attnum = cols.ref_attnum
+                     WHERE con.contype = 'f' AND src_ns.nspname = $1
+                     ORDER BY src_tbl.relname ASC, con.conname ASC, cols.ord ASC",
+                    &[&schema_name],
+                )
+                .await
+                .map_err(|e| classify_pg_error(&e, "postgres foreign keys query failed", false))
+        };
+
+        let idxs_fut = async {
+            self.client
+                .query(
+                    "SELECT t.relname,
+                            i.relname,
+                            ix.indisunique,
+                            ix.indisprimary,
+                            am.amname,
+                            ARRAY(
+                                SELECT COALESCE(a.attname, pg_get_indexdef(ix.indexrelid, k.ord::int, true))
+                                FROM unnest(ix.indkey) WITH ORDINALITY AS k(attnum, ord)
+                                LEFT JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = k.attnum AND k.attnum > 0
+                                ORDER BY k.ord
+                            )
+                     FROM pg_index ix
+                     JOIN pg_class t ON t.oid = ix.indrelid
+                     JOIN pg_class i ON i.oid = ix.indexrelid
+                     JOIN pg_am am ON am.oid = i.relam
+                     JOIN pg_namespace n ON n.oid = t.relnamespace
+                     WHERE n.nspname = $1",
+                    &[&schema_name],
+                )
+                .await
+                .map_err(|e| classify_pg_error(&e, "introspect indexes failed", false))
+        };
+
+        let views_fut = async {
+            self.client
+                .query(
+                    "SELECT c.relname, pg_get_viewdef(c.oid, true)
+                     FROM pg_class c
+                     JOIN pg_namespace n ON n.oid = c.relnamespace
+                     WHERE n.nspname = $1 AND c.relkind IN ('v', 'm')
+                     ORDER BY c.relname ASC",
+                    &[&schema_name],
+                )
+                .await
+                .map_err(|e| classify_pg_error(&e, "introspect views failed", false))
+        };
+
+        let fns_fut = async {
+            self.client
+                .query(
+                    "SELECT p.proname,
+                            COALESCE(pg_get_function_identity_arguments(p.oid), ''),
+                            COALESCE(pg_get_function_result(p.oid), 'void')
+                     FROM pg_proc p
+                     JOIN pg_namespace n ON n.oid = p.pronamespace
+                     WHERE n.nspname = $1 AND p.prokind IN ('f', 'p', 'w')
+                     ORDER BY p.proname ASC",
+                    &[&schema_name],
+                )
+                .await
+                .map_err(|e| classify_pg_error(&e, "introspect functions failed", false))
+        };
+
+        let (table_rows, col_rows, fk_rows, idx_rows, view_rows, fn_rows) =
+            tokio::try_join!(tables_fut, cols_fut, fks_fut, idxs_fut, views_fut, fns_fut)?;
 
         let mut cols_by_table: BTreeMap<String, Vec<ColumnInfo>> = BTreeMap::new();
         for row in col_rows {
@@ -797,46 +896,6 @@ impl PostgresDriver {
             });
         }
 
-        let fk_rows = self
-            .client
-            .query(
-                "SELECT src_tbl.relname,
-                        con.conname,
-                        src_att.attname,
-                        ref_ns.nspname,
-                        ref_tbl.relname,
-                        ref_att.attname,
-                        CASE con.confdeltype
-                            WHEN 'a' THEN 'NO ACTION'
-                            WHEN 'r' THEN 'RESTRICT'
-                            WHEN 'c' THEN 'CASCADE'
-                            WHEN 'n' THEN 'SET NULL'
-                            WHEN 'd' THEN 'SET DEFAULT'
-                            ELSE NULL
-                        END,
-                        CASE con.confupdtype
-                            WHEN 'a' THEN 'NO ACTION'
-                            WHEN 'r' THEN 'RESTRICT'
-                            WHEN 'c' THEN 'CASCADE'
-                            WHEN 'n' THEN 'SET NULL'
-                            WHEN 'd' THEN 'SET DEFAULT'
-                            ELSE NULL
-                        END
-                 FROM pg_constraint con
-                 JOIN pg_class src_tbl ON src_tbl.oid = con.conrelid
-                 JOIN pg_namespace src_ns ON src_ns.oid = src_tbl.relnamespace
-                 JOIN pg_class ref_tbl ON ref_tbl.oid = con.confrelid
-                 JOIN pg_namespace ref_ns ON ref_ns.oid = ref_tbl.relnamespace
-                 JOIN LATERAL unnest(con.conkey, con.confkey) WITH ORDINALITY AS cols(src_attnum, ref_attnum, ord) ON TRUE
-                 JOIN pg_attribute src_att ON src_att.attrelid = src_tbl.oid AND src_att.attnum = cols.src_attnum
-                 JOIN pg_attribute ref_att ON ref_att.attrelid = ref_tbl.oid AND ref_att.attnum = cols.ref_attnum
-                 WHERE con.contype = 'f' AND src_ns.nspname = $1
-                 ORDER BY src_tbl.relname ASC, con.conname ASC, cols.ord ASC",
-                &[&schema_name],
-            )
-            .await
-            .map_err(|e| classify_pg_error(&e, "postgres metadata query failed", false))?;
-
         let mut fks_by_table: BTreeMap<String, Vec<ForeignKeyInfo>> = BTreeMap::new();
         for row in fk_rows {
             let tbl: String = try_get_col(&row, 0)?;
@@ -850,31 +909,6 @@ impl PostgresDriver {
                 on_update: try_get_col(&row, 7)?,
             });
         }
-
-        let idx_rows = self
-            .client
-            .query(
-                "SELECT t.relname,
-                        i.relname,
-                        ix.indisunique,
-                        ix.indisprimary,
-                        am.amname,
-                        ARRAY(
-                            SELECT COALESCE(a.attname, pg_get_indexdef(ix.indexrelid, k.ord::int, true))
-                            FROM unnest(ix.indkey) WITH ORDINALITY AS k(attnum, ord)
-                            LEFT JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = k.attnum AND k.attnum > 0
-                            ORDER BY k.ord
-                        )
-                 FROM pg_index ix
-                 JOIN pg_class t ON t.oid = ix.indrelid
-                 JOIN pg_class i ON i.oid = ix.indexrelid
-                 JOIN pg_am am ON am.oid = i.relam
-                 JOIN pg_namespace n ON n.oid = t.relnamespace
-                 WHERE n.nspname = $1",
-                &[&schema_name],
-            )
-            .await
-            .map_err(|e| classify_pg_error(&e, "introspect indexes failed", false))?;
 
         let mut idxs_by_table: BTreeMap<String, Vec<IndexInfo>> = BTreeMap::new();
         for row in idx_rows {
@@ -892,10 +926,9 @@ impl PostgresDriver {
         for row in table_rows {
             let name: String = try_get_col(&row, 0)?;
             let est: i64 = try_get_col(&row, 1)?;
-            let data_sz: i64 = try_get_col(&row, 2)?;
-            let idx_sz: i64 = try_get_col(&row, 3)?;
-            let tot_sz: i64 = try_get_col(&row, 4)?;
-            let comment: Option<String> = try_get_col(&row, 5)?;
+            let approx_sz: i64 = try_get_col(&row, 2)?;
+            let comment: Option<String> = try_get_col(&row, 3)?;
+            let bytes = u64::try_from(approx_sz).unwrap_or(0);
             tables.push(TableInfo {
                 schema: schema_name.to_owned(),
                 columns: cols_by_table.remove(&name).unwrap_or_default(),
@@ -903,27 +936,15 @@ impl PostgresDriver {
                 foreign_keys: fks_by_table.remove(&name).unwrap_or_default(),
                 estimated_rows: u64::try_from(est).ok(),
                 stats: Some(TableStats {
-                    data_size_bytes: u64::try_from(data_sz).unwrap_or(0),
-                    index_size_bytes: u64::try_from(idx_sz).unwrap_or(0),
-                    total_size_bytes: u64::try_from(tot_sz).unwrap_or(0),
+                    data_size_bytes: bytes,
+                    index_size_bytes: 0,
+                    total_size_bytes: bytes,
                     comment,
                 }),
                 name,
             });
         }
 
-        let view_rows = self
-            .client
-            .query(
-                "SELECT c.relname, pg_get_viewdef(c.oid, true)
-                 FROM pg_class c
-                 JOIN pg_namespace n ON n.oid = c.relnamespace
-                 WHERE n.nspname = $1 AND c.relkind IN ('v', 'm')
-                 ORDER BY c.relname ASC",
-                &[&schema_name],
-            )
-            .await
-            .map_err(|e| classify_pg_error(&e, "introspect views failed", false))?;
         let mut views = Vec::with_capacity(view_rows.len());
         for r in view_rows {
             views.push(ViewInfo {
@@ -933,20 +954,6 @@ impl PostgresDriver {
             });
         }
 
-        let fn_rows = self
-            .client
-            .query(
-                "SELECT p.proname,
-                        COALESCE(pg_get_function_identity_arguments(p.oid), ''),
-                        COALESCE(pg_get_function_result(p.oid), 'void')
-                 FROM pg_proc p
-                 JOIN pg_namespace n ON n.oid = p.pronamespace
-                 WHERE n.nspname = $1 AND p.prokind IN ('f', 'p', 'w')
-                 ORDER BY p.proname ASC",
-                &[&schema_name],
-            )
-            .await
-            .map_err(|e| classify_pg_error(&e, "introspect functions failed", false))?;
         let mut functions = Vec::with_capacity(fn_rows.len());
         for r in fn_rows {
             functions.push(FunctionInfo {

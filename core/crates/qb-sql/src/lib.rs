@@ -12,7 +12,7 @@ pub use formatter::beautify_sql;
 pub use identifier::{quote_identifier, quote_literal};
 pub use lexer::{
     SqlDialect, SqlToken, SqlTokenKind, is_closed_block_comment, is_closed_quoted_identifier,
-    is_closed_string_literal, tokenize,
+    is_closed_string_literal, tokenize, tokenize_json_dsl, tokenize_redis,
 };
 pub use safe_mode::{
     SafeModeAction, SafeModeAssessment, StatementSafetyClass, evaluate_redis_safe_mode,

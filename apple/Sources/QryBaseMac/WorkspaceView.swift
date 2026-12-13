@@ -264,8 +264,8 @@ struct WorkspaceView: View {
                         state.closeActiveSession()
                     }
                     toolbarIcon("cylinder.split.1x2", help: "Open Database (⌘K)") {
-                        state.loadDatabasesIfNeeded()
                         state.showOpenDatabaseModal = true
+                        Task { await state.loadDatabasesAsync() }
                     }
                     Button("SQL") { state.openSqlTab() }
                         .font(.system(size: 10.5, weight: .bold, design: .monospaced))
@@ -276,7 +276,7 @@ struct WorkspaceView: View {
                         .help("New SQL Query Tab (⌘E)")
                 }
 
-                // Center Full-Width Rounded Environment Pill Banner (left-aligned crisp mono)
+                // Center Full-Width Rounded Environment Pill Banner (left-aligned crisp mono + subtle activity indicator)
                 HStack(spacing: 6) {
                     Text(bannerTitleText)
                         .font(.system(size: 11.5, weight: .medium, design: .monospaced))
@@ -284,6 +284,21 @@ struct WorkspaceView: View {
                         .lineLimit(1)
                         .truncationMode(.tail)
                     Spacer(minLength: 4)
+                    if state.isBusy {
+                        HStack(spacing: 5) {
+                            ProgressView()
+                                .controlSize(.mini)
+                                .tint(.white)
+                                .colorScheme(.dark)
+                            if !state.backgroundActivityLabel.isEmpty {
+                                Text(state.backgroundActivityLabel)
+                                    .font(.system(size: 10.5, weight: .regular))
+                                    .foregroundStyle(.white.opacity(0.82))
+                                    .lineLimit(1)
+                            }
+                        }
+                        .transition(.opacity)
+                    }
                 }
                 .padding(.horizontal, 12)
                 .frame(maxWidth: .infinity)
@@ -295,17 +310,21 @@ struct WorkspaceView: View {
                 )
                 .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                 .onTapGesture(count: 2) {
-                    state.loadDatabasesIfNeeded()
                     state.showOpenDatabaseModal = true
+                    Task { await state.loadDatabasesAsync() }
                 }
                 .help("Double-click to switch database (⌘K)")
 
                 // Pill Group 4: Reload / Theme / Open Anything (⌘P)
                 toolbarPillGroup {
                     toolbarIcon("arrow.clockwise", help: "Reload Schema & Active Table") {
-                        state.refreshSchema()
-                        if isTableDataTab, let tbl = state.activeTable {
-                            state.loadTableData(tbl, schema: state.activeTableSchema)
+                        let reloadTable = isTableDataTab ? state.activeTable : nil
+                        let reloadSchema = state.activeTableSchema
+                        Task {
+                            await state.refreshSchemaAsync()
+                            if let tbl = reloadTable {
+                                await state.loadTableDataAsync(tbl, schema: reloadSchema)
+                            }
                         }
                     }
                     toolbarIcon(state.isDarkMode ? "sun.max" : "moon", help: "Toggle Dark / Light Theme (⇧⌘L)") {
@@ -384,7 +403,7 @@ struct WorkspaceView: View {
                 .clipShape(Capsule())
 
                 Button {
-                    state.refreshSchema()
+                    Task { await state.refreshSchemaAsync() }
                 } label: {
                     Image(systemName: "slider.horizontal.3")
                         .font(.system(size: 11.5))
@@ -405,7 +424,9 @@ struct WorkspaceView: View {
                         .foregroundStyle(t.muted)
                     Picker("Schema", selection: Binding(
                         get: { state.activeSchema },
-                        set: { state.switchSchema($0) }
+                        set: { nextSchema in
+                            Task { await state.switchSchemaAsync(nextSchema) }
+                        }
                     )) {
                         ForEach(state.schemas, id: \.self) { sc in
                             Text(sc).tag(sc)
@@ -671,7 +692,7 @@ struct WorkspaceView: View {
                     .padding(.horizontal, 6)
                     .contentShape(Rectangle())
                     .onTapGesture {
-                        state.openTableTab(tbl.name, schema: tbl.schema)
+                        Task { await state.openTableTabAsync(tbl.name, schema: tbl.schema) }
                     }
 
                     // Inline Expandable Columns + Golden PK Key + Right-Aligned Types
@@ -745,7 +766,9 @@ struct WorkspaceView: View {
                         .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                         .padding(.horizontal, 6)
                         .contentShape(Rectangle())
-                        .onTapGesture { state.openTableTab(v.name, schema: v.schema) }
+                        .onTapGesture {
+                            Task { await state.openTableTabAsync(v.name, schema: v.schema) }
+                        }
                     }
                 }
             }
@@ -796,7 +819,7 @@ struct WorkspaceView: View {
                             .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                             .onTapGesture {
                                 if case .tableData(let sc, let tbl) = tab.kind {
-                                    state.openTableTab(tbl, schema: sc)
+                                    Task { await state.openTableTabAsync(tbl, schema: sc) }
                                 } else {
                                     state.activeTabID = tab.id
                                 }
@@ -856,13 +879,19 @@ struct WorkspaceView: View {
                             .cornerRadius(4)
                             .onSubmit {
                                 state.pageOffset = 0
-                                if let tbl = state.activeTable { state.loadTableData(tbl) }
+                                if let tbl = state.activeTable {
+                                    let sc = state.activeTableSchema
+                                    Task { await state.loadTableDataAsync(tbl, schema: sc) }
+                                }
                             }
                     }
 
                     Button("Apply") {
                         state.pageOffset = 0
-                        if let tbl = state.activeTable { state.loadTableData(tbl) }
+                        if let tbl = state.activeTable {
+                            let sc = state.activeTableSchema
+                            Task { await state.loadTableDataAsync(tbl, schema: sc) }
+                        }
                     }
                     .buttonStyle(NeutralOutlineButtonStyle(theme: t))
 
@@ -871,7 +900,10 @@ struct WorkspaceView: View {
                         state.filterOp = .contains
                         state.filterValue = ""
                         state.pageOffset = 0
-                        if let tbl = state.activeTable { state.loadTableData(tbl, schema: state.activeTableSchema) }
+                        if let tbl = state.activeTable {
+                            let sc = state.activeTableSchema
+                            Task { await state.loadTableDataAsync(tbl, schema: sc) }
+                        }
                     }
                     .buttonStyle(NeutralOutlineButtonStyle(theme: t))
 
@@ -924,11 +956,17 @@ struct WorkspaceView: View {
 
                 Spacer(minLength: 4)
 
-                Text(footerCenterLabel)
-                    .font(.system(size: 11, design: .monospaced).monospacedDigit())
-                    .foregroundStyle(state.isErrorStatus ? Color(hex: 0xE5484D) : (state.pendingCount > 0 ? env.accent : t.muted))
-                    .lineLimit(1)
-                    .layoutPriority(1)
+                HStack(spacing: 5) {
+                    if state.isBusy {
+                        ProgressView()
+                            .controlSize(.mini)
+                    }
+                    Text(state.isBusy && !state.backgroundActivityLabel.isEmpty ? state.backgroundActivityLabel : footerCenterLabel)
+                        .font(.system(size: 11, design: .monospaced).monospacedDigit())
+                        .foregroundStyle(state.isErrorStatus && !state.isBusy ? Color(hex: 0xE5484D) : (state.pendingCount > 0 && !state.isBusy ? env.accent : t.muted))
+                        .lineLimit(1)
+                }
+                .layoutPriority(1)
 
                 Spacer(minLength: 4)
 
@@ -976,7 +1014,8 @@ struct WorkspaceView: View {
                     } else if (state.hasAppliedFilter || state.isErrorStatus),
                               let tbl = state.activeTable {
                         state.pageOffset = 0
-                        state.loadTableData(tbl, schema: state.activeTableSchema)
+                        let sc = state.activeTableSchema
+                        Task { await state.loadTableDataAsync(tbl, schema: sc) }
                     }
                 } label: {
                     Label("Filters", systemImage: "magnifyingglass")
@@ -985,7 +1024,7 @@ struct WorkspaceView: View {
 
                 HStack(spacing: 2) {
                     Button {
-                        state.previousPage()
+                        Task { await state.previousPageAsync() }
                     } label: {
                         Image(systemName: "chevron.left").frame(width: 20, height: 20)
                     }
@@ -993,7 +1032,7 @@ struct WorkspaceView: View {
                     .disabled(state.pageOffset == 0)
 
                     Button {
-                        state.nextPage()
+                        Task { await state.nextPageAsync() }
                     } label: {
                         Image(systemName: "chevron.right").frame(width: 20, height: 20)
                     }
@@ -1036,7 +1075,8 @@ struct WorkspaceView: View {
                         let col = displayColumns[colIdx]
                         Button {
                             if isTableDataTab {
-                                state.toggleSort(column: col.name)
+                                let colName = col.name
+                                Task { await state.toggleSortAsync(column: colName) }
                             }
                         } label: {
                             HStack(spacing: 4) {
@@ -1257,20 +1297,24 @@ struct WorkspaceView: View {
     // MARK: - SQL Editor Split View (DESIGN_SYSTEM.md §2.3)
     private var sqlEditorSplitView: some View {
         VStack(spacing: 0) {
-            TextEditor(text: $state.sqlText)
-                .font(.system(size: 12.5, design: .monospaced))
-                .autocorrectionDisabled(true)
-                .scrollContentBackground(.hidden)
-                .background(t.canvas)
-                .foregroundStyle(t.text)
-                .padding(10)
-                .frame(minHeight: 190)
+            SyntaxHighlightedQueryEditor(
+                text: $state.sqlText,
+                dialect: state.activeConnection?.syntaxDialect ?? "postgres",
+                isDarkMode: state.isDarkMode
+            )
+            .frame(minHeight: 190)
 
             // Exact TablePlus Middle Action Divider (32px): status | Limit | Export | Beautify ⌘I | Run Current ⌘↩
             HStack(spacing: 8) {
-                Text(state.statusMessage.isEmpty ? "Ready" : state.statusMessage)
+                if state.isBusy {
+                    ProgressView()
+                        .controlSize(.mini)
+                }
+                Text(state.isBusy && !state.backgroundActivityLabel.isEmpty
+                     ? state.backgroundActivityLabel
+                     : (state.statusMessage.isEmpty ? "Ready" : state.statusMessage))
                     .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(state.isErrorStatus ? Color(hex: 0xE5484D) : t.muted)
+                    .foregroundStyle(state.isErrorStatus && !state.isBusy ? Color(hex: 0xE5484D) : t.muted)
                     .lineLimit(1)
                 Spacer()
 
@@ -1294,10 +1338,16 @@ struct WorkspaceView: View {
 
                 Button("Beautify ⌘I") { state.beautifyCurrentSQL() }
                     .buttonStyle(NeutralOutlineButtonStyle(theme: t))
-                Button("Run Current ⌘↩") { state.runFirstStatementSQL() }
-                    .buttonStyle(NeutralOutlineButtonStyle(theme: t))
-                Button("Run All ⇧⌘↩") { state.runCurrentSQL() }
-                    .buttonStyle(NeutralOutlineButtonStyle(theme: t))
+                Button("Run Current ⌘↩") {
+                    Task { await state.runFirstStatementSQLAsync() }
+                }
+                .buttonStyle(NeutralOutlineButtonStyle(theme: t))
+                .disabled(state.isBusy)
+                Button("Run All ⇧⌘↩") {
+                    Task { await state.runCurrentSQLAsync() }
+                }
+                .buttonStyle(NeutralOutlineButtonStyle(theme: t))
+                .disabled(state.isBusy)
             }
             .padding(.horizontal, 10)
             .frame(height: 32)
