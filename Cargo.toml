@@ -20,6 +20,7 @@ members = [
     "core/crates/qb-ffi",
     "core/crates/drivers/sqlite",
     "core/crates/drivers/postgres",
+    "core/crates/drivers/mysql",
     "core/crates/drivers/redis",
 ]
 
@@ -47,7 +48,9 @@ qb-account = { path = "core/crates/qb-account" }
 qb-mcp = { path = "core/crates/qb-mcp" }
 qb-driver-sqlite = { path = "core/crates/drivers/sqlite" }
 qb-driver-postgres = { path = "core/crates/drivers/postgres" }
+qb-driver-mysql = { path = "core/crates/drivers/mysql" }
 qb-driver-redis = { path = "core/crates/drivers/redis" }
+mysql_async = { version = "0.37", default-features = false, features = ["minimal-rust", "rustls-tls", "tls12", "aws-lc-rs", "client_ed25519"] }
 aws-lc-rs = "1.13"
 base64 = "0.22"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }

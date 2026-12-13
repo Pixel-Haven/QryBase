@@ -44,48 +44,225 @@ public enum ConnectionKeychain {
     }
 }
 
-public enum ConnectionEngine: String, Codable, CaseIterable, Sendable {
+public enum EngineDriverFamily: String, Sendable {
     case postgres
+    case mysql
     case sqlite
     case redis
+    case pluginPending
+}
+
+public enum ConnectionEngine: String, Codable, CaseIterable, Sendable {
+    case postgres
+    case redshift
+    case mysql
+    case mariadb
+    case mssql
+    case cassandra
+    case clickhouse
+    case bigquery
+    case dynamodb
+    case athena
+    case influxdb
+    case elasticsearch
+    case libsql
+    case cloudflareD1
+    case mongodb
+    case snowflake
+    case redis
+    case sqlite
+    case duckdb
+    case oracle
+    case cockroach
+    case greenplum
+    case vertica
+
+    public var driverFamily: EngineDriverFamily {
+        switch self {
+        case .postgres, .redshift, .cockroach, .greenplum:
+            return .postgres
+        case .mysql, .mariadb:
+            return .mysql
+        case .sqlite, .libsql:
+            return .sqlite
+        case .redis:
+            return .redis
+        default:
+            return .pluginPending
+        }
+    }
+
+    public var isNativeDriverBundled: Bool {
+        driverFamily != .pluginPending
+    }
+
+    public var isFileBased: Bool {
+        self == .sqlite || self == .duckdb
+    }
+
+    public var supportsCreateDatabase: Bool {
+        driverFamily == .postgres || driverFamily == .mysql
+    }
 
     public var badge: String {
         switch self {
-        case .postgres: return "Pg"
-        case .sqlite:   return "Sq"
-        case .redis:    return "Rd"
+        case .postgres:      return "Pg"
+        case .redshift:      return "Rs"
+        case .mysql:         return "Ms"
+        case .mariadb:       return "Ma"
+        case .mssql:         return "Ss"
+        case .cassandra:     return "Cs"
+        case .clickhouse:    return "Ch"
+        case .bigquery:      return "Bq"
+        case .dynamodb:      return "Dn"
+        case .athena:        return "At"
+        case .influxdb:      return "In"
+        case .elasticsearch: return "Es"
+        case .libsql:        return "Ls"
+        case .cloudflareD1:  return "D1"
+        case .mongodb:       return "Mg"
+        case .snowflake:     return "Nf"
+        case .redis:         return "Re"
+        case .sqlite:        return "Sl"
+        case .duckdb:        return "Du"
+        case .oracle:        return "Oc"
+        case .cockroach:     return "Cr"
+        case .greenplum:     return "Gp"
+        case .vertica:       return "Ve"
         }
     }
 
     public var displayName: String {
         switch self {
-        case .postgres: return "PostgreSQL"
-        case .sqlite:   return "SQLite"
-        case .redis:    return "Redis / Valkey"
+        case .postgres:      return "PostgreSQL"
+        case .redshift:      return "Amazon Redshift"
+        case .mysql:         return "MySQL"
+        case .mariadb:       return "MariaDB & SingleStore"
+        case .mssql:         return "Microsoft SQL Server"
+        case .cassandra:     return "Cassandra"
+        case .clickhouse:    return "ClickHouse"
+        case .bigquery:      return "BigQuery"
+        case .dynamodb:      return "DynamoDB (Beta)"
+        case .athena:        return "Amazon Athena"
+        case .influxdb:      return "InfluxDB"
+        case .elasticsearch: return "Elasticsearch"
+        case .libsql:        return "LibSQL"
+        case .cloudflareD1:  return "Cloudflare D1"
+        case .mongodb:       return "MongoDB"
+        case .snowflake:     return "Snowflake"
+        case .redis:         return "Redis"
+        case .sqlite:        return "SQLite"
+        case .duckdb:        return "DuckDB"
+        case .oracle:        return "Oracle"
+        case .cockroach:     return "Cockroach"
+        case .greenplum:     return "Greenplum"
+        case .vertica:       return "Vertica"
         }
     }
 
     public var dialect: String {
         switch self {
-        case .postgres: return "postgres"
-        case .sqlite:   return "sqlite"
-        case .redis:    return "postgres"
+        case .mysql, .mariadb:
+            return "mysql"
+        case .sqlite, .libsql, .cloudflareD1:
+            return "sqlite"
+        case .duckdb:
+            return "duckdb"
+        case .mssql:
+            return "mssql"
+        case .clickhouse:
+            return "clickhouse"
+        default:
+            return "postgres"
         }
     }
 
     public var colorHex: UInt32 {
         switch self {
-        case .postgres: return 0x3B82F6
-        case .sqlite:   return 0x22C55E
-        case .redis:    return 0xEF4444
+        case .postgres:      return 0x1E88E5
+        case .redshift:      return 0x2B5EA7
+        case .mysql:         return 0xF57C00
+        case .mariadb:       return 0x2A9D8F
+        case .mssql:         return 0x7A8B9A
+        case .cassandra:     return 0x3B4252
+        case .clickhouse:    return 0xD4AF17
+        case .bigquery:      return 0x4285F4
+        case .dynamodb:      return 0x2C5BB5
+        case .athena:        return 0xEB7A1C
+        case .influxdb:      return 0x1E1B5E
+        case .elasticsearch: return 0x2BB5A8
+        case .libsql:        return 0x38C698
+        case .cloudflareD1:  return 0xF48120
+        case .mongodb:       return 0x279A43
+        case .snowflake:     return 0x29B5E8
+        case .redis:         return 0xC62828
+        case .sqlite:        return 0x8E24AA
+        case .duckdb:        return 0x111111
+        case .oracle:        return 0xE51C23
+        case .cockroach:     return 0x55B848
+        case .greenplum:     return 0x7CB518
+        case .vertica:       return 0x1A4EA2
         }
     }
 
     public var defaultPort: UInt16 {
         switch self {
-        case .postgres: return 5432
-        case .sqlite:   return 0
-        case .redis:    return 6379
+        case .postgres, .greenplum: return 5432
+        case .redshift:             return 5439
+        case .cockroach:            return 26257
+        case .mysql, .mariadb:      return 3306
+        case .mssql:                return 1433
+        case .cassandra:            return 9042
+        case .clickhouse:           return 8443
+        case .influxdb:             return 8086
+        case .elasticsearch:        return 9200
+        case .mongodb:              return 27017
+        case .redis:                return 6379
+        case .oracle:               return 1521
+        case .vertica:              return 5433
+        case .sqlite, .duckdb:      return 0
+        case .bigquery, .dynamodb, .athena, .libsql, .cloudflareD1, .snowflake:
+            return 443
+        }
+    }
+
+    public var defaultUsername: String {
+        switch self {
+        case .postgres, .greenplum: return "postgres"
+        case .cockroach:            return "root"
+        case .redshift:             return "awsuser"
+        case .mysql, .mariadb:      return "root"
+        case .mssql:                return "sa"
+        case .oracle:               return "system"
+        case .clickhouse:           return "default"
+        case .vertica:              return "dbadmin"
+        default:                    return ""
+        }
+    }
+
+    public var defaultDatabase: String {
+        switch self {
+        case .postgres, .greenplum: return "postgres"
+        case .cockroach:            return "defaultdb"
+        case .redshift:             return "dev"
+        case .mysql, .mariadb:      return ""
+        case .mssql:                return "master"
+        case .redis:                return "db0"
+        case .sqlite, .duckdb, .libsql:
+            return "main"
+        default:
+            return "default"
+        }
+    }
+
+    public var defaultTlsMode: String {
+        switch self {
+        case .sqlite, .duckdb, .redis:
+            return "disable"
+        case .redshift, .cockroach, .bigquery, .dynamodb, .athena, .cloudflareD1, .snowflake:
+            return "require"
+        default:
+            return "prefer"
         }
     }
 }
@@ -119,6 +296,7 @@ public struct SavedConnectionItem: Identifiable, Hashable, Codable, Sendable {
     public var sshPort: UInt16
     public var sshUser: String
     public var sshKeyPath: String
+    public var groupName: String
 
     public var engineColor: Color { Color(hex: engineColorHex) }
 
@@ -150,7 +328,8 @@ public struct SavedConnectionItem: Identifiable, Hashable, Codable, Sendable {
         sshHost: String = "",
         sshPort: UInt16 = 22,
         sshUser: String = "",
-        sshKeyPath: String = ""
+        sshKeyPath: String = "",
+        groupName: String = ""
     ) {
         self.id = id
         self.name = name
@@ -166,7 +345,7 @@ public struct SavedConnectionItem: Identifiable, Hashable, Codable, Sendable {
         self.database = database
         self.sqlitePath = sqlitePath
         self.safeMode = safeMode
-        self.tlsMode = tlsMode ?? (engine == .postgres ? "prefer" : "disable")
+        self.tlsMode = tlsMode ?? engine.defaultTlsMode
         self.tlsCaPath = tlsCaPath
         self.savePasswordInKeychain = savePasswordInKeychain
         self.promptPasswordOnConnect = promptPasswordOnConnect
@@ -180,13 +359,14 @@ public struct SavedConnectionItem: Identifiable, Hashable, Codable, Sendable {
         self.sshPort = sshPort
         self.sshUser = sshUser
         self.sshKeyPath = sshKeyPath
+        self.groupName = groupName
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, name, engine, engineBadge, engineColorHex, dialect, environment, subtitle
         case host, port, username, database, sqlitePath, safeMode, tlsMode, tlsCaPath
         case savePasswordInKeychain, promptPasswordOnConnect, readOnly, startupSql, allowAiSchema, allowMcpReadOnly
-        case connectTimeoutSeconds, sshEnabled, sshHost, sshPort, sshUser, sshKeyPath
+        case connectTimeoutSeconds, sshEnabled, sshHost, sshPort, sshUser, sshKeyPath, groupName
     }
 
     public init(from decoder: Decoder) throws {
@@ -205,7 +385,7 @@ public struct SavedConnectionItem: Identifiable, Hashable, Codable, Sendable {
         self.database = try c.decode(String.self, forKey: .database)
         self.sqlitePath = try c.decodeIfPresent(String.self, forKey: .sqlitePath)
         self.safeMode = try c.decode(String.self, forKey: .safeMode)
-        self.tlsMode = try c.decodeIfPresent(String.self, forKey: .tlsMode) ?? (self.engine == .postgres ? "prefer" : "disable")
+        self.tlsMode = try c.decodeIfPresent(String.self, forKey: .tlsMode) ?? self.engine.defaultTlsMode
         self.tlsCaPath = try c.decodeIfPresent(String.self, forKey: .tlsCaPath)
         self.savePasswordInKeychain = try c.decodeIfPresent(Bool.self, forKey: .savePasswordInKeychain) ?? true
         self.promptPasswordOnConnect = try c.decodeIfPresent(Bool.self, forKey: .promptPasswordOnConnect) ?? false
@@ -219,6 +399,7 @@ public struct SavedConnectionItem: Identifiable, Hashable, Codable, Sendable {
         self.sshPort = try c.decodeIfPresent(UInt16.self, forKey: .sshPort) ?? 22
         self.sshUser = try c.decodeIfPresent(String.self, forKey: .sshUser) ?? ""
         self.sshKeyPath = try c.decodeIfPresent(String.self, forKey: .sshKeyPath) ?? ""
+        self.groupName = try c.decodeIfPresent(String.self, forKey: .groupName) ?? ""
     }
 }
 
@@ -342,15 +523,20 @@ public final class QryBaseAppState: ObservableObject {
     @Published public var isSelfHosted: Bool = false
     @Published public var accountEmail: String? = nil
 
-    // Saved connections (non-secret metadata persisted locally; zero plaintext passwords)
+    // Saved connections & groups (non-secret metadata persisted locally; zero plaintext passwords)
     @Published public var connections: [SavedConnectionItem] = []
+    @Published public var connectionGroups: [String] = []
 
     // Active Workspace State
     @Published public var activeConnection: SavedConnectionItem?
     @Published public var sessionHandle: UInt64 = 0 {
         didSet { rawSessionHandle = sessionHandle }
     }
+    @Published public var serverVersion: String = ""
+    @Published public var sessionTlsActive: Bool = false
     @Published public var databases: [String] = []
+    @Published public var databasesLoaded: Bool = false
+    @Published public var isLoadingDatabases: Bool = false
     @Published public var activeDatabase: String = "main"
     @Published public var schemas: [String] = []
     @Published public var activeSchema: String = "public"
@@ -451,9 +637,13 @@ public final class QryBaseAppState: ObservableObject {
 
     // Modals & Safe Mode Gates
     @Published public var showOpenDatabaseModal: Bool = false
+    @Published public var showNewDatabaseModal: Bool = false
     @Published public var showOpenAnythingModal: Bool = false
     @Published public var showCommitPreviewModal: Bool = false
     @Published public var showSelfHostModal: Bool = false
+    @Published public var showEnginePickerModal: Bool = false
+    @Published public var showNewGroupModal: Bool = false
+    @Published public var pendingNewConnectionEngine: ConnectionEngine = .postgres
     @Published public var showCreateConnectionModal: Bool = false
     @Published public var editingConnection: SavedConnectionItem? = nil
     @Published public var showImportModal: Bool = false
@@ -590,11 +780,23 @@ public final class QryBaseAppState: ObservableObject {
         }
     }
 
+    public func addConnectionGroup(_ name: String) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        if !connectionGroups.contains(where: { $0.caseInsensitiveCompare(trimmed) == .orderedSame }) {
+            connectionGroups.append(trimmed)
+        }
+        setStatus("Created group \"\(trimmed)\"")
+    }
+
     public func addConnection(_ conn: SavedConnectionItem, password: String? = nil) {
         if let idx = connections.firstIndex(where: { $0.id == conn.id }) {
             connections[idx] = conn
         } else {
             connections.insert(conn, at: 0)
+        }
+        if !conn.groupName.isEmpty && !connectionGroups.contains(conn.groupName) {
+            connectionGroups.append(conn.groupName)
         }
         if activeConnection?.id == conn.id {
             activeConnection = conn
@@ -658,12 +860,22 @@ public final class QryBaseAppState: ObservableObject {
     public nonisolated static func performConnectionTest(_ item: SavedConnectionItem, password: String = "") -> Result<String, Error> {
         do {
             let handle: UInt64
-            switch item.engine {
+            switch item.engine.driverFamily {
             case .sqlite:
                 let path = item.sqlitePath ?? ":memory:"
                 handle = try QryBaseCore.openSQLite(path: path, readOnly: item.readOnly && path != ":memory:")
             case .postgres:
                 handle = try QryBaseCore.openPostgres(
+                    host: item.host,
+                    port: item.port,
+                    user: item.username,
+                    password: password,
+                    database: item.database,
+                    tlsMode: item.tlsMode,
+                    caPemPath: item.tlsCaPath ?? ""
+                )
+            case .mysql:
+                handle = try QryBaseCore.openMySQL(
                     host: item.host,
                     port: item.port,
                     user: item.username,
@@ -681,9 +893,13 @@ public final class QryBaseAppState: ObservableObject {
                     tlsMode: item.tlsMode,
                     caPemPath: item.tlsCaPath ?? ""
                 )
+            case .pluginPending:
+                throw CoreError(
+                    message: "\(item.engine.displayName) native driver module is not bundled in v\(QryBaseCore.coreVersion()) yet. You can save this connection profile now for the upcoming driver release."
+                )
             }
             defer { QryBaseCore.closeSession(handle) }
-            if item.engine == .redis {
+            if item.engine.driverFamily == .redis {
                 try Self.probeRedisPing(handle: handle)
                 if let dbIdx = Self.parseRedisDBIndex(item.database), dbIdx > 0 {
                     let selRes = try QryBaseCore.executeQuery(handle: handle, sql: "SELECT \(dbIdx)", maxRows: 1)
@@ -695,8 +911,10 @@ public final class QryBaseAppState: ObservableObject {
                     }
                 }
             }
-            let dbs = try QryBaseCore.listDatabases(handle: handle)
-            return .success("Connected successfully (\(dbs.count) database(s) visible)")
+            let info = try? QryBaseCore.serverInfo(handle: handle)
+            let versionSummary = info?.server_version.split(separator: " ").first.map(String.init) ?? item.engine.displayName
+            let tlsTag = (info?.tls_active == true) ? " · TLS" : ""
+            return .success("Connected successfully (\(versionSummary)\(tlsTag))")
         } catch {
             return .failure(error)
         }
@@ -712,8 +930,16 @@ public final class QryBaseAppState: ObservableObject {
         }.value
     }
 
-    public func openConnection(_ item: SavedConnectionItem, password: String = "", seedDemoIfMemory: Bool = true) {
-        if (item.engine == .postgres || item.engine == .redis),
+    public func openConnection(
+        _ item: SavedConnectionItem,
+        password: String = "",
+        seedDemoIfMemory: Bool = true,
+        autoOpenDefaultTab: Bool = false
+    ) {
+        let usesNetworkAuth = item.engine.driverFamily == .postgres
+            || item.engine.driverFamily == .mysql
+            || item.engine.driverFamily == .redis
+        if usesNetworkAuth,
            item.promptPasswordOnConnect,
            password.isEmpty {
             passwordPromptConnection = item
@@ -721,7 +947,7 @@ public final class QryBaseAppState: ObservableObject {
             return
         }
         let effectivePassword: String
-        if password.isEmpty && item.savePasswordInKeychain && !item.promptPasswordOnConnect && (item.engine == .postgres || item.engine == .redis) {
+        if password.isEmpty && item.savePasswordInKeychain && !item.promptPasswordOnConnect && usesNetworkAuth {
             effectivePassword = loadKeychainPassword(for: item.id)
         } else {
             effectivePassword = password
@@ -730,7 +956,7 @@ public final class QryBaseAppState: ObservableObject {
         var resolvedRedisDB: String? = nil
         var startupWarning: String? = nil
         do {
-            switch item.engine {
+            switch item.engine.driverFamily {
             case .sqlite:
                 let path = item.sqlitePath ?? ":memory:"
                 openedHandle = try QryBaseCore.openSQLite(path: path, readOnly: item.readOnly && path != ":memory:")
@@ -751,6 +977,24 @@ public final class QryBaseAppState: ObservableObject {
                     let roRes = try QryBaseCore.executeQuery(
                         handle: openedHandle,
                         sql: "SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY",
+                        maxRows: 1
+                    )
+                    QryBaseCore.freeCursor(roRes.result_handle)
+                }
+            case .mysql:
+                openedHandle = try QryBaseCore.openMySQL(
+                    host: item.host,
+                    port: item.port,
+                    user: item.username,
+                    password: effectivePassword,
+                    database: item.database,
+                    tlsMode: item.tlsMode,
+                    caPemPath: item.tlsCaPath ?? ""
+                )
+                if item.readOnly {
+                    let roRes = try QryBaseCore.executeQuery(
+                        handle: openedHandle,
+                        sql: "SET SESSION TRANSACTION READ ONLY",
                         maxRows: 1
                     )
                     QryBaseCore.freeCursor(roRes.result_handle)
@@ -778,10 +1022,14 @@ public final class QryBaseAppState: ObservableObject {
                     }
                     resolvedRedisDB = "db\(dbIdx)"
                 }
+            case .pluginPending:
+                throw CoreError(
+                    message: "\(item.engine.displayName) native driver module is not bundled in v\(QryBaseCore.coreVersion()) yet."
+                )
             }
 
             let trimmedStartup = item.startupSql.trimmingCharacters(in: .whitespacesAndNewlines)
-            if item.engine != .redis && !trimmedStartup.isEmpty {
+            if item.engine.driverFamily != .redis && !trimmedStartup.isEmpty {
                 do {
                     let stRes = try QryBaseCore.executeQuery(handle: openedHandle, sql: trimmedStartup, maxRows: 10)
                     QryBaseCore.freeCursor(stRes.result_handle)
@@ -790,19 +1038,27 @@ public final class QryBaseAppState: ObservableObject {
                 }
             }
 
-            let dbList = (try? QryBaseCore.listDatabases(handle: openedHandle)) ?? []
-            var resolvedDatabases = dbList.isEmpty ? [item.database] : dbList.map(\.name)
-            let resolvedActiveDB: String
-            if let rdb = resolvedRedisDB {
-                resolvedActiveDB = rdb
-                if !resolvedDatabases.contains(rdb) {
-                    resolvedDatabases.append(rdb)
-                }
-            } else {
-                resolvedActiveDB = dbList.first(where: \.is_default)?.name ?? item.database
-            }
+            // Do NOT eagerly load all databases on connect — fetch only active DB metadata & server info.
+            // Full database list is loaded lazily on demand when opening `Open database (⌘K)`.
+            let sInfo = try? QryBaseCore.serverInfo(handle: openedHandle)
+            let resolvedActiveDB: String = {
+                if let rdb = resolvedRedisDB { return rdb }
+                if let sdb = sInfo?.database, !sdb.isEmpty { return sdb }
+                return item.database
+            }()
             let schemaList = (try? QryBaseCore.listSchemas(handle: openedHandle)) ?? []
-            let resolvedSchema = schemaList.first(where: { $0 == "public" }) ?? schemaList.first ?? (item.engine == .sqlite ? "main" : "public")
+            let resolvedSchema: String = {
+                if item.engine.driverFamily == .mysql {
+                    return resolvedActiveDB
+                }
+                if item.engine.driverFamily == .sqlite {
+                    return "main"
+                }
+                if item.engine.driverFamily == .redis {
+                    return resolvedActiveDB
+                }
+                return schemaList.first(where: { $0 == "public" }) ?? schemaList.first ?? "public"
+            }()
             let introspected = try QryBaseCore.introspectSchema(handle: openedHandle, schema: resolvedSchema)
 
             // Only tear down the previous session AFTER the new connection & introspection succeeded,
@@ -813,7 +1069,10 @@ public final class QryBaseAppState: ObservableObject {
             openedHandle = 0
             self.activeConnection = item
             self.activeSessionPassword = effectivePassword
-            self.databases = resolvedDatabases
+            self.serverVersion = sInfo?.server_version ?? ""
+            self.sessionTlsActive = sInfo?.tls_active ?? false
+            self.databases = resolvedActiveDB.isEmpty ? [] : [resolvedActiveDB]
+            self.databasesLoaded = false
             self.activeDatabase = resolvedActiveDB
             self.schemas = schemaList
             self.activeSchema = resolvedSchema
@@ -823,14 +1082,16 @@ public final class QryBaseAppState: ObservableObject {
             self.sortDescending = false
             self.pageOffset = 0
             self.tabs = []
+            self.activeTabID = nil
             self.isErrorStatus = false
 
-            let defaultTable = self.schema?.tables.first(where: { $0.name == "users" })?.name
-                ?? self.schema?.tables.first?.name
-            if let tbl = defaultTable {
-                openTableTab(tbl, schema: resolvedSchema)
-            } else {
-                openSqlTab()
+            // Start clean on empty workspace canvas (TablePlus parity) unless autoOpenDefaultTab is explicitly requested.
+            if autoOpenDefaultTab {
+                let defaultTable = self.schema?.tables.first(where: { $0.name == "users" })?.name
+                    ?? self.schema?.tables.first?.name
+                if let tbl = defaultTable {
+                    openTableTab(tbl, schema: resolvedSchema)
+                }
             }
             if let warning = startupWarning {
                 setError(warning)
@@ -844,9 +1105,9 @@ public final class QryBaseAppState: ObservableObject {
             }
             let msg = error.localizedDescription
             let lower = msg.lowercased()
-            if (item.engine == .postgres || item.engine == .redis),
+            if usesNetworkAuth,
                password.isEmpty,
-               (lower.contains("password") || lower.contains("auth") || lower.contains("noauth") || lower.contains("scram")) {
+               (lower.contains("password") || lower.contains("auth") || lower.contains("noauth") || lower.contains("scram") || lower.contains("access denied")) {
                 passwordPromptConnection = item
                 showPasswordPromptModal = true
             }
@@ -854,12 +1115,50 @@ public final class QryBaseAppState: ObservableObject {
         }
     }
 
+    public func loadDatabasesIfNeeded(force: Bool = false) {
+        guard sessionHandle != 0 else { return }
+        if databasesLoaded && !force { return }
+        isLoadingDatabases = true
+        defer { isLoadingDatabases = false }
+        if let dbList = try? QryBaseCore.listDatabases(handle: sessionHandle), !dbList.isEmpty {
+            var names = dbList.map(\.name)
+            if !activeDatabase.isEmpty && !names.contains(activeDatabase) {
+                names.insert(activeDatabase, at: 0)
+            }
+            self.databases = names
+            self.databasesLoaded = true
+        }
+    }
+
+    public func createDatabase(name: String, encoding: String = "", collation: String = "") throws {
+        guard sessionHandle != 0 else {
+            throw CoreError(message: "No active database session")
+        }
+        if activeConnection?.readOnly == true {
+            throw CoreError(message: "Connection is configured as Read-Only")
+        }
+        try QryBaseCore.createDatabase(
+            handle: sessionHandle,
+            name: name,
+            encoding: encoding,
+            collation: collation
+        )
+        loadDatabasesIfNeeded(force: true)
+        setStatus("Created database \"\(name.trimmingCharacters(in: .whitespacesAndNewlines))\"")
+    }
+
     public func switchDatabase(_ dbName: String) {
         guard var conn = activeConnection, dbName != activeDatabase else { return }
-        if conn.engine == .postgres {
+        if conn.engine.driverFamily == .postgres || conn.engine.driverFamily == .mysql {
             conn.database = dbName
+            let cachedDBs = self.databases
+            let wasLoaded = self.databasesLoaded
             openConnection(conn, password: activeSessionPassword)
-        } else if conn.engine == .redis {
+            if !self.isErrorStatus && wasLoaded {
+                self.databases = cachedDBs.contains(dbName) ? cachedDBs : (cachedDBs + [dbName])
+                self.databasesLoaded = true
+            }
+        } else if conn.engine.driverFamily == .redis {
             if let idx = Self.parseRedisDBIndex(dbName) {
                 let canonicalDB = "db\(idx)"
                 do {
@@ -944,7 +1243,7 @@ public final class QryBaseAppState: ObservableObject {
                 self.activeSchema = schemaList.first(where: { $0 == "public" }) ?? schemaList.first ?? activeSchema
             }
         }
-        if activeConnection?.engine != .redis,
+        if databasesLoaded && activeConnection?.engine.driverFamily != .redis,
            let dbList = try? QryBaseCore.listDatabases(handle: sessionHandle), !dbList.isEmpty {
             self.databases = dbList.map(\.name)
         }
@@ -968,7 +1267,11 @@ public final class QryBaseAppState: ObservableObject {
         }
         activeConnection = nil
         activeSessionPassword = ""
+        serverVersion = ""
+        sessionTlsActive = false
         databases = []
+        databasesLoaded = false
+        isLoadingDatabases = false
         schemas = []
         activeDatabase = "main"
         activeSchema = "public"
@@ -1001,6 +1304,7 @@ public final class QryBaseAppState: ObservableObject {
         statusMessage = ""
         isErrorStatus = false
         showOpenDatabaseModal = false
+        showNewDatabaseModal = false
         showOpenAnythingModal = false
         showCommitPreviewModal = false
         previewPlan = nil
@@ -1024,7 +1328,10 @@ public final class QryBaseAppState: ObservableObject {
         showInsertRowModal = false
         showOpenAnythingModal = false
         showOpenDatabaseModal = false
+        showNewDatabaseModal = false
         showImportModal = false
+        showEnginePickerModal = false
+        showNewGroupModal = false
         showCreateConnectionModal = false
         editingConnection = nil
         showSelfHostModal = false
@@ -1045,10 +1352,11 @@ public final class QryBaseAppState: ObservableObject {
             }
             return activeSchema
         }()
-        let tabSchema = (activeConnection?.engine == .postgres) ? resolvedSchema : ""
+        let isPgFamily = activeConnection?.engine.driverFamily == .postgres
+        let tabSchema = isPgFamily ? resolvedSchema : ""
 
         // If switching back to a tab from another PostgreSQL schema, sync activeSchema & introspect it.
-        if activeConnection?.engine == .postgres && !tabSchema.isEmpty && tabSchema != activeSchema {
+        if isPgFamily && !tabSchema.isEmpty && tabSchema != activeSchema {
             do {
                 let refreshed = try QryBaseCore.introspectSchema(handle: sessionHandle, schema: tabSchema)
                 self.activeSchema = tabSchema
@@ -1078,7 +1386,7 @@ public final class QryBaseAppState: ObservableObject {
         activeTableSchema = tabSchema
         bottomMode = .data
         let tabKind = WorkspaceTabKind.tableData(schema: tabSchema, table: tableName)
-        let tabTitle = (activeConnection?.engine == .postgres && !tabSchema.isEmpty && tabSchema != "public")
+        let tabTitle = (isPgFamily && !tabSchema.isEmpty && tabSchema != "public")
             ? "\(tabSchema).\(tableName)"
             : tableName
         if let existing = tabs.first(where: { $0.kind == tabKind }) {
@@ -1119,6 +1427,8 @@ public final class QryBaseAppState: ObservableObject {
     public func openSqlTab(withSQL sql: String? = nil) {
         if let sql {
             sqlText = sql
+        } else if activeConnection?.sqlitePath != ":memory:" && sqlText.contains("JOIN orders o ON o.customer_id = u.id") {
+            sqlText = ""
         }
         let tab = WorkspaceTab(title: "SQL Query", kind: .sqlEditor)
         tabs.append(tab)
@@ -1144,7 +1454,7 @@ public final class QryBaseAppState: ObservableObject {
                 }
             } else {
                 clearActiveTableState()
-                openSqlTab()
+                activeTabID = nil
             }
         } else if case .tableData(let sc, let tbl) = removed.kind,
                   activeTable == tbl && activeTableSchema == sc {
@@ -1189,7 +1499,7 @@ public final class QryBaseAppState: ObservableObject {
             ?? schema?.tables.first(where: { $0.name == tableName })?.schema
             ?? schema?.views.first(where: { $0.name == tableName })?.schema
             ?? activeSchema
-        let tableSchema = (activeConnection?.engine == .postgres) ? (tableSchemaName.isEmpty ? "public" : tableSchemaName) : ""
+        let tableSchema = (activeConnection?.engine.driverFamily == .postgres) ? (tableSchemaName.isEmpty ? "public" : tableSchemaName) : ""
 
         var filters: [CoreFilterRule] = []
         if showFilterBar, !filterColumn.trimmingCharacters(in: .whitespaces).isEmpty {
@@ -1379,7 +1689,7 @@ public final class QryBaseAppState: ObservableObject {
     /// Looks up table metadata matching `tableName` and, for PostgreSQL, the active/target schema.
     public func tableInfo(named tableName: String?, schema targetSchema: String? = nil) -> CoreTableInfo? {
         guard let tblName = tableName else { return nil }
-        if activeConnection?.engine == .postgres {
+        if activeConnection?.engine.driverFamily == .postgres {
             let expectedSchema = (targetSchema?.isEmpty == false ? targetSchema : nil)
                 ?? (!activeTableSchema.isEmpty ? activeTableSchema : nil)
                 ?? activeSchema
@@ -1448,7 +1758,7 @@ public final class QryBaseAppState: ObservableObject {
         guard let tableInfo = tableInfo(named: table ?? activeTable) else {
             return false
         }
-        let isSqlite = activeConnection?.engine == .sqlite
+        let isSqlite = activeConnection?.engine.driverFamily == .sqlite
         guard let col = tableInfo.columns.first(where: {
             isSqlite ? Self.asciiEqualsIgnoreCase($0.name, colName) : ($0.name == colName)
         }) else {
@@ -1656,7 +1966,7 @@ public final class QryBaseAppState: ObservableObject {
     }
 
     private func activeTableSchemaName() -> String {
-        guard activeConnection?.engine == .postgres else {
+        guard activeConnection?.engine.driverFamily == .postgres else {
             return ""
         }
         if !activeTableSchema.isEmpty {
@@ -1807,7 +2117,7 @@ public final class QryBaseAppState: ObservableObject {
         if activeIsSqlTab {
             tbl = "query_result"
         } else if let tblName = activeTable {
-            if activeConnection?.engine == .postgres,
+            if activeConnection?.engine.driverFamily == .postgres,
                !activeTableSchema.isEmpty,
                activeTableSchema != "public",
                !activeTableSchema.contains("."),
@@ -1830,7 +2140,7 @@ public final class QryBaseAppState: ObservableObject {
 
     public func generateSQLBackup(for conn: SavedConnectionItem, password: String = "") throws -> String {
         let handle: UInt64
-        switch conn.engine {
+        switch conn.engine.driverFamily {
         case .sqlite:
             let path = conn.sqlitePath ?? ":memory:"
             handle = try QryBaseCore.openSQLite(path: path, readOnly: path != ":memory:")
@@ -1847,13 +2157,23 @@ public final class QryBaseAppState: ObservableObject {
                 tlsMode: conn.tlsMode,
                 caPemPath: conn.tlsCaPath ?? ""
             )
-        case .redis:
-            throw CoreError(message: "SQL dump backup is only supported for SQL engines")
+        case .mysql:
+            handle = try QryBaseCore.openMySQL(
+                host: conn.host,
+                port: conn.port,
+                user: conn.username,
+                password: password,
+                database: conn.database,
+                tlsMode: conn.tlsMode,
+                caPemPath: conn.tlsCaPath ?? ""
+            )
+        case .redis, .pluginPending:
+            throw CoreError(message: "SQL dump backup is only supported for bundled SQL engines")
         }
         defer { QryBaseCore.closeSession(handle) }
 
         var allTables: [CoreTableInfo] = []
-        if conn.engine == .postgres {
+        if conn.engine.driverFamily == .postgres {
             let schemaNames = try QryBaseCore.listSchemas(handle: handle)
             let targets = schemaNames.isEmpty ? ["public"] : schemaNames
             for sc in targets {
@@ -1861,7 +2181,7 @@ public final class QryBaseAppState: ObservableObject {
                 allTables.append(contentsOf: sch.tables)
             }
         } else {
-            let sch = try QryBaseCore.introspectSchema(handle: handle)
+            let sch = try QryBaseCore.introspectSchema(handle: handle, schema: conn.database)
             allTables = sch.tables
         }
         var lines: [String] = [
@@ -1869,36 +2189,37 @@ public final class QryBaseAppState: ObservableObject {
             "-- Generated by qrybase-core \(QryBaseCore.coreVersion())",
             "",
         ]
+        let isMysql = conn.engine.driverFamily == .mysql
+        let quoteId: (String) -> String = { raw in
+            if isMysql {
+                return "`\(raw.replacingOccurrences(of: "`", with: "``"))`"
+            }
+            return "\"\(raw.replacingOccurrences(of: "\"", with: "\"\""))\""
+        }
         for tbl in allTables {
-            let escaped = tbl.name.replacingOccurrences(of: "\"", with: "\"\"")
             let qualified: String = {
-                if conn.engine == .postgres && !tbl.schema.isEmpty && tbl.schema != "public" {
-                    let schEsc = tbl.schema.replacingOccurrences(of: "\"", with: "\"\"")
-                    return "\"\(schEsc)\".\"\(escaped)\""
+                if conn.engine.driverFamily == .postgres && !tbl.schema.isEmpty && tbl.schema != "public" {
+                    return "\(quoteId(tbl.schema)).\(quoteId(tbl.name))"
                 }
-                return "\"\(escaped)\""
+                return quoteId(tbl.name)
             }()
             let pkCols = tbl.columns.filter(\.is_primary_key)
             let inlinePK = pkCols.count == 1
             var defs = tbl.columns.map { col -> String in
-                let colEsc = col.name.replacingOccurrences(of: "\"", with: "\"\"")
-                var parts = ["\"\(colEsc)\"", col.data_type]
+                var parts = [quoteId(col.name), col.data_type]
                 if inlinePK && col.is_primary_key { parts.append("PRIMARY KEY") }
                 if !col.nullable && !(inlinePK && col.is_primary_key) { parts.append("NOT NULL") }
                 return parts.joined(separator: " ")
             }
             if pkCols.count > 1 {
-                let pkList = pkCols
-                    .map { "\"\($0.name.replacingOccurrences(of: "\"", with: "\"\""))\"" }
-                    .joined(separator: ", ")
+                let pkList = pkCols.map { quoteId($0.name) }.joined(separator: ", ")
                 defs.append("PRIMARY KEY (\(pkList))")
             }
             let colDefs = defs.joined(separator: ", ")
             lines.append("-- Table: \(tbl.name)")
-            if conn.engine == .postgres && !tbl.schema.isEmpty && tbl.schema != "public" {
-                let schEsc = tbl.schema.replacingOccurrences(of: "\"", with: "\"\"")
-                lines.append("CREATE SCHEMA IF NOT EXISTS \"\(schEsc)\";")
-                lines.append("SET search_path TO \"\(schEsc)\";")
+            if conn.engine.driverFamily == .postgres && !tbl.schema.isEmpty && tbl.schema != "public" {
+                lines.append("CREATE SCHEMA IF NOT EXISTS \(quoteId(tbl.schema));")
+                lines.append("SET search_path TO \(quoteId(tbl.schema));")
             }
             if !colDefs.isEmpty {
                 lines.append("CREATE TABLE IF NOT EXISTS \(qualified) (\(colDefs));")
@@ -1914,7 +2235,7 @@ public final class QryBaseAppState: ObservableObject {
             if !sqlInserts.isEmpty {
                 lines.append(sqlInserts)
             }
-            if conn.engine == .postgres && !tbl.schema.isEmpty && tbl.schema != "public" {
+            if conn.engine.driverFamily == .postgres && !tbl.schema.isEmpty && tbl.schema != "public" {
                 lines.append("RESET search_path;")
             }
         }
@@ -1955,22 +2276,34 @@ public final class QryBaseAppState: ObservableObject {
         switch item.engine.lowercased() {
         case "postgres", "postgresql":
             engine = .postgres
+        case "redshift":
+            engine = .redshift
+        case "cockroach", "cockroachdb":
+            engine = .cockroach
+        case "greenplum":
+            engine = .greenplum
+        case "mysql":
+            engine = .mysql
+        case "mariadb", "singlestore":
+            engine = .mariadb
         case "redis", "valkey":
             engine = .redis
         case "sqlite", "sqlite3":
             engine = .sqlite
+        case "libsql":
+            engine = .libsql
         default:
-            throw CoreError(message: "Engine '\(item.engine)' is not yet supported in this QryBase native build (supported: PostgreSQL, SQLite, Redis).")
+            throw CoreError(message: "Engine '\(item.engine)' is not yet supported for direct import in this build (supported natively: PostgreSQL, Redshift, Cockroach, Greenplum, MySQL, MariaDB, SQLite, LibSQL, Redis).")
         }
         let env = ConnectionEnvironment(rawValue: item.environment.lowercased()) ?? .local
         let resolvedDB: String = {
-            if engine == .redis {
+            if engine.driverFamily == .redis {
                 if let idx = Self.parseRedisDBIndex(item.database ?? "0") {
                     return "db\(idx)"
                 }
                 return "db0"
             }
-            return item.database ?? (engine == .sqlite ? "main" : "postgres")
+            return item.database ?? engine.defaultDatabase
         }()
         let subtitle = item.file_path ?? "\(item.host):\(item.port) : \(resolvedDB)"
         let resolvedSafeMode: String = {
@@ -1987,11 +2320,11 @@ public final class QryBaseAppState: ObservableObject {
             subtitle: subtitle,
             host: item.host.isEmpty ? "127.0.0.1" : item.host,
             port: item.port == 0 ? engine.defaultPort : item.port,
-            username: item.username ?? (engine == .postgres ? "postgres" : ""),
+            username: item.username ?? engine.defaultUsername,
             database: resolvedDB,
-            sqlitePath: engine == .sqlite ? item.file_path : nil,
+            sqlitePath: engine.driverFamily == .sqlite ? item.file_path : nil,
             safeMode: resolvedSafeMode,
-            tlsMode: item.tls_mode ?? (engine == .postgres ? "prefer" : "disable"),
+            tlsMode: item.tls_mode ?? engine.defaultTlsMode,
             tlsCaPath: item.tls_ca_path,
             readOnly: item.read_only ?? false,
             allowAiSchema: item.ai_policy?.lowercased() != "never"
@@ -2034,7 +2367,7 @@ public final class QryBaseAppState: ObservableObject {
         }
         let cols = tbl.columns.map(\.name)
         let colList = cols.isEmpty ? "*" : cols.prefix(6).map(quoteIdent).joined(separator: ", ")
-        let qTable = (activeConnection?.engine == .postgres && !tbl.schema.isEmpty && tbl.schema != "public")
+        let qTable = (activeConnection?.engine.driverFamily == .postgres && !tbl.schema.isEmpty && tbl.schema != "public")
             ? "\(quoteIdent(tbl.schema)).\(quoteIdent(tbl.name))"
             : quoteIdent(tbl.name)
         let generated: String

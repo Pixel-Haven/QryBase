@@ -658,46 +658,606 @@ struct InsertRowSheet: View {
 struct OpenDatabaseSheet: View {
     @ObservedObject var state: QryBaseAppState
     @State private var query: String = ""
+    @State private var selectedDB: String? = nil
+    @FocusState private var searchFocused: Bool
+
+    private var t: QryBaseTheme { state.theme }
+    private var envAccent: Color { state.activeConnection?.environment.accent ?? Color(hex: 0xE5484D) }
+    private var canCreateDatabase: Bool {
+        state.activeConnection?.engine.supportsCreateDatabase == true && state.activeConnection?.readOnly != true
+    }
+
+    private var filteredDatabases: [String] {
+        let all = state.databases
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return all }
+        return all.filter { $0.localizedCaseInsensitiveContains(q) }
+    }
+
+    private func openSelected() {
+        guard let db = selectedDB ?? filteredDatabases.first else { return }
+        state.showOpenDatabaseModal = false
+        if db != state.activeDatabase {
+            state.switchDatabase(db)
+        }
+    }
+
+    private func moveSelection(by delta: Int) {
+        let items = filteredDatabases
+        guard !items.isEmpty else { return }
+        if let cur = selectedDB, let idx = items.firstIndex(of: cur) {
+            let next = max(0, min(items.count - 1, idx + delta))
+            selectedDB = items[next]
+        } else {
+            selectedDB = items.first
+        }
+    }
+
+    var body: some View {
+        VStack(spacing: 12) {
+            Text("Open database")
+                .font(.system(size: 13.5, weight: .semibold))
+                .foregroundStyle(t.text)
+                .frame(maxWidth: .infinity, alignment: .center)
+
+            // Rounded search field with environment-accent focus ring (Image 3)
+            HStack(spacing: 7) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 12))
+                    .foregroundStyle(t.muted)
+                TextField("Search for database...", text: $query)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 13))
+                    .foregroundStyle(t.text)
+                    .focused($searchFocused)
+                    .onSubmit { openSelected() }
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 30)
+            .background(t.canvas)
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .stroke(searchFocused ? envAccent.opacity(0.85) : t.border, lineWidth: searchFocused ? 1.5 : 1)
+            )
+            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+            // Clean borderless scrollable list (no heavy horizontal separators)
+            ScrollView {
+                LazyVStack(spacing: 2) {
+                    if state.isLoadingDatabases && filteredDatabases.isEmpty {
+                        HStack(spacing: 8) {
+                            ProgressView().controlSize(.small)
+                            Text("Loading databases…")
+                                .font(.system(size: 12))
+                                .foregroundStyle(t.muted)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 48)
+                    } else if filteredDatabases.isEmpty {
+                        Text("No matching databases")
+                            .font(.system(size: 12))
+                            .foregroundStyle(t.muted)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 48)
+                    } else {
+                        ForEach(filteredDatabases, id: \.self) { db in
+                            let isSelected = (selectedDB == db)
+                            let isActive = (db == state.activeDatabase)
+                            HStack(spacing: 9) {
+                                Image(systemName: "cylinder.fill")
+                                    .font(.system(size: 13.5))
+                                    .foregroundStyle(Color(hex: 0x5B9BD5))
+                                Text(db)
+                                    .font(.system(size: 13, weight: isSelected ? .medium : .regular))
+                                    .foregroundStyle(t.text)
+                                    .lineLimit(1)
+                                Spacer()
+                                if isActive {
+                                    Image(systemName: "checkmark")
+                                        .font(.system(size: 10.5, weight: .semibold))
+                                        .foregroundStyle(t.muted)
+                                }
+                            }
+                            .padding(.horizontal, 10)
+                            .frame(height: 28)
+                            .background(
+                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                    .fill(isSelected ? t.hover : Color.clear)
+                            )
+                            .contentShape(Rectangle())
+                            .onTapGesture(count: 2) {
+                                selectedDB = db
+                                openSelected()
+                            }
+                            .onTapGesture(count: 1) {
+                                selectedDB = db
+                            }
+                        }
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+            .frame(height: 280)
+
+            // Bottom Footer: Cancel | New... | Open (Image 3)
+            HStack(spacing: 8) {
+                Button("Cancel") {
+                    state.showOpenDatabaseModal = false
+                }
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(t.text)
+                .frame(minWidth: 74, minHeight: 28)
+                .background(t.hover)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .stroke(t.border, lineWidth: 1)
+                )
+                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .buttonStyle(.plain)
+                .keyboardShortcut(.cancelAction)
+
+                Spacer()
+
+                Button("New...") {
+                    state.showOpenDatabaseModal = false
+                    state.showNewDatabaseModal = true
+                }
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(canCreateDatabase ? t.text : t.muted)
+                .frame(minWidth: 74, minHeight: 28)
+                .background(t.hover)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .stroke(t.border, lineWidth: 1)
+                )
+                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .buttonStyle(.plain)
+                .disabled(!canCreateDatabase)
+                .help(canCreateDatabase ? "Create a new database on this server" : "Database creation is supported on writable PostgreSQL / MySQL servers")
+
+                Button("Open") {
+                    openSelected()
+                }
+                .font(.system(size: 12.5, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(minWidth: 74, minHeight: 28)
+                .background(envAccent)
+                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .buttonStyle(.plain)
+                .disabled(selectedDB == nil && filteredDatabases.isEmpty)
+                .keyboardShortcut(.defaultAction)
+            }
+            .padding(.top, 4)
+        }
+        .padding(16)
+        .frame(width: 376)
+        .background(t.panel)
+        .onAppear {
+            state.loadDatabasesIfNeeded()
+            selectedDB = state.databases.contains(state.activeDatabase)
+                ? state.activeDatabase
+                : state.databases.first
+            searchFocused = true
+        }
+        .onChange(of: query) { _, _ in
+            if let cur = selectedDB, !filteredDatabases.contains(cur) {
+                selectedDB = filteredDatabases.first
+            } else if selectedDB == nil {
+                selectedDB = filteredDatabases.first
+            }
+        }
+        .onKeyPress(.downArrow) {
+            moveSelection(by: 1)
+            return .handled
+        }
+        .onKeyPress(.upArrow) {
+            moveSelection(by: -1)
+            return .handled
+        }
+    }
+}
+
+struct NewDatabaseSheet: View {
+    @ObservedObject var state: QryBaseAppState
+    @State private var dbName: String = ""
+    @State private var encoding: String = "Default"
+    @State private var collation: String = "Default"
+    @State private var errorMessage: String = ""
+    @FocusState private var nameFocused: Bool
+
+    private var t: QryBaseTheme { state.theme }
+    private var envAccent: Color { state.activeConnection?.environment.accent ?? Color(hex: 0xE5484D) }
+    private var isMysqlFamily: Bool { state.activeConnection?.engine.driverFamily == .mysql }
+
+    private var encodingOptions: [String] {
+        if isMysqlFamily {
+            return ["Default", "utf8mb4", "utf8mb3", "latin1", "ascii"]
+        }
+        return ["Default", "UTF8", "LATIN1", "SQL_ASCII"]
+    }
+
+    private var collationOptions: [String] {
+        if isMysqlFamily {
+            return ["Default", "utf8mb4_0900_ai_ci", "utf8mb4_unicode_ci", "utf8mb4_general_ci", "latin1_swedish_ci"]
+        }
+        return ["Default", "en_US.UTF-8", "C.UTF-8", "C", "POSIX"]
+    }
+
+    private func createAndReturn() {
+        let trimmed = dbName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            errorMessage = "Enter a database name."
+            return
+        }
+        do {
+            try state.createDatabase(
+                name: trimmed,
+                encoding: encoding == "Default" ? "" : encoding,
+                collation: collation == "Default" ? "" : collation
+            )
+            state.showNewDatabaseModal = false
+            state.showOpenDatabaseModal = true
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    var body: some View {
+        VStack(spacing: 14) {
+            Text("New Database")
+                .font(.system(size: 13.5, weight: .semibold))
+                .foregroundStyle(t.text)
+                .frame(maxWidth: .infinity, alignment: .center)
+
+            VStack(spacing: 10) {
+                HStack(spacing: 10) {
+                    Text("Name:")
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(t.text)
+                        .frame(width: 72, alignment: .trailing)
+                    TextField("", text: $dbName)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 13))
+                        .foregroundStyle(t.text)
+                        .focused($nameFocused)
+                        .padding(.horizontal, 10)
+                        .frame(height: 28)
+                        .background(t.canvas)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .stroke(nameFocused ? envAccent.opacity(0.85) : t.border, lineWidth: nameFocused ? 1.5 : 1)
+                        )
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .onSubmit { createAndReturn() }
+                }
+
+                HStack(spacing: 10) {
+                    Text("Encoding:")
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(t.text)
+                        .frame(width: 72, alignment: .trailing)
+                    Picker("", selection: $encoding) {
+                        ForEach(encodingOptions, id: \.self) { opt in
+                            Text(opt).tag(opt)
+                        }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.menu)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 28)
+                }
+
+                HStack(spacing: 10) {
+                    Text("Collation:")
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(t.text)
+                        .frame(width: 72, alignment: .trailing)
+                    Picker("", selection: $collation) {
+                        ForEach(collationOptions, id: \.self) { opt in
+                            Text(opt).tag(opt)
+                        }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.menu)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 28)
+                }
+            }
+
+            if !errorMessage.isEmpty {
+                Text(errorMessage)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(Color(hex: 0xE5484D))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
+            HStack(spacing: 8) {
+                Spacer()
+                Button("Cancel") {
+                    state.showNewDatabaseModal = false
+                    state.showOpenDatabaseModal = true
+                }
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(t.text)
+                .frame(minWidth: 74, minHeight: 28)
+                .background(t.hover)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .stroke(t.border, lineWidth: 1)
+                )
+                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .buttonStyle(.plain)
+                .keyboardShortcut(.cancelAction)
+
+                Button("OK") {
+                    createAndReturn()
+                }
+                .font(.system(size: 12.5, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(minWidth: 74, minHeight: 28)
+                .background(envAccent)
+                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .buttonStyle(.plain)
+                .disabled(dbName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .keyboardShortcut(.defaultAction)
+            }
+            .padding(.top, 4)
+        }
+        .padding(18)
+        .frame(width: 376)
+        .background(t.panel)
+        .onAppear { nameFocused = true }
+    }
+}
+
+/// 2-Step Engine Picker shown first when creating a new connection (Image 6).
+struct ChooseConnectionEngineSheet: View {
+    @ObservedObject var state: QryBaseAppState
+    @State private var query: String = ""
+    @State private var selectedEngine: ConnectionEngine = .postgres
+    @FocusState private var searchFocused: Bool
+
+    private var t: QryBaseTheme { state.theme }
+    private let accent = Color(hex: 0xE5484D)
+
+    private var filteredEngines: [ConnectionEngine] {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return ConnectionEngine.allCases }
+        return ConnectionEngine.allCases.filter {
+            $0.displayName.localizedCaseInsensitiveContains(q)
+                || $0.badge.localizedCaseInsensitiveContains(q)
+        }
+    }
+
+    private let columns = Array(repeating: GridItem(.flexible(), spacing: 8), count: 6)
+
+    private func proceedWithSelectedEngine() {
+        state.editingConnection = nil
+        state.pendingNewConnectionEngine = selectedEngine
+        state.showEnginePickerModal = false
+        state.showCreateConnectionModal = true
+    }
+
+    var body: some View {
+        VStack(spacing: 14) {
+            // Rounded search field with focus ring (Image 6)
+            HStack(spacing: 7) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 12))
+                    .foregroundStyle(t.muted)
+                TextField("Search", text: $query)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 13))
+                    .foregroundStyle(t.text)
+                    .focused($searchFocused)
+                    .onSubmit { proceedWithSelectedEngine() }
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 30)
+            .background(t.canvas)
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .stroke(searchFocused ? accent.opacity(0.85) : t.border, lineWidth: searchFocused ? 1.5 : 1)
+            )
+            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+            // 6-column circular-badge grid of all 23 engines (all 4 rows fit cleanly with zero clipping)
+            ScrollView {
+                LazyVGrid(columns: columns, spacing: 6) {
+                    ForEach(filteredEngines, id: \.self) { item in
+                        let isSelected = (item == selectedEngine)
+                        VStack(spacing: 5) {
+                            ZStack {
+                                Circle()
+                                    .fill(Color(hex: item.colorHex))
+                                    .frame(width: 40, height: 40)
+                                    .overlay(
+                                        Circle()
+                                            .stroke(
+                                                item == .duckdb ? t.border : Color.clear,
+                                                lineWidth: 1
+                                            )
+                                    )
+                                Text(item.badge)
+                                    .font(.system(size: 15, weight: .bold))
+                                    .foregroundStyle(.white)
+                            }
+                            Text(item.displayName)
+                                .font(.system(size: 11, weight: isSelected ? .medium : .regular))
+                                .foregroundStyle(t.text)
+                                .multilineTextAlignment(.center)
+                                .lineLimit(2)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .frame(minHeight: 27, alignment: .top)
+                        }
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 6)
+                        .frame(maxWidth: .infinity)
+                        .background(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(isSelected ? t.hover.opacity(0.55) : Color.clear)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .stroke(isSelected ? accent : Color.clear, lineWidth: 1.5)
+                        )
+                        .contentShape(Rectangle())
+                        .onTapGesture(count: 2) {
+                            selectedEngine = item
+                            proceedWithSelectedEngine()
+                        }
+                        .onTapGesture(count: 1) {
+                            selectedEngine = item
+                        }
+                    }
+                }
+                .padding(.vertical, 2)
+                .padding(.horizontal, 2)
+            }
+            .frame(height: 392)
+
+            // Bottom Footer: Cancel | Import Connection | New Group | Create (Image 6)
+            HStack(spacing: 8) {
+                Button("Cancel") {
+                    state.showEnginePickerModal = false
+                }
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(t.text)
+                .padding(.horizontal, 14)
+                .frame(height: 28)
+                .background(t.hover)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .stroke(t.border, lineWidth: 1)
+                )
+                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .buttonStyle(.plain)
+                .keyboardShortcut(.cancelAction)
+
+                Spacer()
+
+                Button("Import Connection") {
+                    state.showEnginePickerModal = false
+                    state.showImportModal = true
+                }
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(t.text)
+                .padding(.horizontal, 12)
+                .frame(height: 28)
+                .background(t.hover)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .stroke(t.border, lineWidth: 1)
+                )
+                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .buttonStyle(.plain)
+
+                Button("New Group") {
+                    state.showEnginePickerModal = false
+                    state.showNewGroupModal = true
+                }
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(t.text)
+                .padding(.horizontal, 12)
+                .frame(height: 28)
+                .background(t.hover)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .stroke(t.border, lineWidth: 1)
+                )
+                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .buttonStyle(.plain)
+
+                Button("Create") {
+                    proceedWithSelectedEngine()
+                }
+                .font(.system(size: 12.5, weight: .semibold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 16)
+                .frame(height: 28)
+                .background(accent)
+                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .buttonStyle(.plain)
+                .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(16)
+        .frame(width: 580)
+        .background(t.panel)
+        .onAppear {
+            selectedEngine = state.pendingNewConnectionEngine
+            searchFocused = true
+        }
+        .onChange(of: query) { _, _ in
+            if !filteredEngines.contains(selectedEngine), let first = filteredEngines.first {
+                selectedEngine = first
+            }
+        }
+    }
+}
+
+struct NewConnectionGroupSheet: View {
+    @ObservedObject var state: QryBaseAppState
+    @State private var groupName: String = ""
+    @FocusState private var fieldFocused: Bool
 
     private var t: QryBaseTheme { state.theme }
 
+    private func submit() {
+        let trimmed = groupName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        state.addConnectionGroup(trimmed)
+        state.showNewGroupModal = false
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Open database (⌘K)")
-                .font(.headline)
+        VStack(spacing: 14) {
+            Text("New Group")
+                .font(.system(size: 13.5, weight: .semibold))
                 .foregroundStyle(t.text)
-            TextField("Search for database...", text: $query)
-                .textFieldStyle(.roundedBorder)
-            List(state.databases.filter { query.isEmpty || $0.localizedCaseInsensitiveContains(query) }, id: \.self) { db in
-                HStack {
-                    Image(systemName: "cylinder.fill")
-                        .foregroundStyle(state.activeConnection?.environment.accent ?? QryBasePalette.brandEmerald)
-                    Text(db)
-                    Spacer()
-                    if db == state.activeDatabase {
-                        Text("ACTIVE")
-                            .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(QryBasePalette.brandEmerald)
-                    }
-                }
-                .listRowBackground(t.panel)
-                .contentShape(Rectangle())
-                .onTapGesture {
-                    state.switchDatabase(db)
-                    state.showOpenDatabaseModal = false
-                }
+                .frame(maxWidth: .infinity, alignment: .center)
+
+            HStack(spacing: 10) {
+                Text("Name:")
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(t.text)
+                TextField("e.g. Production AWS", text: $groupName)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 13))
+                    .foregroundStyle(t.text)
+                    .focused($fieldFocused)
+                    .padding(.horizontal, 10)
+                    .frame(height: 28)
+                    .background(t.canvas)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .stroke(fieldFocused ? Color(hex: 0xE5484D).opacity(0.85) : t.border, lineWidth: fieldFocused ? 1.5 : 1)
+                    )
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .onSubmit { submit() }
             }
-            .scrollContentBackground(.hidden)
-            .background(t.canvas)
-            .frame(height: 180)
-            HStack {
-                Button("Cancel") { state.showOpenDatabaseModal = false }
+
+            HStack(spacing: 8) {
                 Spacer()
+                Button("Cancel") { state.showNewGroupModal = false }
+                    .buttonStyle(NeutralOutlineButtonStyle(theme: t))
+                    .keyboardShortcut(.cancelAction)
+                Button("Create") { submit() }
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 16)
+                    .frame(height: 28)
+                    .background(Color(hex: 0xE5484D))
+                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    .buttonStyle(.plain)
+                    .disabled(groupName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .keyboardShortcut(.defaultAction)
             }
         }
         .padding(18)
-        .frame(width: 380)
+        .frame(width: 340)
         .background(t.panel)
+        .onAppear { fieldFocused = true }
     }
 }
 
@@ -890,65 +1450,68 @@ struct CreateConnectionSheet: View {
     private func loadInitialStateIfNeeded() {
         guard !didLoadInitialState else { return }
         didLoadInitialState = true
-        guard let existing = state.editingConnection else { return }
-        connectionID = existing.id
-        engine = existing.engine
-        name = existing.name
-        env = existing.environment
-        host = existing.host
-        port = String(existing.port == 0 ? existing.engine.defaultPort : existing.port)
-        database = existing.database
-        let path = existing.sqlitePath ?? ":memory:"
-        sqlitePath = path
-        sqliteInMemory = (path == ":memory:")
-        user = existing.username
-        savePasswordInKeychain = existing.savePasswordInKeychain
-        promptPasswordOnConnect = existing.promptPasswordOnConnect
-        if existing.savePasswordInKeychain && !existing.promptPasswordOnConnect {
-            password = state.loadKeychainPassword(for: existing.id)
+        if let existing = state.editingConnection {
+            connectionID = existing.id
+            engine = existing.engine
+            name = existing.name
+            env = existing.environment
+            host = existing.host
+            port = String(existing.port == 0 ? existing.engine.defaultPort : existing.port)
+            database = existing.database
+            let path = existing.sqlitePath ?? ":memory:"
+            sqlitePath = path
+            sqliteInMemory = (path == ":memory:")
+            user = existing.username
+            savePasswordInKeychain = existing.savePasswordInKeychain
+            promptPasswordOnConnect = existing.promptPasswordOnConnect
+            if existing.savePasswordInKeychain && !existing.promptPasswordOnConnect {
+                password = state.loadKeychainPassword(for: existing.id)
+            } else {
+                password = ""
+            }
+            tlsMode = existing.tlsMode
+            tlsCaPath = existing.tlsCaPath ?? ""
+            sshEnabled = existing.sshEnabled
+            sshHost = existing.sshHost
+            sshPort = String(existing.sshPort)
+            sshUser = existing.sshUser
+            sshKeyPath = existing.sshKeyPath
+            safeMode = existing.safeMode
+            userCustomizedSafeMode = true
+            readOnly = existing.readOnly
+            allowAiSchema = existing.allowAiSchema
+            allowMcpReadOnly = existing.allowMcpReadOnly
+            startupSql = existing.startupSql
+            connectTimeoutSeconds = existing.connectTimeoutSeconds
         } else {
-            password = ""
+            let chosen = state.pendingNewConnectionEngine
+            engine = chosen
+            name = chosen.displayName
+            host = "127.0.0.1"
+            port = chosen.defaultPort == 0 ? "" : String(chosen.defaultPort)
+            user = chosen.defaultUsername
+            database = chosen.defaultDatabase
+            tlsMode = chosen.defaultTlsMode
+            sqlitePath = ":memory:"
+            sqliteInMemory = false
         }
-        tlsMode = existing.tlsMode
-        tlsCaPath = existing.tlsCaPath ?? ""
-        sshEnabled = existing.sshEnabled
-        sshHost = existing.sshHost
-        sshPort = String(existing.sshPort)
-        sshUser = existing.sshUser
-        sshKeyPath = existing.sshKeyPath
-        safeMode = existing.safeMode
-        userCustomizedSafeMode = true
-        readOnly = existing.readOnly
-        allowAiSchema = existing.allowAiSchema
-        allowMcpReadOnly = existing.allowMcpReadOnly
-        startupSql = existing.startupSql
-        connectTimeoutSeconds = existing.connectTimeoutSeconds
     }
 
     private func switchEngine(to next: ConnectionEngine) {
         let prev = engine
         engine = next
         guard prev != next else { return }
-        port = String(next.defaultPort)
-        if next == .postgres {
-            if tlsMode == "disable" { tlsMode = "prefer" }
-            if user.isEmpty { user = "postgres" }
-            if database.isEmpty || database == "db0" || database == "main" { database = "postgres" }
-        } else if next == .redis {
-            tlsMode = "disable"
-            if user == "postgres" { user = "" }
-            if database.isEmpty || database == "postgres" || database == "main" { database = "db0" }
-        } else if next == .sqlite {
-            tlsMode = "disable"
-            if sqlitePath.isEmpty { sqlitePath = ":memory:"; sqliteInMemory = true }
+        port = next.defaultPort == 0 ? "" : String(next.defaultPort)
+        tlsMode = next.defaultTlsMode
+        user = next.defaultUsername
+        database = next.defaultDatabase
+        if next.isFileBased && sqlitePath.isEmpty {
+            sqlitePath = ":memory:"
+            sqliteInMemory = true
         }
-        let defaultNames: Set<String> = ["", "Local SQLite", "Local PostgreSQL", "Local Redis"]
-        if defaultNames.contains(name.trimmingCharacters(in: .whitespacesAndNewlines)) {
-            switch next {
-            case .sqlite: name = "Local SQLite"
-            case .postgres: name = "Local PostgreSQL"
-            case .redis: name = "Local Redis"
-            }
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmedName.isEmpty || trimmedName == prev.displayName || trimmedName.hasPrefix("Local ") {
+            name = next.displayName
         }
         testFeedback = ""
         testFailed = false
@@ -962,22 +1525,28 @@ struct CreateConnectionSheet: View {
         let resolvedPort = UInt16(port.trimmingCharacters(in: .whitespacesAndNewlines)) ?? engine.defaultPort
         let resolvedSQLitePath = trimmedSQLite.isEmpty ? ":memory:" : trimmedSQLite
         let resolvedDB: String
-        switch engine {
+        switch engine.driverFamily {
         case .redis:
             resolvedDB = trimmedDB.isEmpty ? "db0" : trimmedDB
         case .sqlite:
             resolvedDB = resolvedSQLitePath == ":memory:"
                 ? "main"
                 : URL(fileURLWithPath: resolvedSQLitePath).deletingPathExtension().lastPathComponent
-        case .postgres:
-            resolvedDB = trimmedDB.isEmpty ? "postgres" : trimmedDB
+        case .mysql:
+            resolvedDB = trimmedDB
+        case .postgres, .pluginPending:
+            resolvedDB = trimmedDB.isEmpty ? engine.defaultDatabase : trimmedDB
         }
         let resolvedHost = trimmedHost.isEmpty ? "127.0.0.1" : trimmedHost
         let subtitle: String
-        switch engine {
-        case .sqlite:   subtitle = resolvedSQLitePath
-        case .postgres: subtitle = "\(resolvedHost):\(resolvedPort) : \(resolvedDB)"
-        case .redis:    subtitle = "\(resolvedHost):\(resolvedPort) (\(resolvedDB))"
+        if engine.isFileBased {
+            subtitle = resolvedSQLitePath
+        } else if engine.driverFamily == .redis {
+            subtitle = "\(resolvedHost):\(resolvedPort) (\(resolvedDB))"
+        } else if resolvedDB.isEmpty {
+            subtitle = "\(resolvedHost):\(resolvedPort)"
+        } else {
+            subtitle = "\(resolvedHost):\(resolvedPort) : \(resolvedDB)"
         }
         let trimmedCA = tlsCaPath.trimmingCharacters(in: .whitespacesAndNewlines)
         let resolvedSshPort = UInt16(sshPort.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 22
@@ -993,10 +1562,10 @@ struct CreateConnectionSheet: View {
             port: resolvedPort,
             username: trimmedUser,
             database: resolvedDB,
-            sqlitePath: engine == .sqlite ? resolvedSQLitePath : nil,
+            sqlitePath: engine.isFileBased ? resolvedSQLitePath : nil,
             safeMode: safeMode,
-            tlsMode: engine == .sqlite ? "disable" : tlsMode,
-            tlsCaPath: (engine == .sqlite || trimmedCA.isEmpty) ? nil : trimmedCA,
+            tlsMode: engine.isFileBased ? "disable" : tlsMode,
+            tlsCaPath: (engine.isFileBased || trimmedCA.isEmpty) ? nil : trimmedCA,
             savePasswordInKeychain: savePasswordInKeychain,
             promptPasswordOnConnect: promptPasswordOnConnect,
             readOnly: readOnly,
@@ -1023,8 +1592,14 @@ struct CreateConnectionSheet: View {
             let parsed = try QryBaseCore.importConnectionURL(trimmed, name: name)
             switch parsed.engine.lowercased() {
             case "postgres", "postgresql": engine = .postgres
+            case "redshift": engine = .redshift
+            case "cockroach", "cockroachdb": engine = .cockroach
+            case "greenplum": engine = .greenplum
+            case "mysql": engine = .mysql
+            case "mariadb", "singlestore": engine = .mariadb
             case "redis", "valkey": engine = .redis
             case "sqlite", "sqlite3": engine = .sqlite
+            case "libsql": engine = .libsql
             default:
                 testFeedback = "Unsupported engine in URL: \(parsed.engine)"
                 testFailed = true
@@ -1343,7 +1918,7 @@ struct CreateConnectionSheet: View {
         // Connection Section
         settingsSectionHeader("Connection")
         settingsCard {
-            if engine == .sqlite {
+            if engine.isFileBased {
                 settingsRow("Storage") {
                     Menu {
                         Button {
@@ -1470,8 +2045,8 @@ struct CreateConnectionSheet: View {
             }
         }
 
-        // Authentication Section (PostgreSQL & Redis)
-        if engine != .sqlite {
+        // Authentication Section (network engines)
+        if !engine.isFileBased {
             settingsSectionHeader("Authentication")
             settingsCard {
                 settingsRow("Method") {
@@ -1639,10 +2214,10 @@ struct CreateConnectionSheet: View {
     // MARK: - Tab 3: SSL/TLS
     @ViewBuilder
     private var sslTlsTabContent: some View {
-        if engine == .sqlite {
+        if engine.isFileBased {
             settingsCard {
                 settingsRow("Transport Encryption") {
-                    Text("Not applicable (Local SQLite)")
+                    Text("Not applicable (Local embedded file)")
                         .font(.system(size: 12.5))
                         .foregroundStyle(t.muted)
                 }

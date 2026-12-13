@@ -612,6 +612,76 @@ impl PostgresDriver {
         &self.server_version
     }
 
+    #[must_use]
+    pub fn tls_active(&self) -> bool {
+        self.cancel_tls.is_some()
+    }
+
+    /// Create a new PostgreSQL database with optional encoding and collation.
+    pub async fn create_database(
+        &self,
+        name: &str,
+        encoding: Option<&str>,
+        collation: Option<&str>,
+    ) -> QbResult<()> {
+        let trimmed = name.trim();
+        if trimmed.is_empty() || trimmed.len() > 63 {
+            return Err(QbError::new(
+                ErrorCode::InvalidArgument,
+                "Database name must be between 1 and 63 characters",
+            ));
+        }
+        if trimmed.chars().any(|c| c == '\0' || c == '\n' || c == '\r') {
+            return Err(QbError::new(
+                ErrorCode::InvalidArgument,
+                "Database name contains illegal control characters",
+            ));
+        }
+        let quoted = format!("\"{}\"", trimmed.replace('"', "\"\""));
+        let mut clauses: Vec<String> = Vec::new();
+        if let Some(enc) = encoding
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("default"))
+        {
+            if !enc
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+            {
+                return Err(QbError::new(
+                    ErrorCode::InvalidArgument,
+                    format!("Invalid encoding: {enc}"),
+                ));
+            }
+            clauses.push(format!("ENCODING '{enc}'"));
+        }
+        if let Some(col) = collation
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("default"))
+        {
+            if !col
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.')
+            {
+                return Err(QbError::new(
+                    ErrorCode::InvalidArgument,
+                    format!("Invalid collation: {col}"),
+                ));
+            }
+            clauses.push(format!("LC_COLLATE '{col}'"));
+            clauses.push(format!("LC_CTYPE '{col}'"));
+            clauses.push("TEMPLATE template0".to_owned());
+        }
+        let sql = if clauses.is_empty() {
+            format!("CREATE DATABASE {quoted}")
+        } else {
+            format!("CREATE DATABASE {quoted} WITH {}", clauses.join(" "))
+        };
+        self.client
+            .batch_execute(&sql)
+            .await
+            .map_err(|e| classify_pg_error(&e, "CREATE DATABASE failed", false))
+    }
+
     /// List accessible PostgreSQL databases for the far-left vertical DB rail & `⌘K` switcher.
     pub async fn list_databases(&self) -> QbResult<Vec<DatabaseInfo>> {
         let rows = self

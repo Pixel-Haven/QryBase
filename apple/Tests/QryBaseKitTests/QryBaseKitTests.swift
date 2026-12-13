@@ -104,11 +104,17 @@ final class QryBaseKitTests: XCTestCase {
         let state = QryBaseAppState(persistToDisk: false)
         XCTAssertFalse(state.connections.isEmpty)
 
-        // Open built-in production demo sandbox (Safe Mode = guarded)
+        // Open built-in production demo sandbox (Safe Mode = guarded): starts on calm empty canvas
+        // without eagerly loading all databases or auto-opening a tab!
         let prodDemo = try XCTUnwrap(state.connections.first)
         state.openConnection(prodDemo)
         XCTAssertNotEqual(state.sessionHandle, 0)
+        XCTAssertTrue(state.tabs.isEmpty, "Initial connect must open calm empty canvas without auto-opening tabs")
+        XCTAssertFalse(state.databasesLoaded, "All databases must load lazily when Open Database (⌘K) is opened")
+        state.loadDatabasesIfNeeded()
+        XCTAssertTrue(state.databasesLoaded)
         XCTAssertFalse(state.databases.isEmpty)
+        state.openTableTab("users")
         XCTAssertEqual(state.activeTable, "users")
         XCTAssertGreaterThan(state.currentRows.count, 0)
         XCTAssertFalse(state.schema?.views.isEmpty ?? true)
@@ -214,8 +220,21 @@ final class QryBaseKitTests: XCTestCase {
         state.dismissPendingDeepLink()
         XCTAssertEqual(state.cloudOrigin, "https://api.qrybase.dev")
 
-        // Unsupported engine URL import MUST throw instead of silently falling back to SQLite!
-        XCTAssertThrowsError(try state.importURLString("mysql://root@127.0.0.1:3306/shop"))
+        // MySQL URL import is now natively supported via qb-driver-mysql; unknown schemes must still throw!
+        try state.importURLString("mysql://root@127.0.0.1:3306/shop", name: "Imported MySQL")
+        XCTAssertEqual(state.connections.first?.engine, .mysql)
+        XCTAssertEqual(state.connections.first?.port, 3306)
+        XCTAssertThrowsError(try state.importURLString("mongodb://admin@127.0.0.1:27017/app"))
+
+        // Verify all 23 ConnectionEngine catalog entries have distinct badges & valid driver families
+        XCTAssertEqual(ConnectionEngine.allCases.count, 23)
+        XCTAssertEqual(Set(ConnectionEngine.allCases.map(\.badge)).count, 23)
+        XCTAssertEqual(ConnectionEngine.redshift.driverFamily, .postgres)
+        XCTAssertEqual(ConnectionEngine.cockroach.driverFamily, .postgres)
+        XCTAssertEqual(ConnectionEngine.greenplum.driverFamily, .postgres)
+        XCTAssertEqual(ConnectionEngine.mariadb.driverFamily, .mysql)
+        state.addConnectionGroup("Production AWS")
+        XCTAssertTrue(state.connectionGroups.contains("Production AWS"))
 
         // Import from URL + TablePlus plist (verifying tls_ca_path / sslrootcert forwarding)
         try state.importURLString("postgres://alice@127.0.0.1:5432/analytics?sslmode=verify-full&sslrootcert=/etc/ssl/acme-ca.pem", name: "Imported PG")
@@ -409,6 +428,8 @@ final class QryBaseKitTests: XCTestCase {
             let state = QryBaseAppState(persistToDisk: false)
             state.openConnection(pgConn, password: "qrybase_test_password")
             XCTAssertNotEqual(state.sessionHandle, 0, "Expected live PG 18 session: \(state.statusMessage)")
+            XCTAssertFalse(state.databasesLoaded)
+            state.loadDatabasesIfNeeded()
             XCTAssertTrue(state.databases.contains("qrybase_test"))
             XCTAssertTrue(state.databases.contains("postgres"))
 
@@ -493,6 +514,7 @@ final class QryBaseKitTests: XCTestCase {
             let state = QryBaseAppState(persistToDisk: false)
             state.openConnection(rdConn)
             XCTAssertNotEqual(state.sessionHandle, 0, "Expected live Redis session: \(state.statusMessage)")
+            state.loadDatabasesIfNeeded()
             XCTAssertEqual(state.databases.count, 16)
 
             state.sqlText = "SET qrybase:live_test \"hello redis world\""

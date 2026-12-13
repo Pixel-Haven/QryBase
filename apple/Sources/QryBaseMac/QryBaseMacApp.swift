@@ -4,12 +4,15 @@ import SwiftUI
 
 private enum MacSheetRoute: String, Identifiable {
     case selfHost
+    case enginePicker
+    case newGroup
     case createConnection
     case importConnections
     case commitPreview
     case rawSQLSafeMode
     case insertRow
     case openDatabase
+    case newDatabase
     case openAnything
     case passwordPrompt
     case deepLinkApproval
@@ -291,6 +294,10 @@ private struct WindowCloseObserver: NSViewRepresentable {
             detach()
             observedWindow = window
             guard let window else { return }
+            window.styleMask.insert(.fullSizeContentView)
+            window.titleVisibility = .hidden
+            window.titlebarAppearsTransparent = true
+            window.isMovableByWindowBackground = false
             observer = NotificationCenter.default.addObserver(
                 forName: NSWindow.willCloseNotification,
                 object: window,
@@ -324,30 +331,18 @@ private struct QryBaseWindowRoot: View {
                 if state.showPasswordPromptModal { return .passwordPrompt }
                 if state.showInsertRowModal { return .insertRow }
                 if state.showOpenAnythingModal { return .openAnything }
+                if state.showNewDatabaseModal { return .newDatabase }
                 if state.showOpenDatabaseModal { return .openDatabase }
                 if state.showImportModal { return .importConnections }
+                if state.showNewGroupModal { return .newGroup }
+                if state.showEnginePickerModal { return .enginePicker }
                 if state.showCreateConnectionModal { return .createConnection }
                 if state.showSelfHostModal { return .selfHost }
                 return nil
             },
             set: { next in
                 if next == nil {
-                    state.showDeepLinkApprovalModal = false
-                    state.pendingDeepLink = nil
-                    state.showRawSQLSafeModeModal = false
-                    state.pendingRawSQL = ""
-                    state.pendingRawSafeMode = nil
-                    state.showCommitPreviewModal = false
-                    state.previewPlan = nil
-                    state.showPasswordPromptModal = false
-                    state.passwordPromptConnection = nil
-                    state.showInsertRowModal = false
-                    state.showOpenAnythingModal = false
-                    state.showOpenDatabaseModal = false
-                    state.showImportModal = false
-                    state.showCreateConnectionModal = false
-                    state.editingConnection = nil
-                    state.showSelfHostModal = false
+                    state.dismissAllModals()
                 }
             }
         )
@@ -383,6 +378,10 @@ private struct QryBaseWindowRoot: View {
             switch route {
             case .selfHost:
                 SelfHostServerSheet(state: state)
+            case .enginePicker:
+                ChooseConnectionEngineSheet(state: state)
+            case .newGroup:
+                NewConnectionGroupSheet(state: state)
             case .createConnection:
                 CreateConnectionSheet(state: state)
             case .importConnections:
@@ -395,6 +394,8 @@ private struct QryBaseWindowRoot: View {
                 InsertRowSheet(state: state)
             case .openDatabase:
                 OpenDatabaseSheet(state: state)
+            case .newDatabase:
+                NewDatabaseSheet(state: state)
             case .openAnything:
                 OpenAnythingSheet(state: state)
             case .passwordPrompt:
@@ -441,7 +442,10 @@ private struct QryBaseCommands: Commands {
             Button("Open Anything…") { state?.showOpenAnythingModal = true }
                 .keyboardShortcut("p", modifiers: .command)
                 .disabled(state?.activeConnection == nil)
-            Button("Open Database…") { state?.showOpenDatabaseModal = true }
+            Button("Open Database…") {
+                state?.loadDatabasesIfNeeded()
+                state?.showOpenDatabaseModal = true
+            }
                 .keyboardShortcut("k", modifiers: .command)
                 .disabled(state?.activeConnection == nil)
             Button("New SQL Query Tab") { state?.openSqlTab() }
@@ -643,7 +647,7 @@ struct QryBaseMacApp: App {
         // 2. WorkspaceView (PRODUCTION Data Grid with staged amber edit & emerald insert)
         let prodState = QryBaseAppState(persistToDisk: false)
         if let prod = prodState.connections.first {
-            prodState.openConnection(prod)
+            prodState.openConnection(prod, autoOpenDefaultTab: true)
             prodState.selectedRowIndex = 0
             prodState.stageCellEdit(rowIndex: 2, colIndex: 2, newValue: "principal")
             prodState.stageNewRow(values: [
@@ -682,6 +686,36 @@ struct QryBaseMacApp: App {
             to: outDir.appendingPathComponent("macos_workspace_light.png")
         )
 
+        // 5. Empty Workspace (Image 1 parity)
+        let emptyState = QryBaseAppState(persistToDisk: false)
+        if let prod = emptyState.connections.first {
+            emptyState.openConnection(prod, autoOpenDefaultTab: false)
+            emptyState.loadDatabasesIfNeeded()
+        }
+        renderSwiftUIView(
+            WorkspaceView(state: emptyState).preferredColorScheme(.dark),
+            size: CGSize(width: 1280, height: 760),
+            to: outDir.appendingPathComponent("macos_workspace_empty_dark.png")
+        )
+
+        // 6. Open Database & New Database & 23-Engine Picker Modals
+        renderSwiftUIView(
+            OpenDatabaseSheet(state: emptyState).preferredColorScheme(.dark),
+            size: CGSize(width: 376, height: 420),
+            to: outDir.appendingPathComponent("macos_open_db_dark.png")
+        )
+        renderSwiftUIView(
+            NewDatabaseSheet(state: emptyState).preferredColorScheme(.dark),
+            size: CGSize(width: 376, height: 220),
+            to: outDir.appendingPathComponent("macos_new_db_dark.png")
+        )
+        renderSwiftUIView(
+            ChooseConnectionEngineSheet(state: welcomeState).preferredColorScheme(.dark),
+            size: CGSize(width: 580, height: 500),
+            to: outDir.appendingPathComponent("macos_engine_picker_dark.png")
+        )
+
+        emptyState.closeActiveSession()
         prodState.closeActiveSession()
         localState.closeActiveSession()
         NSApplication.shared.terminate(nil)

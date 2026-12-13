@@ -32,6 +32,15 @@ uint64_t qb_postgres_open_tls(
     const char *tls_mode,
     const char *ca_pem_path
 );
+uint64_t qb_mysql_open_tls(
+    const char *host,
+    uint16_t port,
+    const char *user,
+    const char *password,
+    const char *database,
+    const char *tls_mode,
+    const char *ca_pem_path
+);
 uint64_t qb_redis_open(const char *host, uint16_t port, const char *password);
 uint64_t qb_redis_open_tls(
     const char *host,
@@ -44,6 +53,8 @@ uint64_t qb_redis_open_tls(
 void qb_session_close(uint64_t handle);
 
 char *qb_session_list_databases_json(uint64_t handle);
+char *qb_session_create_database_json(uint64_t handle, const char *name, const char *encoding, const char *collation);
+char *qb_session_server_info_json(uint64_t handle);
 char *qb_session_list_schemas_json(uint64_t handle);
 char *qb_session_introspect_schema_json(uint64_t handle, const char *schema);
 char *qb_session_execute_query_json(uint64_t handle, const char *sql, size_t max_rows);

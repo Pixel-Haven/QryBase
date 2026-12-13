@@ -77,6 +77,12 @@ public struct CoreFunctionInfo: Codable, Identifiable, Sendable {
     public let return_type: String
 }
 
+public struct CoreServerInfo: Codable, Sendable {
+    public let server_version: String
+    public let tls_active: Bool
+    public let database: String
+}
+
 public struct CoreDatabaseInfo: Codable, Identifiable, Sendable {
     public var id: String { name }
     public let name: String
@@ -272,6 +278,35 @@ public enum QryBaseCore {
         return h
     }
 
+    public static func openMySQL(
+        host: String,
+        port: UInt16,
+        user: String,
+        password: String,
+        database: String,
+        tlsMode: String = "prefer",
+        caPemPath: String = ""
+    ) throws -> UInt64 {
+        let h = host.withCString { hPtr in
+            user.withCString { uPtr in
+                password.withCString { pPtr in
+                    database.withCString { dPtr in
+                        tlsMode.withCString { tPtr in
+                            caPemPath.withCString { cPtr in
+                                qb_mysql_open_tls(hPtr, port, uPtr, pPtr, dPtr, tPtr, cPtr)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        guard h != 0 else {
+            let detail = lastError()
+            throw CoreError(message: detail.isEmpty ? "Failed to connect to MySQL \(host):\(port)/\(database)" : detail)
+        }
+        return h
+    }
+
     public static func openRedis(
         host: String,
         port: UInt16,
@@ -304,6 +339,27 @@ public enum QryBaseCore {
 
     public static func listDatabases(handle: UInt64) throws -> [CoreDatabaseInfo] {
         try decodeJSON(takeString(qb_session_list_databases_json(handle)))
+    }
+
+    public static func createDatabase(
+        handle: UInt64,
+        name: String,
+        encoding: String = "",
+        collation: String = ""
+    ) throws {
+        struct Res: Codable { let created: String }
+        let raw = name.withCString { nPtr in
+            encoding.withCString { ePtr in
+                collation.withCString { cPtr in
+                    takeString(qb_session_create_database_json(handle, nPtr, ePtr, cPtr))
+                }
+            }
+        }
+        let _: Res = try decodeJSON(raw)
+    }
+
+    public static func serverInfo(handle: UInt64) throws -> CoreServerInfo {
+        try decodeJSON(takeString(qb_session_server_info_json(handle)))
     }
 
     public static func listSchemas(handle: UInt64) throws -> [String] {

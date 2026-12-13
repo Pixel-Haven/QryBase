@@ -106,7 +106,7 @@ struct WelcomeView: View {
 
                     Button {
                         state.editingConnection = nil
-                        state.showCreateConnectionModal = true
+                        state.showEnginePickerModal = true
                     } label: {
                         Label("Create Connection", systemImage: "powerplug")
                             .frame(maxWidth: .infinity)
@@ -128,13 +128,22 @@ struct WelcomeView: View {
                 HStack(spacing: 8) {
                     Button {
                         state.editingConnection = nil
-                        state.showCreateConnectionModal = true
+                        state.showEnginePickerModal = true
                     } label: {
                         Image(systemName: "plus")
                             .frame(width: 22, height: 22)
                     }
                     .buttonStyle(NeutralOutlineButtonStyle(theme: t))
                     .help("New Connection")
+
+                    Button {
+                        state.showNewGroupModal = true
+                    } label: {
+                        Image(systemName: "folder.badge.plus")
+                            .frame(width: 22, height: 22)
+                    }
+                    .buttonStyle(NeutralOutlineButtonStyle(theme: t))
+                    .help("New Connection Group")
 
                     HStack(spacing: 6) {
                         Image(systemName: "magnifyingglass")
@@ -149,12 +158,14 @@ struct WelcomeView: View {
                     .frame(height: 28)
                     .background(t.panel)
                     .overlay(
-                        RoundedRectangle(cornerRadius: 6)
+                        Capsule()
                             .stroke(t.border, lineWidth: 1)
                     )
-                    .cornerRadius(6)
+                    .clipShape(Capsule())
                 }
-                .padding(12)
+                .padding(.top, 12)
+                .padding(.horizontal, 12)
+                .padding(.bottom, 10)
 
                 Rectangle().fill(t.border).frame(height: 1)
 
@@ -230,6 +241,7 @@ struct WelcomeView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(t.welcomeRight)
         }
+        .ignoresSafeArea(.all, edges: .top)
         .frame(minWidth: 720, minHeight: 500)
     }
 
@@ -376,7 +388,7 @@ private struct ConnectionRowView: View {
         .onTapGesture(count: 1) { onSelect() }
         .contextMenu {
             Button("Connect") { onOpen() }
-            if conn.engine == .postgres || conn.engine == .redis {
+            if conn.engine.driverFamily == .postgres || conn.engine.driverFamily == .mysql || conn.engine.driverFamily == .redis {
                 Button("Connect with Password…") { onOpenWithPassword() }
             }
             Button("Edit Connection…") { onEdit() }

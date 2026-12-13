@@ -3,13 +3,57 @@ import QryBaseKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Exact 5-Zone TablePlus Workspace (`docs/DESIGN_SYSTEM.md` §2.2 & §2.3).
+/// Enables smooth window dragging along the unified top toolbar without interfering with buttons/text fields.
+private struct TitlebarDragRegion: NSViewRepresentable {
+    final class DragView: NSView {
+        override var mouseDownCanMoveWindow: Bool { true }
+    }
+
+    func makeNSView(context: Context) -> DragView {
+        DragView(frame: .zero)
+    }
+
+    func updateNSView(_ nsView: DragView, context: Context) {}
+}
+
+/// Clean-room PixelHaven Concept B stacked-layers isometric emblem for the calm empty workspace canvas.
+private struct EmptyCanvasEmblem: View {
+    let color: Color
+
+    var body: some View {
+        Canvas { ctx, size in
+            let cx = size.width * 0.5
+            let plateW = size.width * 0.68
+            let plateH = size.height * 0.24
+            let offsets: [CGFloat] = [size.height * 0.62, size.height * 0.45, size.height * 0.28]
+
+            for (idx, cy) in offsets.enumerated() {
+                var diamond = Path()
+                diamond.move(to: CGPoint(x: cx, y: cy - plateH * 0.5))
+                diamond.addLine(to: CGPoint(x: cx + plateW * 0.5, y: cy))
+                diamond.addLine(to: CGPoint(x: cx, y: cy + plateH * 0.5))
+                diamond.addLine(to: CGPoint(x: cx - plateW * 0.5, y: cy))
+                diamond.closeSubpath()
+
+                let fillOpacity = idx == 2 ? 0.14 : (idx == 1 ? 0.09 : 0.05)
+                ctx.fill(diamond, with: .color(color.opacity(fillOpacity)))
+                ctx.stroke(diamond, with: .color(color.opacity(idx == 2 ? 0.42 : 0.26)), lineWidth: 1.8)
+            }
+        }
+        .frame(width: 124, height: 110)
+    }
+}
+
+/// Clean-room macOS Database Workspace (`docs/DESIGN_SYSTEM.md`).
 /// Pure neutral charcoal (`#191919`–`#232323`) & pure neutral light (`#FFFFFF`–`#DCDCDC`)
 /// with dynamic environment chrome (`PRODUCTION`, `STAGING`, `LOCAL`).
 struct WorkspaceView: View {
     @ObservedObject var state: QryBaseAppState
     @State private var itemSearch: String = ""
     @State private var fieldSearch: String = ""
+    @State private var showFunctionsSection: Bool = true
+    @State private var showTablesSection: Bool = true
+    @State private var showViewsSection: Bool = true
     @State private var editingCell: StagedCellKey?
     @State private var editDraft: String = ""
     @FocusState private var isEditingCellFocused: Bool
@@ -59,27 +103,22 @@ struct WorkspaceView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            // ZONE 1: Top Single-Row Toolbar (40px, full-width env banner)
+            // Unified Single-Row Titlebar + Toolbar (42px inline with traffic lights, zero top gap)
             topToolbar
 
             Rectangle().fill(t.border).frame(height: 1)
 
             HStack(spacing: 0) {
-                // ZONE 2: Far-Left Slim Vertical DB Rail (46px)
-                databaseRail
-
-                Rectangle().fill(t.border).frame(width: 1)
-
-                // ZONE 3: Left Object Sidebar (220px, Items | Queries | History)
+                // Left Object Sidebar (Items | Queries | History) — no cluttered all-databases rail
                 if state.showLeftSidebar {
                     leftSidebar
                     Rectangle().fill(t.border).frame(width: 1)
                 }
 
-                // ZONE 4: Center Canvas
+                // Center Canvas (calm empty state on initial connect; tabs open on demand)
                 centerCanvas
 
-                // ZONE 5: Right Inspector Sidebar (220px, Details | Assistant)
+                // Right Inspector Sidebar (Details | Assistant)
                 if state.showRightInspector {
                     Rectangle().fill(t.border).frame(width: 1)
                     rightInspector
@@ -87,6 +126,7 @@ struct WorkspaceView: View {
             }
         }
         .background(t.canvas)
+        .ignoresSafeArea(.all, edges: .top)
         .frame(minWidth: 1120, minHeight: 680)
         .onChange(of: state.activeTable) { editingCell = nil }
         .onChange(of: state.activeTableSchema) { editingCell = nil }
@@ -103,137 +143,199 @@ struct WorkspaceView: View {
         .onChange(of: state.hiddenColumns) { editingCell = nil }
     }
 
-    // MARK: - Zone 1: Top Toolbar
-    private var topToolbar: some View {
-        HStack(spacing: 8) {
-            // Traffic-light breathing space on hiddenTitleBar
-            Spacer().frame(width: 66)
-
-            // Cluster 1: Sidebar & Safe Mode Selector
-            toolbarIcon("sidebar.left", help: "Toggle Left Sidebar (⌘0)") {
-                state.showLeftSidebar.toggle()
+    private var bannerTitleText: String {
+        let enginePart: String = {
+            let base = state.activeConnection?.engine.displayName ?? "DB"
+            let ver = state.serverVersion
+                .split(separator: " ")
+                .first
+                .map(String.init) ?? ""
+            if !ver.isEmpty && !ver.localizedCaseInsensitiveContains(base) {
+                return "\(base) \(ver)"
             }
+            return base
+        }()
+        var segments: [String] = [enginePart]
+        if state.sessionTlsActive {
+            segments.append("TLS")
+        }
+        if let name = state.activeConnection?.name, !name.isEmpty {
+            segments.append(name)
+        }
+        if !state.activeDatabase.isEmpty {
+            segments.append(state.activeDatabase)
+        }
+        return "\(env.label)  |  \(segments.joined(separator: " : "))"
+    }
 
-            Menu {
-                ForEach(SafeModeChoice.allCases, id: \.self) { level in
-                    Button {
-                        state.setActiveSafeMode(level)
-                    } label: {
-                        HStack {
-                            Text("Safe Mode: \(level.label)")
-                            if state.activeConnection?.safeMode == level.rawValue {
-                                Image(systemName: "checkmark")
+    private func toolbarPillGroup<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        HStack(spacing: 2) {
+            content()
+        }
+        .padding(.horizontal, 4)
+        .frame(height: 28)
+        .background(t.panel)
+        .overlay(
+            Capsule()
+                .stroke(t.border, lineWidth: 1)
+        )
+        .clipShape(Capsule())
+    }
+
+    // MARK: - Unified Titlebar + Toolbar (inline with macOS traffic lights)
+    private var topToolbar: some View {
+        ZStack {
+            TitlebarDragRegion()
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            HStack(spacing: 8) {
+                // Exact macOS traffic-light clearance inline inside the 42pt titlebar (zero gap above)
+                Spacer().frame(width: 68)
+
+                // Pill Group 1: Left Sidebar Toggle & Safe Mode
+                toolbarPillGroup {
+                    toolbarIcon("sidebar.left", help: "Toggle Left Sidebar (⌘0)") {
+                        state.showLeftSidebar.toggle()
+                    }
+                    Menu {
+                        ForEach(SafeModeChoice.allCases, id: \.self) { level in
+                            Button {
+                                state.setActiveSafeMode(level)
+                            } label: {
+                                HStack {
+                                    Text("Safe Mode: \(level.label)")
+                                    if state.activeConnection?.safeMode == level.rawValue {
+                                        Image(systemName: "checkmark")
+                                    }
+                                }
                             }
                         }
+                        if let active = state.activeConnection {
+                            Divider()
+                            Button("Connection Settings…") {
+                                state.editingConnection = active
+                                state.showCreateConnectionModal = true
+                            }
+                        }
+                    } label: {
+                        Image(systemName: "shield.lefthalf.filled")
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(state.activeConnection?.safeMode == "off" ? t.muted : env.accent)
+                            .frame(width: 24, height: 24)
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    .help("Safe Mode Level: \((state.activeConnection?.safeMode ?? "alert").uppercased())")
+                }
+
+                // Pill Group 2: Staged Actions (Discard / Preview SQL / Commit)
+                toolbarPillGroup {
+                    toolbarIcon("xmark.circle", disabled: state.pendingCount == 0, help: "Discard All Staged Changes (⇧⌘⌫)") {
+                        state.discardStagedChanges()
+                    }
+                    toolbarIcon("eye", disabled: state.pendingCount == 0, help: "Preview Staged SQL") {
+                        state.openCommitPreview()
+                    }
+                    Button {
+                        state.openCommitPreview()
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "checkmark.circle")
+                                .font(.system(size: 12.5))
+                            if state.pendingCount > 0 {
+                                Text("\(state.pendingCount)")
+                                    .font(.system(size: 10, weight: .bold).monospacedDigit())
+                            }
+                        }
+                        .foregroundStyle(state.pendingCount > 0 ? env.accent : t.nullText)
+                        .padding(.horizontal, state.pendingCount > 0 ? 5 : 0)
+                        .frame(minWidth: 24)
+                        .frame(height: 24)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(state.pendingCount == 0)
+                    .help("Commit Staged Changes (⌘S)")
+                }
+
+                // Pill Group 3: Connection Manager / Open Database (⌘K) / SQL Tab
+                toolbarPillGroup {
+                    toolbarIcon("powerplug", help: "Connection Manager (⇧⌘K)") {
+                        state.closeActiveSession()
+                    }
+                    toolbarIcon("cylinder.split.1x2", help: "Open Database (⌘K)") {
+                        state.loadDatabasesIfNeeded()
+                        state.showOpenDatabaseModal = true
+                    }
+                    Button("SQL") { state.openSqlTab() }
+                        .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+                        .foregroundStyle(t.text)
+                        .padding(.horizontal, 6)
+                        .frame(height: 22)
+                        .buttonStyle(.plain)
+                        .help("New SQL Query Tab (⌘E)")
+                }
+
+                // Center Full-Width Rounded Environment Pill Banner (left-aligned crisp mono)
+                HStack(spacing: 6) {
+                    Text(bannerTitleText)
+                        .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Spacer(minLength: 4)
+                }
+                .padding(.horizontal, 12)
+                .frame(maxWidth: .infinity)
+                .frame(height: 28)
+                .background(env.bannerBackground)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .stroke(env.bannerBorder, lineWidth: 1)
+                )
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .onTapGesture(count: 2) {
+                    state.loadDatabasesIfNeeded()
+                    state.showOpenDatabaseModal = true
+                }
+                .help("Double-click to switch database (⌘K)")
+
+                // Pill Group 4: Reload / Theme / Open Anything (⌘P)
+                toolbarPillGroup {
+                    toolbarIcon("arrow.clockwise", help: "Reload Schema & Active Table") {
+                        state.refreshSchema()
+                        if isTableDataTab, let tbl = state.activeTable {
+                            state.loadTableData(tbl, schema: state.activeTableSchema)
+                        }
+                    }
+                    toolbarIcon(state.isDarkMode ? "sun.max" : "moon", help: "Toggle Dark / Light Theme (⇧⌘L)") {
+                        state.isDarkMode.toggle()
+                    }
+                    toolbarIcon("command", help: "Open Anything (⌘P)") {
+                        state.showOpenAnythingModal = true
                     }
                 }
-                if let active = state.activeConnection {
-                    Divider()
-                    Button("Connection Settings…") {
-                        state.editingConnection = active
-                        state.showCreateConnectionModal = true
+
+                // Pill Group 5: Cloud/Self-Host & Right Inspector Toggle
+                toolbarPillGroup {
+                    toolbarIcon("cloud", help: "QryBase Cloud / Self-Host Server") {
+                        state.showSelfHostModal = true
+                    }
+                    toolbarIcon("sidebar.right", help: "Toggle Right Inspector") {
+                        state.showRightInspector.toggle()
                     }
                 }
-            } label: {
-                Image(systemName: "shield.lefthalf.filled")
-                    .font(.system(size: 13))
-                    .foregroundStyle(state.activeConnection?.safeMode == "off" ? t.muted : env.accent)
-                    .frame(width: 24, height: 24)
             }
-            .menuStyle(.borderlessButton)
-            .fixedSize()
-            .help("Safe Mode Level: \((state.activeConnection?.safeMode ?? "alert").uppercased())")
-
-            // Cluster 2: Staged Actions (Undo / Redo / Discard / Preview SQL / Commit)
-            toolbarIcon("arrow.uturn.backward", disabled: !state.canUndo, help: "Undo Staged Change (⌥⌘Z)") {
-                state.undoStagedChange()
-            }
-            toolbarIcon("arrow.uturn.forward", disabled: !state.canRedo, help: "Redo Staged Change (⇧⌥⌘Z)") {
-                state.redoStagedChange()
-            }
-            toolbarIcon("xmark.circle", disabled: state.pendingCount == 0, help: "Discard All Staged Changes (⇧⌘⌫)") {
-                state.discardStagedChanges()
-            }
-            toolbarIcon("eye", disabled: state.pendingCount == 0, help: "Preview Staged SQL") {
-                state.openCommitPreview()
-            }
-            Button {
-                state.openCommitPreview()
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "checkmark.circle")
-                    if state.pendingCount > 0 {
-                        Text("\(state.pendingCount)")
-                            .font(.system(size: 10, weight: .bold).monospacedDigit())
-                    }
-                }
-                .foregroundStyle(state.pendingCount > 0 ? env.accent : t.muted)
-                .padding(.horizontal, 6)
-                .frame(height: 24)
-            }
-            .buttonStyle(.plain)
-            .disabled(state.pendingCount == 0)
-            .help("Commit Staged Changes (⌘S)")
-
-            // Cluster 3: Back to Connections / Open DB / New SQL
-            toolbarIcon("powerplug", help: "Connection Manager (⇧⌘K)") {
-                state.closeActiveSession()
-            }
-            toolbarIcon("cylinder.split.1x2", help: "Switch Database (⌘K)") {
-                state.showOpenDatabaseModal = true
-            }
-            Button("SQL") { state.openSqlTab() }
-                .font(.system(size: 10.5, weight: .bold, design: .monospaced))
-                .foregroundStyle(t.text)
-                .padding(.horizontal, 7)
-                .frame(height: 22)
-                .background(t.hover)
-                .overlay(RoundedRectangle(cornerRadius: 4).stroke(t.border, lineWidth: 1))
-                .cornerRadius(4)
-                .buttonStyle(.plain)
-                .help("New SQL Query Tab (⌘E)")
-
-            // Center Wide Solid Environment Banner
-            HStack {
-                Spacer(minLength: 4)
-                Text("\(env.label) | \(state.activeConnection?.engineBadge ?? "DB") : \(state.activeConnection?.name ?? "QryBase") : \(state.activeDatabase) : \(activeTab?.title ?? "")")
-                    .font(.system(size: 11.5, weight: .medium, design: .monospaced))
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
-                Spacer(minLength: 4)
-            }
-            .frame(maxWidth: .infinity)
-            .frame(height: 26)
-            .background(env.bannerBackground)
-            .overlay(RoundedRectangle(cornerRadius: 6).stroke(env.bannerBorder, lineWidth: 1))
-            .cornerRadius(6)
-
-            // Far-Right Utility Cluster
-            toolbarIcon("arrow.clockwise", help: "Reload Schema & Table") {
-                state.refreshSchema()
-                if isTableDataTab, let tbl = state.activeTable {
-                    state.loadTableData(tbl, schema: state.activeTableSchema)
-                }
-            }
-            toolbarIcon(state.isDarkMode ? "sun.max" : "moon", help: "Toggle Dark / Light Theme (⇧⌘L)") {
-                state.isDarkMode.toggle()
-            }
-            toolbarIcon("command", help: "Open Anything (⌘P)") {
-                state.showOpenAnythingModal = true
-            }
-            toolbarIcon("sidebar.right", help: "Toggle Right Inspector") {
-                state.showRightInspector.toggle()
-            }
+            .padding(.horizontal, 10)
         }
-        .padding(.horizontal, 10)
-        .frame(height: 40)
+        .frame(height: 42)
         .background(t.toolbar)
     }
 
     private func toolbarIcon(_ systemName: String, disabled: Bool = false, help: String = "", action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: systemName)
-                .font(.system(size: 13))
+                .font(.system(size: 12.5))
                 .foregroundStyle(disabled ? t.nullText : t.text.opacity(0.88))
                 .frame(width: 24, height: 24)
         }
@@ -242,84 +344,56 @@ struct WorkspaceView: View {
         .help(help)
     }
 
-    // MARK: - Zone 2: Vertical DB Rail
-    private var databaseRail: some View {
-        VStack(spacing: 12) {
-            ScrollView(.vertical, showsIndicators: false) {
-                VStack(spacing: 10) {
-                    ForEach(state.databases, id: \.self) { db in
-                        Button {
-                            state.switchDatabase(db)
-                        } label: {
-                            VStack(spacing: 3) {
-                                Image(systemName: "cylinder.fill")
-                                    .font(.system(size: 17))
-                                    .foregroundStyle(db == state.activeDatabase ? env.accent : env.accent.opacity(0.45))
-                                Text(db)
-                                    .font(.system(size: 8.5))
-                                    .foregroundStyle(db == state.activeDatabase ? t.text : t.muted)
-                                    .lineLimit(1)
-                            }
-                            .frame(width: 40, height: 42)
-                            .background(db == state.activeDatabase ? t.hover : Color.clear)
-                            .cornerRadius(6)
-                        }
-                        .buttonStyle(.plain)
-                        .help("Switch to database \(db)")
-                    }
-                }
-            }
-            Spacer()
-            Button {
-                state.showSelfHostModal = true
-            } label: {
-                Image(systemName: "cloud")
-                    .font(.system(size: 13))
-                    .foregroundStyle(state.isSelfHosted ? QryBasePalette.brandEmerald : t.muted)
-            }
-            .buttonStyle(.plain)
-            .help("QryBase Cloud / Self-Host Server")
-            .padding(.bottom, 10)
-        }
-        .padding(.top, 10)
-        .frame(width: 46)
-        .frame(maxHeight: .infinity)
-        .background(t.rail)
-    }
-
-    // MARK: - Zone 3: Left Sidebar (Items | Queries | History)
+    // MARK: - Left Sidebar (Items | Queries | History)
     private var leftSidebar: some View {
         VStack(spacing: 0) {
-            // Segmented Header
-            HStack(spacing: 2) {
+            // Centered Pill Segmented Header
+            HStack(spacing: 4) {
                 ForEach(LeftSidebarTab.allCases, id: \.self) { tab in
                     Button(tab.rawValue) { state.leftTab = tab }
                         .font(.system(size: 11.5, weight: state.leftTab == tab ? .semibold : .regular))
                         .foregroundStyle(state.leftTab == tab ? t.text : t.muted)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 22)
-                        .background(state.leftTab == tab ? t.border : Color.clear)
-                        .cornerRadius(5)
+                        .padding(.horizontal, 10)
+                        .frame(height: 24)
+                        .background(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .fill(state.leftTab == tab ? t.hover : Color.clear)
+                        )
                         .buttonStyle(.plain)
                 }
             }
-            .padding(6)
-
-            // Search input
-            HStack(spacing: 6) {
-                Image(systemName: "magnifyingglass")
-                    .font(.system(size: 11))
-                    .foregroundStyle(t.muted)
-                TextField("Search for item...", text: $itemSearch)
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(t.text)
-            }
+            .padding(.top, 8)
+            .padding(.bottom, 6)
             .padding(.horizontal, 8)
-            .frame(height: 24)
-            .background(t.canvas)
-            .overlay(RoundedRectangle(cornerRadius: 5).stroke(t.border, lineWidth: 1))
-            .cornerRadius(5)
+
+            // Pill Search Input + Filter icon
+            HStack(spacing: 6) {
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 11))
+                        .foregroundStyle(t.muted)
+                    TextField("Search for item...", text: $itemSearch)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(t.text)
+                }
+                .padding(.horizontal, 9)
+                .frame(height: 26)
+                .background(t.canvas)
+                .overlay(Capsule().stroke(t.border, lineWidth: 1))
+                .clipShape(Capsule())
+
+                Button {
+                    state.refreshSchema()
+                } label: {
+                    Image(systemName: "slider.horizontal.3")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(t.muted)
+                        .frame(width: 22, height: 22)
+                }
+                .buttonStyle(.plain)
+                .help("Refresh Objects")
+            }
             .padding(.horizontal, 8)
             .padding(.bottom, 8)
 
@@ -491,119 +565,32 @@ struct WorkspaceView: View {
             itemSearch.isEmpty || $0.name.localizedCaseInsensitiveContains(itemSearch)
         }
         return LazyVStack(alignment: .leading, spacing: 2) {
-            Text("⌄ Tables (\(tables.count))")
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(t.muted)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 4)
-
-            ForEach(tables) { tbl in
-                let isSelected = state.activeTable == tbl.name
-                    && (state.activeConnection?.engine != .postgres || state.activeTableSchema == tbl.schema)
-                let isExpanded = state.expandedTables.contains(tbl.name)
-
-                HStack(spacing: 4) {
-                    Button {
-                        if isExpanded {
-                            state.expandedTables.remove(tbl.name)
-                        } else {
-                            state.expandedTables.insert(tbl.name)
-                        }
-                    } label: {
-                        Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
-                            .font(.system(size: 9))
-                            .foregroundStyle(isSelected ? .white : t.muted)
-                            .frame(width: 14)
+            // Functions disclosure group (always visible cleanly like Image 1)
+            Button {
+                showFunctionsSection.toggle()
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: showFunctionsSection ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(t.muted)
+                        .frame(width: 12)
+                    Text("Functions")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(t.text.opacity(0.86))
+                    if !funcs.isEmpty {
+                        Text("(\(funcs.count))")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(t.muted)
                     }
-                    .buttonStyle(.plain)
-
-                    Image(systemName: "tablecells")
-                        .font(.system(size: 11))
-                        .foregroundStyle(isSelected ? .white : Color(hex: 0x60A5FA))
-
-                    Text(tbl.name)
-                        .font(.system(size: 12, weight: isSelected ? .semibold : .regular))
-                        .foregroundStyle(isSelected ? .white : t.text)
-                        .lineLimit(1)
-
                     Spacer()
                 }
-                .padding(.horizontal, 8)
-                .frame(height: 24)
-                .background(isSelected ? env.accent : Color.clear)
-                .cornerRadius(5)
-                .padding(.horizontal, 6)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
                 .contentShape(Rectangle())
-                .onTapGesture {
-                    state.openTableTab(tbl.name, schema: tbl.schema)
-                }
-
-                // Inline Expandable Columns + Golden PK Key + Right-Aligned Types
-                if isExpanded {
-                    ForEach(tbl.columns) { col in
-                        HStack(spacing: 5) {
-                            if col.is_primary_key {
-                                Image(systemName: "key.fill")
-                                    .font(.system(size: 9))
-                                    .foregroundStyle(Color(hex: 0xF59E0B))
-                                    .frame(width: 12)
-                            } else {
-                                Spacer().frame(width: 12)
-                            }
-                            Text(col.name)
-                                .font(.system(size: 11.5, design: .monospaced))
-                                .foregroundStyle(t.text.opacity(0.9))
-                                .lineLimit(1)
-                            Spacer()
-                            Text(col.data_type)
-                                .font(.system(size: 10.5, design: .monospaced))
-                                .foregroundStyle(t.muted)
-                                .lineLimit(1)
-                        }
-                        .padding(.leading, 26)
-                        .padding(.trailing, 10)
-                        .frame(height: 20)
-                    }
-                }
             }
+            .buttonStyle(.plain)
 
-            if !views.isEmpty {
-                Text("⌄ Views (\(views.count))")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(t.muted)
-                    .padding(.horizontal, 10)
-                    .padding(.top, 8)
-                    .padding(.bottom, 2)
-                ForEach(views) { v in
-                    let isSelected = state.activeTable == v.name
-                        && (state.activeConnection?.engine != .postgres || state.activeTableSchema == v.schema)
-                    HStack(spacing: 6) {
-                        Image(systemName: "eye")
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(isSelected ? .white : QryBasePalette.brandEmerald)
-                        Text(v.name)
-                            .font(.system(size: 12))
-                            .foregroundStyle(isSelected ? .white : t.text)
-                            .lineLimit(1)
-                        Spacer()
-                    }
-                    .padding(.horizontal, 12)
-                    .frame(height: 24)
-                    .background(isSelected ? env.accent : Color.clear)
-                    .cornerRadius(5)
-                    .padding(.horizontal, 6)
-                    .contentShape(Rectangle())
-                    .onTapGesture { state.openTableTab(v.name, schema: v.schema) }
-                }
-            }
-
-            if !funcs.isEmpty {
-                Text("⌄ Functions (\(funcs.count))")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(t.muted)
-                    .padding(.horizontal, 10)
-                    .padding(.top, 8)
-                    .padding(.bottom, 2)
+            if showFunctionsSection {
                 ForEach(funcs) { f in
                     HStack(spacing: 6) {
                         Image(systemName: "function")
@@ -615,59 +602,220 @@ struct WorkspaceView: View {
                             .lineLimit(1)
                         Spacer()
                     }
-                    .padding(.horizontal, 12)
+                    .padding(.horizontal, 18)
                     .frame(height: 22)
+                }
+            }
+
+            // Tables disclosure group
+            Button {
+                showTablesSection.toggle()
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: showTablesSection ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(t.muted)
+                        .frame(width: 12)
+                    Text("Tables")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(t.text.opacity(0.86))
+                    if !tables.isEmpty {
+                        Text("(\(tables.count))")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(t.muted)
+                    }
+                    Spacer()
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if showTablesSection {
+                ForEach(tables) { tbl in
+                    let isSelected = state.activeTable == tbl.name
+                        && (state.activeConnection?.engine.driverFamily != .postgres || state.activeTableSchema == tbl.schema)
+                    let isExpanded = state.expandedTables.contains(tbl.name)
+
+                    HStack(spacing: 4) {
+                        Button {
+                            if isExpanded {
+                                state.expandedTables.remove(tbl.name)
+                            } else {
+                                state.expandedTables.insert(tbl.name)
+                            }
+                        } label: {
+                            Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                                .font(.system(size: 9))
+                                .foregroundStyle(isSelected ? .white : t.muted)
+                                .frame(width: 14)
+                        }
+                        .buttonStyle(.plain)
+
+                        Image(systemName: "tablecells")
+                            .font(.system(size: 11))
+                            .foregroundStyle(isSelected ? .white : Color(hex: 0x60A5FA))
+
+                        Text(tbl.name)
+                            .font(.system(size: 12, weight: isSelected ? .semibold : .regular))
+                            .foregroundStyle(isSelected ? .white : t.text)
+                            .lineLimit(1)
+
+                        Spacer()
+                    }
+                    .padding(.horizontal, 8)
+                    .frame(height: 25)
+                    .background(isSelected ? env.accent : Color.clear)
+                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .padding(.horizontal, 6)
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        state.openTableTab(tbl.name, schema: tbl.schema)
+                    }
+
+                    // Inline Expandable Columns + Golden PK Key + Right-Aligned Types
+                    if isExpanded {
+                        ForEach(tbl.columns) { col in
+                            HStack(spacing: 5) {
+                                if col.is_primary_key {
+                                    Image(systemName: "key.fill")
+                                        .font(.system(size: 9))
+                                        .foregroundStyle(Color(hex: 0xF59E0B))
+                                        .frame(width: 12)
+                                } else {
+                                    Spacer().frame(width: 12)
+                                }
+                                Text(col.name)
+                                    .font(.system(size: 11.5, design: .monospaced))
+                                    .foregroundStyle(t.text.opacity(0.9))
+                                    .lineLimit(1)
+                                Spacer()
+                                Text(col.data_type)
+                                    .font(.system(size: 10.5, design: .monospaced))
+                                    .foregroundStyle(t.muted)
+                                    .lineLimit(1)
+                            }
+                            .padding(.leading, 26)
+                            .padding(.trailing, 10)
+                            .frame(height: 20)
+                        }
+                    }
+                }
+            }
+
+            if !views.isEmpty {
+                Button {
+                    showViewsSection.toggle()
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: showViewsSection ? "chevron.down" : "chevron.right")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(t.muted)
+                            .frame(width: 12)
+                        Text("Views (\(views.count))")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(t.text.opacity(0.86))
+                        Spacer()
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.top, 6)
+                    .padding(.bottom, 2)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                if showViewsSection {
+                    ForEach(views) { v in
+                        let isSelected = state.activeTable == v.name
+                            && (state.activeConnection?.engine.driverFamily != .postgres || state.activeTableSchema == v.schema)
+                        HStack(spacing: 6) {
+                            Image(systemName: "eye")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(isSelected ? .white : QryBasePalette.brandEmerald)
+                            Text(v.name)
+                                .font(.system(size: 12))
+                                .foregroundStyle(isSelected ? .white : t.text)
+                                .lineLimit(1)
+                            Spacer()
+                        }
+                        .padding(.horizontal, 12)
+                        .frame(height: 25)
+                        .background(isSelected ? env.accent : Color.clear)
+                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .padding(.horizontal, 6)
+                        .contentShape(Rectangle())
+                        .onTapGesture { state.openTableTab(v.name, schema: v.schema) }
+                    }
                 }
             }
         }
     }
 
-    // MARK: - Zone 4: Center Canvas
+    // MARK: - Center Canvas
     private var centerCanvas: some View {
         VStack(spacing: 0) {
-            // Tab Bar (30px) with Close buttons
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
-                    ForEach(state.tabs) { tab in
-                        let active = tab.id == activeTab?.id
-                        HStack(spacing: 6) {
-                            Text(tab.title)
-                                .font(.system(size: 11.5, weight: active ? .medium : .regular))
-                                .foregroundStyle(active ? t.text : t.muted)
-                            Button {
-                                state.closeTab(tab.id)
-                            } label: {
-                                Image(systemName: "xmark")
-                                    .font(.system(size: 8.5, weight: .semibold))
-                                    .foregroundStyle(t.muted)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                        .padding(.horizontal, 10)
-                        .frame(height: 22)
-                        .background(active ? t.border : t.panel)
-                        .cornerRadius(5)
-                        .onTapGesture {
-                            if case .tableData(let sc, let tbl) = tab.kind {
-                                state.openTableTab(tbl, schema: sc)
-                            } else {
-                                state.activeTabID = tab.id
-                            }
-                        }
-                    }
+            if state.tabs.isEmpty {
+                // Calm empty workspace canvas on initial connect (Image 1)
+                VStack(spacing: 14) {
+                    Spacer()
+                    EmptyCanvasEmblem(color: t.text)
+                    Text("Select a table or press ⌘E for SQL · ⌘K to open database")
+                        .font(.system(size: 12))
+                        .foregroundStyle(t.muted.opacity(0.75))
                     Spacer()
                 }
-                .padding(.horizontal, 10)
-            }
-            .frame(height: 30)
-            .background(t.toolbar)
-
-            Rectangle().fill(t.border).frame(height: 1)
-
-            if case .sqlEditor = activeTab?.kind {
-                sqlEditorSplitView
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(t.canvas)
             } else {
-                tableWorkspaceView
+                // Rounded Pill Tab Bar (32px) with Close buttons
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(state.tabs) { tab in
+                            let active = tab.id == activeTab?.id
+                            HStack(spacing: 6) {
+                                Text(tab.title)
+                                    .font(.system(size: 11.5, weight: active ? .medium : .regular))
+                                    .foregroundStyle(active ? t.text : t.muted)
+                                Button {
+                                    state.closeTab(tab.id)
+                                } label: {
+                                    Image(systemName: "xmark")
+                                        .font(.system(size: 8.5, weight: .semibold))
+                                        .foregroundStyle(t.muted)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            .padding(.horizontal, 10)
+                            .frame(height: 24)
+                            .background(active ? t.hover : t.panel)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                    .stroke(active ? t.border : Color.clear, lineWidth: 1)
+                            )
+                            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                            .onTapGesture {
+                                if case .tableData(let sc, let tbl) = tab.kind {
+                                    state.openTableTab(tbl, schema: sc)
+                                } else {
+                                    state.activeTabID = tab.id
+                                }
+                            }
+                        }
+                        Spacer()
+                    }
+                    .padding(.horizontal, 10)
+                }
+                .frame(height: 32)
+                .background(t.toolbar)
+
+                Rectangle().fill(t.border).frame(height: 1)
+
+                if case .sqlEditor = activeTab?.kind {
+                    sqlEditorSplitView
+                } else {
+                    tableWorkspaceView
+                }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1161,51 +1309,70 @@ struct WorkspaceView: View {
         }
     }
 
-    // MARK: - Zone 5: Right Inspector (Details | Assistant)
+    // MARK: - Right Inspector (Details | Assistant)
     private var rightInspector: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 2) {
+            HStack(spacing: 4) {
                 ForEach(RightInspectorTab.allCases, id: \.self) { tab in
                     Button(tab.rawValue) { state.rightTab = tab }
                         .font(.system(size: 11.5, weight: state.rightTab == tab ? .semibold : .regular))
                         .foregroundStyle(state.rightTab == tab ? t.text : t.muted)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 22)
-                        .background(state.rightTab == tab ? t.border : Color.clear)
-                        .cornerRadius(5)
+                        .padding(.horizontal, 12)
+                        .frame(height: 24)
+                        .background(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .fill(state.rightTab == tab ? t.hover : Color.clear)
+                        )
                         .buttonStyle(.plain)
                 }
             }
-            .padding(6)
+            .padding(.top, 8)
+            .padding(.bottom, 6)
+            .padding(.horizontal, 8)
 
             if state.rightTab == .details {
                 HStack(spacing: 6) {
-                    Image(systemName: "magnifyingglass")
-                        .font(.system(size: 11))
-                        .foregroundStyle(t.muted)
-                    TextField("Search for field...", text: $fieldSearch)
-                        .textFieldStyle(.plain)
+                    HStack(spacing: 6) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.system(size: 11))
+                            .foregroundStyle(t.muted)
+                        TextField("Search for field...", text: $fieldSearch)
+                            .textFieldStyle(.plain)
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(t.text)
+                    }
+                    .padding(.horizontal, 9)
+                    .frame(height: 26)
+                    .background(t.canvas)
+                    .overlay(Capsule().stroke(t.border, lineWidth: 1))
+                    .clipShape(Capsule())
+
+                    Image(systemName: "slider.horizontal.3")
                         .font(.system(size: 11.5))
-                        .foregroundStyle(t.text)
+                        .foregroundStyle(t.muted)
+                        .frame(width: 20, height: 20)
                 }
-                .padding(.horizontal, 8)
-                .frame(height: 24)
-                .background(t.canvas)
-                .overlay(RoundedRectangle(cornerRadius: 5).stroke(t.border, lineWidth: 1))
-                .cornerRadius(5)
                 .padding(.horizontal, 8)
                 .padding(.bottom, 8)
             }
 
-            ScrollView {
-                if state.rightTab == .details {
-                    detailsInspectorBody
-                } else {
-                    assistantInspectorBody
+            if state.rightTab == .details && displaySelectedRow == nil && (!isTableDataTab || state.tableInfo(named: state.activeTable)?.stats == nil) {
+                Spacer()
+                Text("No row selected")
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(t.muted)
+                Spacer()
+            } else {
+                ScrollView {
+                    if state.rightTab == .details {
+                        detailsInspectorBody
+                    } else {
+                        assistantInspectorBody
+                    }
                 }
             }
         }
-        .frame(width: 220)
+        .frame(width: 228)
         .background(t.panel)
     }
 

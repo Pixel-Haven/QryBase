@@ -6,6 +6,7 @@ use qb_core::{
     CellValue, ColumnInfo, ColumnMeta, ColumnType, ColumnarResultSet, DatabaseInfo, SafeModeLevel,
     SchemaInfo, TableInfo, TlsMode,
 };
+use qb_driver_mysql::MySqlDriver;
 use qb_driver_postgres::PostgresDriver;
 use qb_driver_redis::{RedisDriver, RespValue};
 use qb_driver_sqlite::SqliteDriver;
@@ -37,6 +38,7 @@ const MAX_OPEN_CURSORS: usize = 512;
 enum ActiveDriver {
     Sqlite(SqliteDriver),
     Postgres(PostgresDriver),
+    Mysql(MySqlDriver),
     Redis(RedisDriver),
 }
 
@@ -64,7 +66,7 @@ impl SessionState {
         match &self.driver {
             ActiveDriver::Sqlite(_) => "main".to_owned(),
             ActiveDriver::Postgres(_) => "public".to_owned(),
-            ActiveDriver::Redis(_) => self.database.clone(),
+            ActiveDriver::Mysql(_) | ActiveDriver::Redis(_) => self.database.clone(),
         }
     }
 
@@ -666,6 +668,86 @@ fn open_postgres_inner(
 /// # Safety
 /// Every non-null `*const c_char` argument must point to a valid NUL-terminated C string.
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn qb_mysql_open_tls(
+    host: *const c_char,
+    port: u16,
+    user: *const c_char,
+    password: *const c_char,
+    database: *const c_char,
+    tls_mode: *const c_char,
+    ca_pem_path: *const c_char,
+) -> u64 {
+    ffi_guard_u64(|| {
+        clear_last_error();
+        let mode = match parse_tls_mode(&c_str_to_rust(tls_mode)) {
+            Ok(m) => m,
+            Err(e) => {
+                set_last_error(e);
+                return 0;
+            }
+        };
+        let Some(rt) = runtime() else {
+            set_last_error("tokio runtime unavailable");
+            return 0;
+        };
+        let h = c_str_to_rust(host);
+        let u = c_str_to_rust(user);
+        let pw_raw = Zeroizing::new(c_str_to_rust(password));
+        let db = c_str_to_rust(database);
+        let ca_raw = c_str_to_rust(ca_pem_path);
+        let ca_opt = if ca_raw.trim().is_empty() {
+            None
+        } else {
+            Some(ca_raw.as_str())
+        };
+        let connect_res = {
+            let pw = if pw_raw.is_empty() {
+                None
+            } else {
+                Some(pw_raw.as_str())
+            };
+            rt.block_on(MySqlDriver::connect_tcp_with_tls(
+                &h,
+                port,
+                &u,
+                pw,
+                &db,
+                mode,
+                ca_opt.map(Path::new),
+            ))
+        };
+        drop(pw_raw);
+        let driver = match connect_res {
+            Ok(d) => d,
+            Err(e) => {
+                set_last_error(e.message());
+                return 0;
+            }
+        };
+        let handle = NEXT_HANDLE.fetch_add(1, Ordering::Relaxed);
+        let state = Arc::new(Mutex::new(SessionState {
+            dialect: SqlDialect::Mysql,
+            database: db.clone(),
+            active_schema: db,
+            active_table: String::new(),
+            read_only: false,
+            driver: ActiveDriver::Mysql(driver),
+            ledgers: BTreeMap::new(),
+            table_column_types: HashMap::new(),
+        }));
+        if let Ok(mut map) = sessions().lock() {
+            map.insert(handle, state);
+            handle
+        } else {
+            set_last_error("session lock poisoned");
+            0
+        }
+    })
+}
+
+/// # Safety
+/// Every non-null `*const c_char` argument must point to a valid NUL-terminated C string.
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn qb_redis_open(
     host: *const c_char,
     port: u16,
@@ -805,6 +887,10 @@ pub extern "C" fn qb_session_list_databases_json(handle: u64) -> *mut c_char {
                 Some(rt) => rt.block_on(d.list_databases()),
                 None => return json_err("internal", "tokio runtime unavailable"),
             },
+            ActiveDriver::Mysql(d) => match runtime() {
+                Some(rt) => rt.block_on(d.list_databases()),
+                None => return json_err("internal", "tokio runtime unavailable"),
+            },
             ActiveDriver::Redis(_) => Ok((0..16)
                 .map(|i| DatabaseInfo {
                     name: format!("db{i}"),
@@ -817,6 +903,89 @@ pub extern "C" fn qb_session_list_databases_json(handle: u64) -> *mut c_char {
             Ok(dbs) => json_ok(&dbs),
             Err(e) => json_err("query_failed", e.message()),
         }
+    })
+}
+
+/// # Safety
+/// Every non-null `*const c_char` argument must point to a valid NUL-terminated C string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn qb_session_create_database_json(
+    handle: u64,
+    name: *const c_char,
+    encoding: *const c_char,
+    collation: *const c_char,
+) -> *mut c_char {
+    ffi_guard_ptr(|| {
+        let db_name = c_str_to_rust(name);
+        let enc_raw = c_str_to_rust(encoding);
+        let col_raw = c_str_to_rust(collation);
+        let enc_opt = if enc_raw.trim().is_empty() {
+            None
+        } else {
+            Some(enc_raw.as_str())
+        };
+        let col_opt = if col_raw.trim().is_empty() {
+            None
+        } else {
+            Some(col_raw.as_str())
+        };
+        let Some(arc) = get_session(handle) else {
+            return json_err("not_found", "invalid session handle");
+        };
+        let Ok(sess) = arc.lock() else {
+            return json_err("internal", "session lock poisoned");
+        };
+        if sess.read_only {
+            return json_err(
+                "read_only",
+                "Cannot create database on a Read-Only connection",
+            );
+        }
+        let res = match &sess.driver {
+            ActiveDriver::Postgres(d) => match runtime() {
+                Some(rt) => rt.block_on(d.create_database(&db_name, enc_opt, col_opt)),
+                None => return json_err("internal", "tokio runtime unavailable"),
+            },
+            ActiveDriver::Mysql(d) => match runtime() {
+                Some(rt) => rt.block_on(d.create_database(&db_name, enc_opt, col_opt)),
+                None => return json_err("internal", "tokio runtime unavailable"),
+            },
+            ActiveDriver::Sqlite(_) => Err(qb_core::QbError::new(
+                qb_core::ErrorCode::UnsupportedFeature,
+                "SQLite uses one database per file; create a new SQLite file connection instead",
+            )),
+            ActiveDriver::Redis(_) => Err(qb_core::QbError::new(
+                qb_core::ErrorCode::UnsupportedFeature,
+                "Redis uses numbered logical databases (db0..db15)",
+            )),
+        };
+        match res {
+            Ok(()) => json_ok(&serde_json::json!({ "created": db_name.trim() })),
+            Err(e) => json_err("create_database_failed", e.message()),
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn qb_session_server_info_json(handle: u64) -> *mut c_char {
+    ffi_guard_ptr(|| {
+        let Some(arc) = get_session(handle) else {
+            return json_err("not_found", "invalid session handle");
+        };
+        let Ok(sess) = arc.lock() else {
+            return json_err("internal", "session lock poisoned");
+        };
+        let (server_version, tls_active) = match &sess.driver {
+            ActiveDriver::Postgres(d) => (d.server_version().to_owned(), d.tls_active()),
+            ActiveDriver::Mysql(d) => (d.server_version().to_owned(), d.tls_active()),
+            ActiveDriver::Sqlite(_) => ("SQLite 3".to_owned(), false),
+            ActiveDriver::Redis(_) => ("Redis".to_owned(), false),
+        };
+        json_ok(&serde_json::json!({
+            "server_version": server_version,
+            "tls_active": tls_active,
+            "database": sess.database,
+        }))
     })
 }
 
@@ -835,7 +1004,7 @@ pub extern "C" fn qb_session_list_schemas_json(handle: u64) -> *mut c_char {
                 Some(rt) => rt.block_on(d.list_schemas()),
                 None => return json_err("internal", "tokio runtime unavailable"),
             },
-            ActiveDriver::Redis(_) => Ok(vec![sess.database.clone()]),
+            ActiveDriver::Mysql(_) | ActiveDriver::Redis(_) => Ok(vec![sess.database.clone()]),
         };
         match res {
             Ok(schemas) => json_ok(&schemas),
@@ -864,6 +1033,14 @@ pub unsafe extern "C" fn qb_session_introspect_schema_json(
             ActiveDriver::Postgres(d) => match runtime() {
                 Some(rt) => rt.block_on(d.introspect_schema(if schema_name.is_empty() {
                     "public"
+                } else {
+                    &schema_name
+                })),
+                None => return json_err("internal", "tokio runtime unavailable"),
+            },
+            ActiveDriver::Mysql(d) => match runtime() {
+                Some(rt) => rt.block_on(d.introspect_schema(if schema_name.is_empty() {
+                    &sess.database
                 } else {
                     &schema_name
                 })),
@@ -1162,6 +1339,44 @@ pub unsafe extern "C" fn qb_session_execute_query_json(
                 }
             }
             ActiveDriver::Postgres(d) => match runtime() {
+                Some(rt) => {
+                    let stmts = split_statements(&sql_str, dialect);
+                    if stmts.is_empty() {
+                        Ok(ColumnarResultSet::new(Vec::new()))
+                    } else if stmts.len() == 1 {
+                        rt.block_on(d.execute_query(&stmts[0].text, limit))
+                    } else {
+                        let mut last_rs = ColumnarResultSet::new(Vec::new());
+                        let mut total_affected = 0u64;
+                        let mut total_ms = 0u64;
+                        let mut err_out = None;
+                        for stmt in &stmts {
+                            match rt.block_on(d.execute_query(&stmt.text, limit)) {
+                                Ok(rs) => {
+                                    total_affected += rs.affected_rows.unwrap_or(0);
+                                    total_ms += rs.execution_time_ms;
+                                    last_rs = rs;
+                                }
+                                Err(e) => {
+                                    err_out = Some(e);
+                                    break;
+                                }
+                            }
+                        }
+                        if let Some(e) = err_out {
+                            Err(e)
+                        } else {
+                            last_rs.execution_time_ms = total_ms;
+                            if last_rs.columns.is_empty() {
+                                last_rs.affected_rows = Some(total_affected);
+                            }
+                            Ok(last_rs)
+                        }
+                    }
+                }
+                None => return json_err("internal", "tokio runtime unavailable"),
+            },
+            ActiveDriver::Mysql(d) => match runtime() {
                 Some(rt) => {
                     let stmts = split_statements(&sql_str, dialect);
                     if stmts.is_empty() {
@@ -1901,6 +2116,10 @@ fn commit_staged_inner(
     let exec_res = match &mut sess.driver {
         ActiveDriver::Sqlite(d) => d.execute_transaction(&plan.statements),
         ActiveDriver::Postgres(d) => match runtime() {
+            Some(rt) => rt.block_on(d.execute_transaction(&plan.statements)),
+            None => return json_err("internal", "tokio runtime unavailable"),
+        },
+        ActiveDriver::Mysql(d) => match runtime() {
             Some(rt) => rt.block_on(d.execute_transaction(&plan.statements)),
             None => return json_err("internal", "tokio runtime unavailable"),
         },
