@@ -341,22 +341,106 @@
                 <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:4px;">
                   <h3 id="sub-current-plan" style="margin:0;">Local / Free</h3>
                   <span id="sub-current-status" class="badge">Active</span>
+                  <span id="sub-gateway-pill" class="badge badge-neutral mono">Swipe</span>
                 </div>
                 <p id="sub-current-detail" style="margin:6px 0 0;font-size:12.5px;color:var(--qb-muted);">
-                  Full native client included. Upgrade below to unlock managed encrypted sync and team libraries.
+                  Full native client included. Upgrade below with Swipe (USD or MVR) to unlock managed encrypted sync and team libraries.
                 </p>
               </div>
-              <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
                 <span id="pricing-profile-pill" class="badge mono"></span>
                 <div class="seg-group" role="tablist" aria-label="Subscription Billing Interval">
                   <button class="seg-btn" type="button" data-portal-billing="monthly">Monthly</button>
                   <button class="seg-btn active" type="button" data-portal-billing="annual">Annual <span class="save-tag">Save 20%</span></button>
                 </div>
+                <div class="seg-group" role="tablist" aria-label="Payment Currency">
+                  <button class="seg-btn active" type="button" data-portal-currency="USD">USD</button>
+                  <button class="seg-btn" type="button" data-portal-currency="MVR">MVR</button>
+                </div>
               </div>
             </div>
           </div>
 
+          <!-- SWIPE CHECKOUT PANEL (opens when user selects Pro or Team) -->
+          <div id="swipe-checkout-card" class="card" style="display:none;margin-bottom:16px;border-color:rgba(34,197,94,0.45);">
+            <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:12px;">
+              <div>
+                <div class="wb-field-label mono" style="color:var(--qb-emerald);">SWIPE CHECKOUT · DEFAULT PAYMENT ACCEPTANCE</div>
+                <h3 id="swipe-checkout-title" style="margin:4px 0 0;">Subscribe to QryBase Pro</h3>
+              </div>
+              <button id="swipe-checkout-close" class="btn btn-sm" type="button">Close</button>
+            </div>
+
+            <form id="swipe-checkout-form" style="display:flex;flex-direction:column;gap:12px;">
+              <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end;">
+                <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--qb-muted);min-width:140px;">
+                  <span>Payment Method</span>
+                  <select id="swipe-method-select" class="select">
+                    <option value="LINK">Swipe Payment Link</option>
+                    <option value="QR">Swipe QR / Short Code</option>
+                    <option value="CONTACT">Swipe Contact Request (VPA)</option>
+                  </select>
+                </label>
+
+                <label id="swipe-seats-wrap" style="display:none;flex-direction:column;gap:4px;font-size:12px;color:var(--qb-muted);width:100px;">
+                  <span>Seats</span>
+                  <input id="swipe-seats-input" class="input mono" type="number" min="1" max="500" value="1">
+                </label>
+
+                <label id="swipe-vpa-wrap" style="display:none;flex-direction:column;gap:4px;font-size:12px;color:var(--qb-muted);flex:1;min-width:min(220px, 100%);">
+                  <span>Your Swipe VPA</span>
+                  <input id="swipe-vpa-input" class="input mono" placeholder="username@swipe">
+                </label>
+
+                <div style="margin-left:auto;text-align:right;">
+                  <div style="font-size:11px;color:var(--qb-muted);" class="mono">TOTAL DUE</div>
+                  <div id="swipe-total-amount" style="font-size:18px;font-weight:700;" class="mono">$84.00 USD</div>
+                </div>
+              </div>
+
+              <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;">
+                <span id="swipe-checkout-hint" style="font-size:12px;color:var(--qb-muted);">
+                  Creates a verified Swipe Merchant payment request and unlocks Pro/Team features automatically upon completion.
+                </span>
+                <button id="swipe-checkout-submit" class="btn btn-primary" type="submit">Pay with Swipe</button>
+              </div>
+            </form>
+
+            <!-- LIVE PENDING / COMPLETED SWIPE PAYMENT PANEL -->
+            <div id="swipe-active-payment" style="display:none;margin-top:14px;padding-top:14px;border-top:1px solid var(--qb-border);">
+              <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;margin-bottom:10px;">
+                <div>
+                  <span id="swipe-pay-status-badge" class="badge badge-warn mono">PENDING</span>
+                  <span id="swipe-pay-ref-line" class="mono" style="margin-left:8px;font-size:12px;color:var(--qb-muted);"></span>
+                </div>
+                <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                  <a id="swipe-pay-open-link" class="btn btn-sm btn-primary" href="#" target="_blank" rel="noopener noreferrer" style="display:none;">Open Swipe Payment Portal ↗</a>
+                  <button id="swipe-pay-check-btn" class="btn btn-sm" type="button">Check Payment Status</button>
+                </div>
+              </div>
+              <div id="swipe-pay-qr-box" style="display:none;margin-top:10px;"></div>
+              <p id="swipe-pay-help-text" style="margin:6px 0 0;font-size:12.5px;color:var(--qb-muted);"></p>
+            </div>
+          </div>
+
           <div id="pricing-plans-grid" class="pricing-grid" style="grid-template-columns:repeat(auto-fit,minmax(230px,1fr));margin-bottom:16px;"></div>
+
+          <div id="billing-history-card" class="card" style="margin-bottom:16px;">
+            <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;">
+              <h3 style="margin:0;">Swipe Payment History</h3>
+              <button id="btn-refresh-billing" class="btn btn-sm" type="button">Refresh</button>
+            </div>
+            <div class="data-table-wrap">
+              <table class="qb-grid">
+                <thead>
+                  <tr><th>Date</th><th>Plan</th><th>Method</th><th>Reference</th><th>Amount</th><th>Status</th><th>Action</th></tr>
+                </thead>
+                <tbody id="billing-payments-tbody">
+                  <tr><td colspan="7" class="null">No Swipe payments yet.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
 
           <div class="card">
             <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;">
@@ -377,7 +461,7 @@
     </main>
   </div>
 
-  <script src="/site.js?v=11"></script>
-  <script src="/portal.js?v=11"></script>
+  <script src="/site.js?v=12"></script>
+  <script src="/portal.js?v=12"></script>
 </body>
 </html>

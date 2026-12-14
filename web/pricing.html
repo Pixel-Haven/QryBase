@@ -46,12 +46,19 @@
           Upgrade only if you want PixelHaven to host encrypted sync, team libraries, and share links, or self-host the server yourself for free.
         </p>
 
-        <div class="pricing-toggle-wrap">
+        <div class="pricing-toggle-wrap" style="display:flex;justify-content:center;gap:10px;flex-wrap:wrap;align-items:center;">
           <div class="seg-group" role="tablist" aria-label="Billing Interval">
             <button id="bill-monthly" class="seg-btn" type="button" data-billing="monthly">Monthly</button>
             <button id="bill-annual" class="seg-btn active" type="button" data-billing="annual">Annual <span class="save-tag">Save 20%</span></button>
           </div>
+          <div class="seg-group" role="tablist" aria-label="Currency">
+            <button class="seg-btn active" type="button" data-currency="USD">USD ($)</button>
+            <button class="seg-btn" type="button" data-currency="MVR">MVR</button>
+          </div>
         </div>
+        <p style="margin-top:10px;font-size:12.5px;color:var(--qb-muted);">
+          Payments powered by <strong>Swipe</strong> (<a href="https://swipe.mv" target="_blank" rel="noopener noreferrer">swipe.mv</a>) — pay via Payment Link, Swipe QR, or Swipe Contact VPA in USD or MVR.
+        </p>
       </div>
     </section>
 
@@ -86,12 +93,12 @@
             <span class="badge">Most Popular</span>
           </div>
           <div class="pricing-price">
-            <span class="amount" data-monthly="$9" data-annual="$7">$7</span>
+            <span class="amount" data-usd-monthly="$9" data-usd-annual="$7" data-mvr-monthly="MVR 139" data-mvr-annual="MVR 108">$7</span>
             <span class="period" data-monthly="/ month" data-annual="/ mo · billed annually">/ mo · billed annually</span>
           </div>
           <p class="pricing-desc">Managed end-to-end encrypted sync and advanced power tools across up to 3 devices.</p>
         </div>
-        <a class="btn btn-primary" data-plan-cta="pro" href="https://account.qrybase.dev/?plan=pro&amp;billing=annual" style="width:100%;">Get Started with Pro</a>
+        <a class="btn btn-primary" data-plan-cta="pro" href="https://account.qrybase.dev/?plan=pro&amp;billing=annual&amp;currency=USD" style="width:100%;">Pay with Swipe — Pro</a>
         <ul class="pricing-list">
           <li><strong>Everything in Local / Free</strong></li>
           <li>End-to-End Encrypted Cloud Sync (up to 3 devices)</li>
@@ -107,12 +114,12 @@
         <div class="pricing-head">
           <div class="pricing-tier">QryBase Team</div>
           <div class="pricing-price">
-            <span class="amount" data-monthly="$19" data-annual="$15">$15</span>
+            <span class="amount" data-usd-monthly="$19" data-usd-annual="$15" data-mvr-monthly="MVR 293" data-mvr-annual="MVR 231">$15</span>
             <span class="period" data-monthly="/ seat / month" data-annual="/ seat / mo · billed annually">/ seat / mo · billed annually</span>
           </div>
           <p class="pricing-desc">Zero-knowledge shared connections, queries, and seat controls for engineering teams.</p>
         </div>
-        <a class="btn" data-plan-cta="team" href="https://account.qrybase.dev/?plan=team&amp;billing=annual" style="width:100%;">Create a Team</a>
+        <a class="btn" data-plan-cta="team" href="https://account.qrybase.dev/?plan=team&amp;billing=annual&amp;currency=USD" style="width:100%;">Pay with Swipe — Team</a>
         <ul class="pricing-list">
           <li><strong>Everything in QryBase Pro</strong></li>
           <li>Shared E2EE Team Library (connections, folders &amp; SQL)</li>
@@ -277,23 +284,30 @@
     </div>
   </footer>
 
-  <script src="/site.js?v=11"></script>
+  <script src="/site.js?v=12"></script>
   <script>
     (function () {
-      const buttons = document.querySelectorAll("[data-billing]");
-      const amounts = document.querySelectorAll(".pricing-price .amount[data-monthly]");
+      let cadence = "annual";
+      let currency = "USD";
+      const billingBtns = document.querySelectorAll("[data-billing]");
+      const currencyBtns = document.querySelectorAll("[data-currency]");
+      const amounts = document.querySelectorAll(".pricing-price .amount[data-usd-monthly]");
       const periods = document.querySelectorAll(".pricing-price .period[data-monthly]");
       const planCtas = document.querySelectorAll("a[data-plan-cta]");
-      function setCadence(mode) {
-        buttons.forEach((b) => b.classList.toggle("active", b.dataset.billing === mode));
-        amounts.forEach((el) => { el.textContent = el.dataset[mode]; });
-        periods.forEach((el) => { el.textContent = el.dataset[mode]; });
+      function refreshPricing() {
+        billingBtns.forEach((b) => b.classList.toggle("active", b.dataset.billing === cadence));
+        currencyBtns.forEach((b) => b.classList.toggle("active", b.dataset.currency === currency));
+        const key = (currency === "MVR" ? "mvr" : "usd") + (cadence === "monthly" ? "Monthly" : "Annual");
+        amounts.forEach((el) => { el.textContent = el.dataset[key] || el.textContent; });
+        periods.forEach((el) => { el.textContent = el.dataset[cadence]; });
         planCtas.forEach((a) => {
           const plan = a.dataset.planCta;
-          a.href = `https://account.qrybase.dev/?plan=${encodeURIComponent(plan)}&billing=${encodeURIComponent(mode)}`;
+          a.href = `https://account.qrybase.dev/?plan=${encodeURIComponent(plan)}&billing=${encodeURIComponent(cadence)}&currency=${encodeURIComponent(currency)}`;
         });
       }
-      buttons.forEach((b) => b.addEventListener("click", () => setCadence(b.dataset.billing)));
+      billingBtns.forEach((b) => b.addEventListener("click", () => { cadence = b.dataset.billing; refreshPricing(); }));
+      currencyBtns.forEach((b) => b.addEventListener("click", () => { currency = b.dataset.currency; refreshPricing(); }));
+      refreshPricing();
     })();
   </script>
 </body>

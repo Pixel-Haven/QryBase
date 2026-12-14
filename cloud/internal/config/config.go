@@ -73,6 +73,16 @@ type Config struct {
 	CFAIModel            string
 	CFAIDailyUserLimit   int
 	CFAIDailyGlobalLimit int
+
+	// Swipe Merchants API (https://api.swipe.mv) default payment acceptance in PROFILE=saas.
+	// Strictly disabled and unmounted when PROFILE=selfhosted.
+	SwipeAPIBaseURL       string
+	SwipeTokenURL         string
+	SwipeClientID         string
+	SwipeClientSecret     string
+	SwipeWebhookSecret    string
+	SwipeMVRPerUSD        float64
+	SwipeAmountMinorUnits bool
 }
 
 // LoadFromEnv parses and validates runtime configuration from environment variables.
@@ -230,38 +240,68 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 		return Config{}, err
 	}
 
+	swipeMVRPerUSD := 15.42
+	if rawRate := get("SWIPE_MVR_PER_USD", ""); rawRate != "" {
+		parsedRate, rErr := strconv.ParseFloat(rawRate, 64)
+		if rErr != nil || parsedRate <= 0 || parsedRate > 1000 {
+			return Config{}, fmt.Errorf("invalid SWIPE_MVR_PER_USD %q", rawRate)
+		}
+		swipeMVRPerUSD = parsedRate
+	}
+	swipeAmountMinorUnits, err := parseBoolStrict("SWIPE_AMOUNT_MINOR_UNITS", get("SWIPE_AMOUNT_MINOR_UNITS", "false"))
+	if err != nil {
+		return Config{}, err
+	}
+	swipeAPIBase := get("SWIPE_API_BASE_URL", "https://api.swipe.mv")
+	swipeTokenURL := get("SWIPE_TOKEN_URL", "https://api.swipe.mv/oauth2/token")
+	if profile == ProfileSaas {
+		if u, uErr := url.Parse(swipeAPIBase); uErr != nil || u.Host == "" || (u.Scheme != "https" && !(u.Scheme == "http" && isLoopbackHost(u.Hostname()))) {
+			return Config{}, fmt.Errorf("invalid SWIPE_API_BASE_URL %q", swipeAPIBase)
+		}
+		if u, uErr := url.Parse(swipeTokenURL); uErr != nil || u.Host == "" || (u.Scheme != "https" && !(u.Scheme == "http" && isLoopbackHost(u.Hostname()))) {
+			return Config{}, fmt.Errorf("invalid SWIPE_TOKEN_URL %q", swipeTokenURL)
+		}
+	}
+
 	cfg := Config{
-		Profile:              profile,
-		ListenAddr:           get("LISTEN_ADDR", ":8080"),
-		DatabaseURL:          dbURL,
-		PublicAPIOrigin:      apiOrigin,
-		PublicShareOrigin:    shareOrigin,
-		PublicAccountOrigin:  accountOrigin,
-		SigningPrivateKey:    signingKey,
-		ClientIPMode:         ipMode,
-		ClientIPHeader:       clientIPHeader,
-		TrustedProxyCIDRs:    trustedCIDRs,
-		PasswordSync:         passwordSync,
-		HistorySync:          historySync,
-		SharesEnabled:        sharesEnabled,
-		ShareMaxLinks:        shareMaxLinks,
-		ShareMaxRows:         shareMaxRows,
-		RateLimitPerMinute:   rateLimit,
-		AccessTokenTTL:       15 * time.Minute,
-		RefreshTokenTTL:      30 * 24 * time.Hour,
-		StepUpWindow:         5 * time.Minute,
-		OIDCIssuerURL:        oidcIssuer,
-		OIDCClientID:         get("OIDC_CLIENT_ID", ""),
-		OIDCClientSecret:     get("OIDC_CLIENT_SECRET", ""),
-		OIDCAdminGroupIDs:    adminGroups,
-		AllowDevAuth:         allowDevAuth,
-		UpdateManifestURL:    updateManifestURL,
-		UpdateManifestFile:   updateManifestFile,
-		CFAIAccountID:        get("CF_AI_ACCOUNT_ID", ""),
-		CFAIAPIToken:         get("CF_AI_API_TOKEN", ""),
-		CFAIModel:            get("CF_AI_MODEL", "@cf/qwen/qwen2.5-coder-32b-instruct"),
-		CFAIDailyUserLimit:   cfAIDailyUserLimit,
-		CFAIDailyGlobalLimit: cfAIDailyGlobalLimit,
+		Profile:               profile,
+		ListenAddr:            get("LISTEN_ADDR", ":8080"),
+		DatabaseURL:           dbURL,
+		PublicAPIOrigin:       apiOrigin,
+		PublicShareOrigin:     shareOrigin,
+		PublicAccountOrigin:   accountOrigin,
+		SigningPrivateKey:     signingKey,
+		ClientIPMode:          ipMode,
+		ClientIPHeader:        clientIPHeader,
+		TrustedProxyCIDRs:     trustedCIDRs,
+		PasswordSync:          passwordSync,
+		HistorySync:           historySync,
+		SharesEnabled:         sharesEnabled,
+		ShareMaxLinks:         shareMaxLinks,
+		ShareMaxRows:          shareMaxRows,
+		RateLimitPerMinute:    rateLimit,
+		AccessTokenTTL:        15 * time.Minute,
+		RefreshTokenTTL:       30 * 24 * time.Hour,
+		StepUpWindow:          5 * time.Minute,
+		OIDCIssuerURL:         oidcIssuer,
+		OIDCClientID:          get("OIDC_CLIENT_ID", ""),
+		OIDCClientSecret:      get("OIDC_CLIENT_SECRET", ""),
+		OIDCAdminGroupIDs:     adminGroups,
+		AllowDevAuth:          allowDevAuth,
+		UpdateManifestURL:     updateManifestURL,
+		UpdateManifestFile:    updateManifestFile,
+		CFAIAccountID:         get("CF_AI_ACCOUNT_ID", ""),
+		CFAIAPIToken:          get("CF_AI_API_TOKEN", ""),
+		CFAIModel:             get("CF_AI_MODEL", "@cf/qwen/qwen2.5-coder-32b-instruct"),
+		CFAIDailyUserLimit:    cfAIDailyUserLimit,
+		CFAIDailyGlobalLimit:  cfAIDailyGlobalLimit,
+		SwipeAPIBaseURL:       swipeAPIBase,
+		SwipeTokenURL:         swipeTokenURL,
+		SwipeClientID:         get("SWIPE_CLIENT_ID", ""),
+		SwipeClientSecret:     get("SWIPE_CLIENT_SECRET", ""),
+		SwipeWebhookSecret:    get("SWIPE_WEBHOOK_SECRET", ""),
+		SwipeMVRPerUSD:        swipeMVRPerUSD,
+		SwipeAmountMinorUnits: swipeAmountMinorUnits,
 	}
 
 	loaded = true

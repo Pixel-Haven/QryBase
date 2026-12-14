@@ -23,6 +23,7 @@
   const STORAGE_PKCE_ORIGIN = "qb_portal_pkce_origin";
   const STORAGE_DESIRED_PLAN = "qb_portal_desired_plan";
   const STORAGE_DESIRED_BILLING = "qb_portal_desired_billing";
+  const STORAGE_DESIRED_CURRENCY = "qb_portal_desired_currency";
 
   const FEATURE_LABELS = {
     compare_sync: "Schema & Data Compare + Sync",
@@ -99,8 +100,15 @@
   let refreshInFlight = null;
   let lastPricingCatalog = null;
   let currentBillingCadence = "annual";
+  let currentBillingCurrency = "USD";
+  let currentMvrPerUsd = 15.42;
   let currentAccountEmail = "";
   let currentServerProfile = "saas";
+  let billingOverview = null;
+  let activeCheckoutPlan = null;
+  let activeSwipePayment = null;
+  let swipePollTimer = null;
+  let swipePollCount = 0;
 
   function formatUtcTimestamp(raw) {
     if (!raw) return "—";
@@ -373,8 +381,49 @@
     }
   }
 
+  function stopSwipePolling() {
+    if (swipePollTimer) {
+      clearInterval(swipePollTimer);
+      swipePollTimer = null;
+    }
+    swipePollCount = 0;
+  }
+
+  function formatMoney(amount, currency) {
+    const val = Number(amount || 0);
+    if (currency === "MVR") {
+      return `MVR ${val.toFixed(2)}`;
+    }
+    return `$${val.toFixed(2)} USD`;
+  }
+
+  function formatDisplayPrice(planId, cadence, currency) {
+    if (planId === "free") return "$0";
+    let usdMonth = 0;
+    if (planId === "pro") usdMonth = cadence === "monthly" ? 9 : 7;
+    else if (planId === "team") usdMonth = cadence === "monthly" ? 19 : 15;
+    if (currency === "MVR") {
+      return `MVR ${Math.round(usdMonth * currentMvrPerUsd)}`;
+    }
+    return `$${usdMonth}`;
+  }
+
+  function computeCheckoutTotal(planId, cadence, seats, currency) {
+    const s = planId === "team" ? Math.max(1, Math.min(500, parseInt(seats, 10) || 1)) : 1;
+    let usd = 0;
+    if (planId === "pro") usd = cadence === "monthly" ? 9 : 84;
+    else if (planId === "team") usd = (cadence === "monthly" ? 19 : 180) * s;
+    if (currency === "MVR") {
+      return Math.round(usd * currentMvrPerUsd * 100) / 100;
+    }
+    return Math.round(usd * 100) / 100;
+  }
+
   function inferCurrentPlanId() {
     if (currentServerProfile === "selfhosted") return "selfhosted";
+    if (billingOverview && billingOverview.subscription && billingOverview.subscription.status === "active") {
+      return billingOverview.subscription.plan_id || "free";
+    }
     if (unlockedFeatures.has("team_library") || unlockedFeatures.has("team_catalog")) return "team";
     if (unlockedFeatures.has("service_sync") || unlockedFeatures.has("compare_sync")) return "pro";
     return "free";
@@ -384,24 +433,323 @@
     const planEl = document.getElementById("sub-current-plan");
     const statusEl = document.getElementById("sub-current-status");
     const detailEl = document.getElementById("sub-current-detail");
+    const gwPill = document.getElementById("sub-gateway-pill");
+    const historyCard = document.getElementById("billing-history-card");
     if (!planEl || !statusEl || !detailEl) return;
+
     const planId = inferCurrentPlanId();
+    const sub = billingOverview && billingOverview.subscription;
+    if (gwPill) {
+      if (currentServerProfile === "selfhosted") {
+        gwPill.textContent = "Self-Hosted · No Billing";
+      } else if (billingOverview && billingOverview.checkout_ready) {
+        gwPill.textContent = billingOverview.environment === "sandbox" ? "Swipe Sandbox" : "Swipe · Live";
+      } else {
+        gwPill.textContent = "Swipe · Setup Pending";
+      }
+    }
+    if (historyCard) {
+      historyCard.style.display = currentServerProfile === "selfhosted" ? "none" : "block";
+    }
+
     if (planId === "selfhosted") {
       planEl.textContent = "Self-Hosted (Unlimited)";
       statusEl.textContent = "All Features Unlocked";
       detailEl.textContent = "Running on your own server under Apache-2.0 — unlimited devices and all 12 Pro & Team features enabled.";
     } else if (planId === "team") {
-      planEl.textContent = "QryBase Team";
+      planEl.textContent = `QryBase Team${sub && sub.seats > 1 ? ` (${sub.seats} seats)` : ""}`;
       statusEl.textContent = "Active";
-      detailEl.textContent = "Includes all Pro tools, Shared E2EE Team Libraries, Team Catalog publishing, and seat RBAC.";
+      const endNote = sub && sub.current_period_end ? ` Active through ${formatUtcTimestamp(sub.current_period_end).slice(0, 10)}.` : "";
+      detailEl.textContent = `Includes all Pro tools, Shared E2EE Team Libraries, Team Catalog publishing, and seat RBAC.${endNote}`;
     } else if (planId === "pro") {
       planEl.textContent = "QryBase Pro";
       statusEl.textContent = "Active";
-      detailEl.textContent = "Includes E2EE Cloud Sync (up to 3 devices), Compare & Sync, Data Rewind, Charts, Insights, and Share Links.";
+      const endNote = sub && sub.current_period_end ? ` Active through ${formatUtcTimestamp(sub.current_period_end).slice(0, 10)}.` : "";
+      detailEl.textContent = `Includes E2EE Cloud Sync (up to 3 devices), Compare & Sync, Data Rewind, Charts, Insights, and Share Links.${endNote}`;
     } else {
       planEl.textContent = "Local / Free";
       statusEl.textContent = "Active";
-      detailEl.textContent = "Full native client included forever. Upgrade below for managed encrypted cloud sync and team sharing.";
+      detailEl.textContent = "Full native client included forever. Pay with Swipe (USD or MVR) below to unlock managed encrypted sync and team sharing.";
+    }
+  }
+
+  function updateSwipeCheckoutPreview() {
+    if (!activeCheckoutPlan) return;
+    const titleEl = document.getElementById("swipe-checkout-title");
+    const seatsWrap = document.getElementById("swipe-seats-wrap");
+    const seatsInput = document.getElementById("swipe-seats-input");
+    const methodSelect = document.getElementById("swipe-method-select");
+    const vpaWrap = document.getElementById("swipe-vpa-wrap");
+    const totalEl = document.getElementById("swipe-total-amount");
+    const submitBtn = document.getElementById("swipe-checkout-submit");
+    const hintEl = document.getElementById("swipe-checkout-hint");
+    if (!titleEl || !totalEl) return;
+
+    const isTeam = activeCheckoutPlan === "team";
+    const cadenceLabel = currentBillingCadence === "monthly" ? "Monthly" : "Annual";
+    titleEl.textContent = `Subscribe to ${isTeam ? "QryBase Team" : "QryBase Pro"} (${cadenceLabel})`;
+    if (seatsWrap) seatsWrap.style.display = isTeam ? "flex" : "none";
+    const method = methodSelect ? methodSelect.value : "LINK";
+    if (vpaWrap) vpaWrap.style.display = method === "CONTACT" ? "flex" : "none";
+
+    const seats = isTeam && seatsInput ? Math.max(1, parseInt(seatsInput.value, 10) || 1) : 1;
+    const total = computeCheckoutTotal(activeCheckoutPlan, currentBillingCadence, seats, currentBillingCurrency);
+    totalEl.textContent = formatMoney(total, currentBillingCurrency);
+
+    const ready = Boolean(billingOverview && billingOverview.checkout_ready);
+    if (submitBtn) {
+      submitBtn.textContent = `Pay ${formatMoney(total, currentBillingCurrency)} with Swipe`;
+      submitBtn.disabled = false;
+    }
+    if (hintEl) {
+      hintEl.textContent = ready
+        ? "Creates a verified Swipe Merchant payment request (USD or MVR) and unlocks your subscription immediately upon confirmation."
+        : "Swipe is configured as the default payment processor. Add SWIPE_CLIENT_ID, SWIPE_CLIENT_SECRET, and SWIPE_WEBHOOK_SECRET on the server to process live checkouts.";
+    }
+  }
+
+  function openSwipeCheckout(planId) {
+    activeCheckoutPlan = planId;
+    const card = document.getElementById("swipe-checkout-card");
+    if (card) {
+      card.style.display = "block";
+      updateSwipeCheckoutPreview();
+      card.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+  }
+
+  function isSafeExternalURL(raw) {
+    if (!raw) return false;
+    try {
+      const u = new URL(raw);
+      return u.protocol === "https:" || (u.protocol === "http:" && (u.hostname === "127.0.0.1" || u.hostname === "localhost"));
+    } catch {
+      return false;
+    }
+  }
+
+  function renderActiveSwipePayment(payment) {
+    activeSwipePayment = payment;
+    const box = document.getElementById("swipe-active-payment");
+    const badge = document.getElementById("swipe-pay-status-badge");
+    const refLine = document.getElementById("swipe-pay-ref-line");
+    const openLink = document.getElementById("swipe-pay-open-link");
+    const qrBox = document.getElementById("swipe-pay-qr-box");
+    const helpText = document.getElementById("swipe-pay-help-text");
+    if (!box || !badge || !refLine || !openLink || !qrBox || !helpText) return;
+
+    if (!payment) {
+      box.style.display = "none";
+      stopSwipePolling();
+      return;
+    }
+
+    box.style.display = "block";
+    badge.textContent = payment.status || "PENDING";
+    badge.className = payment.status === "COMPLETED"
+      ? "badge mono"
+      : (payment.status === "EXPIRED" || payment.status === "CANCELLED" ? "badge badge-danger mono" : "badge badge-warn mono");
+
+    const refParts = [];
+    if (payment.reference) refParts.push(`Ref: ${payment.reference}`);
+    if (payment.short_code) refParts.push(`Short Code: ${payment.short_code}`);
+    refParts.push(formatMoney(payment.amount, payment.currency));
+    refLine.textContent = refParts.join(" · ");
+
+    if (payment.payment_url && isSafeExternalURL(payment.payment_url) && payment.status === "PENDING") {
+      openLink.href = payment.payment_url;
+      openLink.style.display = "inline-flex";
+    } else {
+      openLink.style.display = "none";
+      openLink.href = "#";
+    }
+
+    qrBox.innerHTML = "";
+    if (payment.payment_type === "QR" && payment.status === "PENDING") {
+      qrBox.style.display = "block";
+      const wrap = document.createElement("div");
+      wrap.style.display = "flex";
+      wrap.style.flexDirection = "column";
+      wrap.style.gap = "8px";
+      if (payment.qr_data && (/^iVBORw0KGgo/.test(payment.qr_data) || /^\/9j\//.test(payment.qr_data))) {
+        const img = document.createElement("img");
+        img.alt = "Swipe Payment QR Code";
+        img.style.maxWidth = "220px";
+        img.style.borderRadius = "8px";
+        img.style.background = "#FFFFFF";
+        img.style.padding = "8px";
+        const mime = payment.qr_data.startsWith("/9j/") ? "image/jpeg" : "image/png";
+        img.src = `data:${mime};base64,${payment.qr_data}`;
+        wrap.appendChild(img);
+      } else if (payment.qr_data) {
+        const pre = document.createElement("pre");
+        pre.className = "code-box mono";
+        pre.style.fontSize = "11px";
+        pre.style.maxHeight = "92px";
+        pre.textContent = payment.qr_data;
+        wrap.appendChild(pre);
+      }
+      qrBox.appendChild(wrap);
+    } else {
+      qrBox.style.display = "none";
+    }
+
+    if (payment.status === "COMPLETED") {
+      helpText.textContent = "Payment confirmed by Swipe! Your subscription and entitlements are active immediately.";
+      stopSwipePolling();
+    } else if (payment.status === "EXPIRED" || payment.status === "CANCELLED") {
+      helpText.textContent = `This Swipe payment is ${payment.status.toLowerCase()}. Create a fresh payment request above to try again.`;
+      stopSwipePolling();
+    } else if (payment.payment_type === "CONTACT") {
+      helpText.textContent = `Payment request sent to ${payment.recipient_vpa || "your Swipe VPA"}. Approve it inside your Swipe app — checking automatically every few seconds…`;
+    } else if (payment.payment_type === "QR") {
+      helpText.textContent = `Scan or enter Short Code ${payment.short_code || "(see above)"} inside the Swipe app — checking automatically every few seconds…`;
+    } else {
+      helpText.textContent = "Click Open Swipe Payment Portal above to complete payment in Swipe — checking automatically every few seconds…";
+    }
+  }
+
+  async function pollSwipePaymentStatus(paymentID, silent = false) {
+    if (!paymentID || !isSignedIn) return;
+    const myAuthSeq = authSessionSeq;
+    let reqOrigin;
+    try {
+      reqOrigin = getOrigin();
+    } catch {
+      return;
+    }
+    try {
+      const { data } = await apiFetch(`/v2/billing/payments/${encodeURIComponent(paymentID)}`, {
+        originOverride: reqOrigin,
+      });
+      if (myAuthSeq !== authSessionSeq || !data) return;
+      if (data.payment) {
+        renderActiveSwipePayment(data.payment);
+      }
+      if (data.subscription && billingOverview) {
+        billingOverview.subscription = data.subscription;
+        if (Array.isArray(data.subscription.features) && currentServerProfile !== "selfhosted") {
+          unlockedFeatures = new Set(data.subscription.features);
+          renderFeatureGrid();
+        }
+        renderPricing(lastPricingCatalog);
+      }
+      if (data.payment && data.payment.status === "COMPLETED") {
+        stopSwipePolling();
+        showBanner(`Swipe payment confirmed! ${data.subscription && data.subscription.plan_id === "team" ? "QryBase Team" : "QryBase Pro"} is now active.`, "ok");
+        await loadBillingOverview();
+      } else if (!silent && data.payment) {
+        showBanner(`Swipe payment status: ${data.payment.status}.`, "ok");
+      }
+    } catch (err) {
+      if (!silent && myAuthSeq === authSessionSeq) {
+        showBanner(`Status check failed: ${err.message}`, "error");
+      }
+    }
+  }
+
+  function startSwipePolling(paymentID) {
+    stopSwipePolling();
+    if (!paymentID) return;
+    swipePollCount = 0;
+    swipePollTimer = setInterval(() => {
+      swipePollCount += 1;
+      if (!isSignedIn || swipePollCount > 120) {
+        stopSwipePolling();
+        return;
+      }
+      pollSwipePaymentStatus(paymentID, true);
+    }, 3500);
+  }
+
+  function renderBillingPayments(payments) {
+    const tbody = document.getElementById("billing-payments-tbody");
+    if (!tbody) return;
+    tbody.innerHTML = "";
+    if (!payments || payments.length === 0) {
+      tbody.innerHTML = `<tr><td colspan="7" class="null">No Swipe payments yet.</td></tr>`;
+      return;
+    }
+    for (const p of payments) {
+      const tr = document.createElement("tr");
+      const tdDate = document.createElement("td");
+      tdDate.className = "mono";
+      tdDate.textContent = formatUtcTimestamp(p.created_at).slice(0, 16);
+
+      const tdPlan = document.createElement("td");
+      tdPlan.textContent = `${p.plan_id === "team" ? "Team" : "Pro"} (${p.billing_interval})${p.seats > 1 ? ` ×${p.seats}` : ""}`;
+
+      const tdMethod = document.createElement("td");
+      tdMethod.className = "mono";
+      tdMethod.textContent = p.payment_type || "LINK";
+
+      const tdRef = document.createElement("td");
+      tdRef.className = "mono";
+      tdRef.textContent = p.reference || p.short_code || p.id.slice(0, 8);
+
+      const tdAmt = document.createElement("td");
+      tdAmt.className = "mono";
+      tdAmt.textContent = formatMoney(p.amount, p.currency);
+
+      const tdStatus = document.createElement("td");
+      const st = document.createElement("span");
+      st.className = p.status === "COMPLETED"
+        ? "badge mono"
+        : (p.status === "PENDING" ? "badge badge-warn mono" : "badge badge-danger mono");
+      st.textContent = p.status;
+      tdStatus.appendChild(st);
+
+      const tdAct = document.createElement("td");
+      if (p.status === "PENDING") {
+        const chk = document.createElement("button");
+        chk.type = "button";
+        chk.className = "btn btn-sm";
+        chk.textContent = "Check";
+        chk.addEventListener("click", () => {
+          openSwipeCheckout(p.plan_id);
+          renderActiveSwipePayment(p);
+          pollSwipePaymentStatus(p.id, false);
+        });
+        tdAct.appendChild(chk);
+      } else {
+        tdAct.className = "null";
+        tdAct.textContent = "—";
+      }
+
+      tr.append(tdDate, tdPlan, tdMethod, tdRef, tdAmt, tdStatus, tdAct);
+      tbody.appendChild(tr);
+    }
+  }
+
+  async function loadBillingOverview() {
+    if (!isSignedIn) return;
+    let origin;
+    try {
+      origin = getOrigin();
+    } catch {
+      return;
+    }
+    const myAuthSeq = authSessionSeq;
+    try {
+      const { data } = await apiFetch("/v2/billing/subscription", { originOverride: origin });
+      if (myAuthSeq !== authSessionSeq || !data) return;
+      billingOverview = data;
+      if (typeof data.mvr_per_usd === "number" && data.mvr_per_usd > 0) {
+        currentMvrPerUsd = data.mvr_per_usd;
+      }
+      if (data.subscription && Array.isArray(data.subscription.features) && currentServerProfile !== "selfhosted") {
+        unlockedFeatures = new Set(data.subscription.features);
+        renderFeatureGrid();
+      }
+      renderBillingPayments(data.payments || []);
+      renderPricing(lastPricingCatalog);
+      updateSwipeCheckoutPreview();
+    } catch (err) {
+      // 404/403 is expected on PROFILE=selfhosted where commercial billing is unmounted.
+      if (err && (err.status === 404 || err.status === 403)) {
+        billingOverview = null;
+        renderPricing(lastPricingCatalog);
+      }
     }
   }
 
@@ -416,7 +764,7 @@
     updateSubscriptionSummary();
     grid.innerHTML = "";
     const plans = data.plans || [];
-    if (plans.length === 0) {
+    if (plans.length === 0 || currentServerProfile === "selfhosted") {
       const div = document.createElement("div");
       div.className = "pricing-card featured";
       div.innerHTML = `<div class="pricing-head"><div class="pricing-tier">Self-Hosted Edition</div><div class="pricing-price"><span class="amount">$0</span><span class="period">Apache-2.0</span></div><p class="pricing-desc">Commercial billing is disabled in <code>PROFILE=selfhosted</code>. Unlimited devices and all 12 Pro &amp; Team features are unlocked automatically via your server's signing key.</p></div>`;
@@ -467,7 +815,7 @@
       priceWrap.className = "pricing-price";
       const amount = document.createElement("span");
       amount.className = "amount";
-      amount.textContent = currentBillingCadence === "monthly" ? meta.monthly : meta.annual;
+      amount.textContent = formatDisplayPrice(plan.id, currentBillingCadence, currentBillingCurrency);
       const period = document.createElement("span");
       period.className = "period";
       period.textContent = currentBillingCadence === "monthly" ? meta.periodMonthly : meta.periodAnnual;
@@ -482,35 +830,18 @@
       const cta = document.createElement("button");
       cta.type = "button";
       cta.style.width = "100%";
-      if (isCurrent) {
+      if (plan.id === "free") {
         cta.className = "btn";
-        cta.disabled = true;
-        cta.textContent = "Your Active Plan";
-      } else if (plan.id === "free") {
-        cta.className = "btn";
-        cta.textContent = "Included with Account";
+        cta.textContent = isCurrent ? "Your Active Plan" : "Included with Account";
         cta.disabled = true;
       } else {
         cta.className = isHighlighted ? "btn btn-primary" : "btn";
         const cadenceLabel = currentBillingCadence === "monthly" ? "Monthly" : "Annual";
-        cta.textContent = `Subscribe to ${plan.name} (${cadenceLabel})`;
+        cta.textContent = isCurrent
+          ? `Extend ${plan.name} with Swipe`
+          : `Pay with Swipe — ${plan.name} (${cadenceLabel})`;
         cta.addEventListener("click", () => {
-          const subject = encodeURIComponent(`QryBase ${plan.name} (${cadenceLabel}) Subscription Activation`);
-          const body = encodeURIComponent(
-            `Hi PixelHaven Billing,\n\nPlease activate ${plan.name} (${cadenceLabel}) for my QryBase account: ${currentAccountEmail || "(signed-in account)"}.\n`
-          );
-          showBanner(
-            `Self-serve Stripe checkout is being enabled for ${plan.name} (${cadenceLabel}). Need immediate activation for ${currentAccountEmail || "your account"}? Email billing@pixelhaven.mv or self-host qrybase-cloud free under Apache-2.0.`,
-            "ok"
-          );
-          const mailto = `mailto:billing@pixelhaven.mv?subject=${subject}&body=${body}`;
-          const link = document.createElement("a");
-          link.href = mailto;
-          link.textContent = " Request Activation via Email";
-          link.style.marginLeft = "8px";
-          link.style.textDecoration = "underline";
-          link.style.color = "inherit";
-          bannerEl.appendChild(link);
+          openSwipeCheckout(plan.id);
         });
       }
 
@@ -749,6 +1080,14 @@
     teamDetailSeq += 1;
     isSignedIn = false;
     unlockedFeatures = new Set();
+    billingOverview = null;
+    activeCheckoutPlan = null;
+    currentAccountEmail = "";
+    stopSwipePolling();
+    const swipeCard = document.getElementById("swipe-checkout-card");
+    if (swipeCard) swipeCard.style.display = "none";
+    renderActiveSwipePayment(null);
+    renderBillingPayments([]);
     document.getElementById("ov-email").textContent = "Not signed in";
     document.getElementById("ov-account-id").textContent = "Sign in via PKCE above to load profile.";
     document.getElementById("ov-profile").textContent = "—";
@@ -853,6 +1192,7 @@
       renderSyncScopes(syncRes.data || {}, syncRes.resp.headers.get("ETag") || "—");
       renderTeams((teamsRes.data && teamsRes.data.teams) || []);
       renderShares((sharesRes.data && sharesRes.data.shares) || [], limRes.data);
+      await loadBillingOverview();
     } catch (err) {
       if (myAuthSeq !== authSessionSeq || myLoadSeq !== loadDataSeq) return;
       if (err.status === 401) {
@@ -1493,19 +1833,128 @@
         b.classList.toggle("active", b.dataset.portalBilling === mode);
       });
       renderPricing(lastPricingCatalog);
+      updateSwipeCheckoutPreview();
     });
   });
+
+  document.querySelectorAll("[data-portal-currency]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const curr = btn.dataset.portalCurrency === "MVR" ? "MVR" : "USD";
+      currentBillingCurrency = curr;
+      sessionStorage.setItem(STORAGE_DESIRED_CURRENCY, curr);
+      document.querySelectorAll("[data-portal-currency]").forEach((b) => {
+        b.classList.toggle("active", b.dataset.portalCurrency === curr);
+      });
+      renderPricing(lastPricingCatalog);
+      updateSwipeCheckoutPreview();
+    });
+  });
+
+  const swipeCloseBtn = document.getElementById("swipe-checkout-close");
+  if (swipeCloseBtn) {
+    swipeCloseBtn.addEventListener("click", () => {
+      stopSwipePolling();
+      activeCheckoutPlan = null;
+      const card = document.getElementById("swipe-checkout-card");
+      if (card) card.style.display = "none";
+      renderActiveSwipePayment(null);
+    });
+  }
+
+  const swipeMethodSel = document.getElementById("swipe-method-select");
+  if (swipeMethodSel) {
+    swipeMethodSel.addEventListener("change", updateSwipeCheckoutPreview);
+  }
+  const swipeSeatsInp = document.getElementById("swipe-seats-input");
+  if (swipeSeatsInp) {
+    swipeSeatsInp.addEventListener("input", updateSwipeCheckoutPreview);
+  }
+  const swipeCheckBtn = document.getElementById("swipe-pay-check-btn");
+  if (swipeCheckBtn) {
+    swipeCheckBtn.addEventListener("click", () => {
+      if (activeSwipePayment && activeSwipePayment.id) {
+        pollSwipePaymentStatus(activeSwipePayment.id, false);
+      }
+    });
+  }
+  const refreshBillingBtn = document.getElementById("btn-refresh-billing");
+  if (refreshBillingBtn) {
+    refreshBillingBtn.addEventListener("click", () => {
+      loadBillingOverview();
+    });
+  }
+
+  const swipeForm = document.getElementById("swipe-checkout-form");
+  if (swipeForm) {
+    swipeForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      if (!activeCheckoutPlan) return;
+      const myAuthSeq = authSessionSeq;
+      let reqOrigin;
+      try {
+        reqOrigin = getOrigin();
+      } catch (err) {
+        showBanner(err.message, "error");
+        return;
+      }
+      const method = (document.getElementById("swipe-method-select") || {}).value || "LINK";
+      const seats = activeCheckoutPlan === "team"
+        ? Math.max(1, parseInt((document.getElementById("swipe-seats-input") || {}).value, 10) || 1)
+        : 1;
+      const vpa = ((document.getElementById("swipe-vpa-input") || {}).value || "").trim();
+      const submitBtn = document.getElementById("swipe-checkout-submit");
+      if (submitBtn) submitBtn.disabled = true;
+      try {
+        const body = {
+          plan_id: activeCheckoutPlan,
+          billing_interval: currentBillingCadence,
+          seats,
+          currency: currentBillingCurrency,
+          payment_type: method,
+        };
+        if (method === "CONTACT") {
+          body.recipient_vpa = vpa;
+        }
+        const { data } = await apiFetch("/v2/billing/checkout", {
+          method: "POST",
+          originOverride: reqOrigin,
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        });
+        if (myAuthSeq !== authSessionSeq) return;
+        if (data && data.payment) {
+          renderActiveSwipePayment(data.payment);
+          if (data.payment.status === "PENDING") {
+            startSwipePolling(data.payment.id);
+            showBanner(`Swipe payment created (${data.payment.reference || data.payment.short_code || "PENDING"}). Complete payment in Swipe to activate immediately.`, "ok");
+          } else if (data.payment.status === "COMPLETED") {
+            showBanner("Swipe payment completed and subscription activated!", "ok");
+          }
+          await loadBillingOverview();
+        }
+      } catch (err) {
+        if (myAuthSeq !== authSessionSeq) return;
+        showBanner(`Swipe checkout failed: ${err.message}`, "error");
+      } finally {
+        if (submitBtn) submitBtn.disabled = false;
+      }
+    });
+  }
 
   function capturePlanIntentFromURL() {
     const params = new URLSearchParams(window.location.search);
     const plan = (params.get("plan") || "").toLowerCase();
     const billing = (params.get("billing") || "").toLowerCase();
+    const currency = (params.get("currency") || "").toUpperCase();
     const tab = (params.get("tab") || "").toLowerCase();
     if (plan === "pro" || plan === "team" || plan === "free") {
       sessionStorage.setItem(STORAGE_DESIRED_PLAN, plan);
     }
     if (billing === "monthly" || billing === "annual") {
       sessionStorage.setItem(STORAGE_DESIRED_BILLING, billing);
+    }
+    if (currency === "USD" || currency === "MVR") {
+      sessionStorage.setItem(STORAGE_DESIRED_CURRENCY, currency);
     }
     const savedBilling = sessionStorage.getItem(STORAGE_DESIRED_BILLING);
     if (savedBilling === "monthly" || savedBilling === "annual") {
@@ -1514,12 +1963,19 @@
         b.classList.toggle("active", b.dataset.portalBilling === savedBilling);
       });
     }
+    const savedCurrency = sessionStorage.getItem(STORAGE_DESIRED_CURRENCY);
+    if (savedCurrency === "USD" || savedCurrency === "MVR") {
+      currentBillingCurrency = savedCurrency;
+      document.querySelectorAll("[data-portal-currency]").forEach((b) => {
+        b.classList.toggle("active", b.dataset.portalCurrency === savedCurrency);
+      });
+    }
     const savedPlan = sessionStorage.getItem(STORAGE_DESIRED_PLAN);
     const note = document.getElementById("signin-plan-note");
     if (note && (savedPlan === "pro" || savedPlan === "team")) {
       const label = savedPlan === "team" ? "QryBase Team" : "QryBase Pro";
       const cadence = currentBillingCadence === "monthly" ? "Monthly" : "Annual";
-      note.textContent = `Selected: ${label} (${cadence}) — sign in to continue`;
+      note.textContent = `Selected: ${label} (${cadence} · ${currentBillingCurrency} via Swipe) — sign in to continue`;
       note.style.display = "inline-flex";
     }
     return tab === "pricing" || savedPlan === "pro" || savedPlan === "team";
@@ -1534,6 +1990,10 @@
     await loadAllAuthenticatedData();
     if (isSignedIn && openPricingAfterAuth) {
       activatePane("pricing");
+      const savedPlan = sessionStorage.getItem(STORAGE_DESIRED_PLAN);
+      if ((savedPlan === "pro" || savedPlan === "team") && currentServerProfile !== "selfhosted") {
+        openSwipeCheckout(savedPlan);
+      }
     }
     if (pendingUntrustedOrigin) {
       showUntrustedOriginPrompt(pendingUntrustedOrigin);

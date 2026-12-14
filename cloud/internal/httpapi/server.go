@@ -42,6 +42,7 @@ type Server struct {
 	tokens       *auth.TokenService
 	audit        *audit.Logger
 	billing      billing.Provider
+	billingSvc   *billing.Service
 	identity     *identity.Service
 	oauth        *oauth.Service
 	devices      *devices.Service
@@ -68,8 +69,18 @@ func NewServer(cfg config.Config, pool *pgxpool.Pool, logger *slog.Logger) (*Ser
 	}
 
 	var billingProv billing.Provider = billing.DisabledProvider{}
+	var billingSvc *billing.Service
 	if cfg.BillingEnabled() {
-		billingProv = billing.SaasCatalogProvider{}
+		billingSvc = billing.NewService(pool, billing.SwipeConfig{
+			APIBaseURL:       cfg.SwipeAPIBaseURL,
+			TokenURL:         cfg.SwipeTokenURL,
+			ClientID:         cfg.SwipeClientID,
+			ClientSecret:     cfg.SwipeClientSecret,
+			WebhookSecret:    cfg.SwipeWebhookSecret,
+			MVRPerUSD:        cfg.SwipeMVRPerUSD,
+			AmountMinorUnits: cfg.SwipeAmountMinorUnits,
+		}, auditLog)
+		billingProv = billingSvc
 	}
 
 	idSvc := identity.New(pool, cfg, auditLog)
@@ -92,6 +103,7 @@ func NewServer(cfg config.Config, pool *pgxpool.Pool, logger *slog.Logger) (*Ser
 		tokens:       tokenSvc,
 		audit:        auditLog,
 		billing:      billingProv,
+		billingSvc:   billingSvc,
 		identity:     idSvc,
 		oauth:        oauthSvc,
 		devices:      devSvc,
@@ -136,6 +148,15 @@ func (s *Server) Handler() http.Handler {
 	// Mount self-hosted owner bootstrap redemption endpoint only in selfhosted profile.
 	if s.cfg.Profile == config.ProfileSelfhosted {
 		mux.HandleFunc("POST /bootstrap/redeem", s.handleBootstrapRedeem)
+	}
+
+	// Mount Swipe commercial payment & subscription endpoints ONLY in PROFILE=saas.
+	// Strictly unmounted in PROFILE=selfhosted to preserve air-gapped guarantees.
+	if s.cfg.BillingEnabled() && s.billingSvc != nil {
+		mux.HandleFunc("GET /v2/billing/subscription", s.handleGetBillingSubscription)
+		mux.HandleFunc("POST /v2/billing/checkout", s.handlePostBillingCheckout)
+		mux.HandleFunc("GET /v2/billing/payments/{paymentId}", s.handleGetBillingPaymentStatus)
+		mux.HandleFunc("POST /v2/webhooks/swipe", s.handlePostSwipeWebhook)
 	}
 
 	// Signed OTA software update manifest feed dispatched directly from this QryBase server.
@@ -1191,4 +1212,134 @@ func (s *Server) handlePostFreeAIComplete(w http.ResponseWriter, r *http.Request
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	WriteJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleGetBillingSubscription(w http.ResponseWriter, r *http.Request) {
+	p, ok := s.requireAuth(w, r)
+	if !ok {
+		return
+	}
+	if s.billingSvc == nil {
+		WriteProblem(w, http.StatusForbidden, "billing_disabled", "Forbidden", billing.ErrBillingDisabled.Error())
+		return
+	}
+	ov, err := s.billingSvc.GetSubscriptionOverview(r.Context(), p.AccountID)
+	if err != nil {
+		WriteProblem(w, http.StatusInternalServerError, "internal_error", "Internal Server Error", "failed to load subscription details")
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	WriteJSON(w, http.StatusOK, ov)
+}
+
+func (s *Server) handlePostBillingCheckout(w http.ResponseWriter, r *http.Request) {
+	p, ok := s.requireAuth(w, r)
+	if !ok {
+		return
+	}
+	if s.billingSvc == nil {
+		WriteProblem(w, http.StatusForbidden, "billing_disabled", "Forbidden", billing.ErrBillingDisabled.Error())
+		return
+	}
+	var req billing.CheckoutRequest
+	if _, ok := decodeJSONBody(w, r, 16*1024, &req); !ok {
+		return
+	}
+	email := ""
+	if prof, err := s.identity.GetProfile(r.Context(), p.AccountID); err == nil {
+		email = string(prof.Email)
+	}
+	res, err := s.billingSvc.CreateCheckout(r.Context(), p.AccountID, email, req, ExtractClientIP(r, s.cfg))
+	if err != nil {
+		writeBillingError(w, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	WriteJSON(w, http.StatusCreated, res)
+}
+
+func (s *Server) handleGetBillingPaymentStatus(w http.ResponseWriter, r *http.Request) {
+	p, ok := s.requireAuth(w, r)
+	if !ok {
+		return
+	}
+	if s.billingSvc == nil {
+		WriteProblem(w, http.StatusForbidden, "billing_disabled", "Forbidden", billing.ErrBillingDisabled.Error())
+		return
+	}
+	paymentID, err := uuid.Parse(strings.TrimSpace(r.PathValue("paymentId")))
+	if err != nil {
+		WriteProblem(w, http.StatusBadRequest, "invalid_request", "Bad Request", "invalid paymentId UUID")
+		return
+	}
+	res, err := s.billingSvc.ReconcilePaymentStatus(r.Context(), p.AccountID, paymentID, ExtractClientIP(r, s.cfg))
+	if err != nil {
+		writeBillingError(w, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	WriteJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handlePostSwipeWebhook(w http.ResponseWriter, r *http.Request) {
+	if s.billingSvc == nil {
+		WriteProblem(w, http.StatusNotFound, "not_found", "Not Found", "endpoint not found")
+		return
+	}
+	rawBody, err := io.ReadAll(io.LimitReader(r.Body, 256*1024+1))
+	if err != nil {
+		WriteProblem(w, http.StatusBadRequest, "invalid_request", "Bad Request", "failed to read webhook payload")
+		return
+	}
+	if len(rawBody) > 256*1024 {
+		WriteProblem(w, http.StatusRequestEntityTooLarge, "payload_too_large", "Payload Too Large", "webhook body too large")
+		return
+	}
+
+	webhookID := r.Header.Get("webhook-id")
+	webhookTimestamp := r.Header.Get("webhook-timestamp")
+	webhookSignature := r.Header.Get("webhook-signature")
+	eventHeader := r.Header.Get("X-Webhook-Event-Type")
+
+	activated, err := s.billingSvc.HandleSwipeWebhook(
+		r.Context(),
+		webhookID,
+		webhookTimestamp,
+		webhookSignature,
+		eventHeader,
+		rawBody,
+		ExtractClientIP(r, s.cfg),
+	)
+	if err != nil {
+		switch {
+		case errors.Is(err, billing.ErrWebhookNotConfigured):
+			WriteProblem(w, http.StatusServiceUnavailable, "webhook_not_configured", "Service Unavailable", err.Error())
+		case errors.Is(err, billing.ErrInvalidWebhookSignature), errors.Is(err, billing.ErrWebhookTimestampExpired):
+			WriteProblem(w, http.StatusUnauthorized, "invalid_webhook_signature", "Unauthorized", err.Error())
+		case errors.Is(err, billing.ErrAmountMismatch), errors.Is(err, billing.ErrInvalidCheckoutInput):
+			WriteProblem(w, http.StatusBadRequest, "invalid_webhook_payload", "Bad Request", err.Error())
+		default:
+			WriteProblem(w, http.StatusInternalServerError, "internal_error", "Internal Server Error", "failed to process Swipe webhook")
+		}
+		return
+	}
+	WriteJSON(w, http.StatusOK, map[string]any{
+		"status":    "ok",
+		"activated": activated,
+	})
+}
+
+func writeBillingError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, billing.ErrBillingDisabled):
+		WriteProblem(w, http.StatusForbidden, "billing_disabled", "Forbidden", err.Error())
+	case errors.Is(err, billing.ErrGatewayNotConfigured):
+		WriteProblem(w, http.StatusServiceUnavailable, "payment_gateway_not_configured", "Service Unavailable", err.Error())
+	case errors.Is(err, billing.ErrInvalidCheckoutInput), errors.Is(err, billing.ErrAmountMismatch):
+		WriteProblem(w, http.StatusBadRequest, "invalid_request", "Bad Request", err.Error())
+	case errors.Is(err, billing.ErrPaymentNotFound):
+		WriteProblem(w, http.StatusNotFound, "payment_not_found", "Not Found", err.Error())
+	default:
+		WriteProblem(w, http.StatusBadGateway, "payment_gateway_error", "Bad Gateway", err.Error())
+	}
 }

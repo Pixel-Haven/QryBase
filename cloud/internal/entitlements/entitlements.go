@@ -107,7 +107,10 @@ func (s *Service) IssueForDevice(
 		return api.EntitlementResponse{}, err
 	}
 
-	features, allowOffline := s.billing.ResolveEntitlements(offlineRequested)
+	features, allowOffline, err := s.billing.ResolveAccountEntitlements(ctx, accountID, offlineRequested)
+	if err != nil {
+		return api.EntitlementResponse{}, fmt.Errorf("resolve account entitlements: %w", err)
+	}
 	now := time.Now().UTC()
 	lease := MaxOnlineLease
 	if allowOffline {
