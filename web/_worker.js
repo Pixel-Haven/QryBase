@@ -43,6 +43,9 @@ export default {
       if (path === "/pricing" || path === "/pricing.html") {
         return Response.redirect("https://qrybase.dev/pricing", 302);
       }
+      if (path === "/donate" || path === "/donate.html") {
+        return Response.redirect(`https://qrybase.dev/donate${url.search}`, 302);
+      }
       if (path === "/index.html") {
         return Response.redirect("https://qrybase.dev/", 302);
       }
@@ -66,6 +69,9 @@ export default {
       if (path === "/pricing" || path === "/pricing.html") {
         return Response.redirect("https://qrybase.dev/pricing", 302);
       }
+      if (path === "/donate" || path === "/donate.html") {
+        return Response.redirect(`https://qrybase.dev/donate${url.search}`, 302);
+      }
       if (path === "/index.html") {
         return Response.redirect("https://qrybase.dev/", 302);
       }
@@ -88,6 +94,9 @@ export default {
       }
       if (path === "/pricing" || path === "/pricing.html") {
         return Response.redirect("https://qrybase.dev/pricing", 302);
+      }
+      if (path === "/donate" || path === "/donate.html") {
+        return Response.redirect(`https://qrybase.dev/donate${url.search}`, 302);
       }
       if (path === "/index.html") {
         return Response.redirect("https://qrybase.dev/", 302);

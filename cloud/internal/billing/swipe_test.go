@@ -178,3 +178,22 @@ func TestVerifyStandardWebhookSignature(t *testing.T) {
 		t.Fatalf("expected ErrWebhookTimestampExpired, got %v", err)
 	}
 }
+
+func TestValidateDonationInput(t *testing.T) {
+	amt, curr, pt, vpa, name, msg, err := ValidateDonationInput(DonationRequest{
+		Amount:        150.5,
+		Currency:      "mvr",
+		PaymentType:   "link",
+		SupporterName: "  Aisha  ",
+		Message:       "Love QryBase!",
+	})
+	if err != nil || amt != 150.5 || curr != SwipeCurrencyMVR || pt != SwipeTypeLink || vpa != "" || name != "Aisha" || msg != "Love QryBase!" {
+		t.Fatalf("unexpected valid donation output: amt=%v curr=%v pt=%v err=%v", amt, curr, pt, err)
+	}
+	if _, _, _, _, _, _, err := ValidateDonationInput(DonationRequest{Amount: 5, Currency: "MVR"}); !errors.Is(err, ErrInvalidCheckoutInput) {
+		t.Fatalf("expected MVR < 10 rejected, got %v", err)
+	}
+	if _, _, _, _, _, _, err := ValidateDonationInput(DonationRequest{Amount: 10, Currency: "USD", PaymentType: "CONTACT", RecipientVPA: "invalid"}); !errors.Is(err, ErrInvalidCheckoutInput) {
+		t.Fatalf("expected CONTACT without valid VPA rejected, got %v", err)
+	}
+}

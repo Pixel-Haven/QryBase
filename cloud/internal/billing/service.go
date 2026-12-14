@@ -450,11 +450,31 @@ func (s *Service) HandleSwipeWebhook(
 		&orderID, &accountID, &planID, &billingInterval, &seats, &currency, &expectedAmount, &currentStatus,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
-		// Payment not initiated by QryBase (e.g., manual POS/QR on same Swipe merchant account) — accept & ignore.
+		// Not a subscription checkout — check if it matches a one-time Swipe donation.
+		matched, completed, donationID, donErr := s.handleDonationWebhookTx(ctx, tx, webhookID, evt)
+		if donErr != nil {
+			return false, donErr
+		}
 		if err := tx.Commit(ctx); err != nil {
 			return false, err
 		}
-		return false, nil
+		if matched && completed && s.audit != nil {
+			_ = s.audit.Record(ctx, audit.Event{
+				Action:     "billing.donation.completed",
+				TargetType: "billing_donation",
+				TargetID:   donationID.String(),
+				Metadata: map[string]any{
+					"provider":         "swipe",
+					"via":              "webhook",
+					"webhook_id":       webhookID,
+					"transaction_code": evt.Data.TransactionCode,
+					"amount":           evt.Data.Amount,
+					"currency":         evt.Data.Currency,
+				},
+				IP: ip,
+			})
+		}
+		return completed, nil
 	}
 	if err != nil {
 		return false, err

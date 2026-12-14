@@ -150,12 +150,14 @@ func (s *Server) Handler() http.Handler {
 		mux.HandleFunc("POST /bootstrap/redeem", s.handleBootstrapRedeem)
 	}
 
-	// Mount Swipe commercial payment & subscription endpoints ONLY in PROFILE=saas.
+	// Mount Swipe commercial payment, one-time donation & subscription endpoints ONLY in PROFILE=saas.
 	// Strictly unmounted in PROFILE=selfhosted to preserve air-gapped guarantees.
 	if s.cfg.BillingEnabled() && s.billingSvc != nil {
 		mux.HandleFunc("GET /v2/billing/subscription", s.handleGetBillingSubscription)
 		mux.HandleFunc("POST /v2/billing/checkout", s.handlePostBillingCheckout)
 		mux.HandleFunc("GET /v2/billing/payments/{paymentId}", s.handleGetBillingPaymentStatus)
+		mux.HandleFunc("POST /v2/billing/donate", s.handlePostBillingDonate)
+		mux.HandleFunc("GET /v2/billing/donations/{donationId}", s.handleGetBillingDonationStatus)
 		mux.HandleFunc("POST /v2/webhooks/swipe", s.handlePostSwipeWebhook)
 	}
 
@@ -1273,6 +1275,43 @@ func (s *Server) handleGetBillingPaymentStatus(w http.ResponseWriter, r *http.Re
 		return
 	}
 	res, err := s.billingSvc.ReconcilePaymentStatus(r.Context(), p.AccountID, paymentID, ExtractClientIP(r, s.cfg))
+	if err != nil {
+		writeBillingError(w, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	WriteJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handlePostBillingDonate(w http.ResponseWriter, r *http.Request) {
+	if s.billingSvc == nil {
+		WriteProblem(w, http.StatusForbidden, "billing_disabled", "Forbidden", billing.ErrBillingDisabled.Error())
+		return
+	}
+	var req billing.DonationRequest
+	if _, ok := decodeJSONBody(w, r, 16*1024, &req); !ok {
+		return
+	}
+	res, err := s.billingSvc.CreateDonation(r.Context(), req, ExtractClientIP(r, s.cfg))
+	if err != nil {
+		writeBillingError(w, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	WriteJSON(w, http.StatusCreated, res)
+}
+
+func (s *Server) handleGetBillingDonationStatus(w http.ResponseWriter, r *http.Request) {
+	if s.billingSvc == nil {
+		WriteProblem(w, http.StatusForbidden, "billing_disabled", "Forbidden", billing.ErrBillingDisabled.Error())
+		return
+	}
+	donationID, err := uuid.Parse(strings.TrimSpace(r.PathValue("donationId")))
+	if err != nil {
+		WriteProblem(w, http.StatusBadRequest, "invalid_request", "Bad Request", "invalid donationId UUID")
+		return
+	}
+	res, err := s.billingSvc.ReconcileDonationStatus(r.Context(), donationID, ExtractClientIP(r, s.cfg))
 	if err != nil {
 		writeBillingError(w, err)
 		return

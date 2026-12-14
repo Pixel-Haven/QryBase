@@ -235,7 +235,9 @@ func applyCORS(w http.ResponseWriter, r *http.Request, cfg config.Config) bool {
 		cleanPath == "/healthz" ||
 		cleanPath == "/readyz"
 
-	if !isShareRoute && !isPortalRoute {
+	isDonateRoute := cleanPath == "/v2/billing/donate" || strings.HasPrefix(cleanPath, "/v2/billing/donations/")
+
+	if !isShareRoute && !isPortalRoute && !isDonateRoute {
 		return false
 	}
 
@@ -251,7 +253,15 @@ func applyCORS(w http.ResponseWriter, r *http.Request, cfg config.Config) bool {
 	apiOrigin := strings.TrimRight(cfg.PublicAPIOrigin, "/")
 
 	var allowed bool
-	if isShareRoute {
+	if isDonateRoute {
+		// Allow public one-time donation calls from the marketing site (qrybase.dev / www.qrybase.dev),
+		// account portal, or local dev previews.
+		allowed = origin != "" && (origin == "https://qrybase.dev" ||
+			origin == "https://www.qrybase.dev" ||
+			origin == accountOrigin ||
+			origin == apiOrigin ||
+			strings.HasSuffix(origin, ".qrybase-web.pages.dev"))
+	} else if isShareRoute {
 		allowed = origin != "" && (origin == shareOrigin ||
 			origin == accountOrigin ||
 			origin == apiOrigin)
@@ -261,7 +271,7 @@ func applyCORS(w http.ResponseWriter, r *http.Request, cfg config.Config) bool {
 
 	if allowed {
 		w.Header().Set("Access-Control-Allow-Origin", origin)
-		if isShareRoute {
+		if isShareRoute || isDonateRoute {
 			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
 			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, X-Share-Password")
 			w.Header().Set("Access-Control-Expose-Headers", "Retry-After")

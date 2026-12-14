@@ -1650,3 +1650,58 @@ body.portal-page:not(.portal-authed) .portal-main {
 @media (max-width: 640px) {
   .pricing-grid { grid-template-columns: 1fr; }
 }
+
+/* ================= Prominent Donate Button & Donate Page ================= */
+.btn-donate {
+  border-color: rgba(229, 72, 77, 0.45);
+  background: rgba(229, 72, 77, 0.12);
+  color: var(--qb-text-strong);
+  font-weight: 600;
+}
+
+.btn-donate:hover {
+  border-color: rgba(229, 72, 77, 0.78);
+  background: rgba(229, 72, 77, 0.22);
+  color: var(--qb-text-strong);
+}
+
+.btn-donate.active {
+  border-color: #E5484D;
+  background: #E5484D;
+  color: #FFFFFF;
+}
+
+.donate-card {
+  padding: 22px;
+  border-color: rgba(229, 72, 77, 0.35);
+}
+
+.donate-preset-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(96px, 1fr));
+  gap: 8px;
+}
+
+.donate-preset-btn {
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--qb-border);
+  background: var(--qb-canvas);
+  color: var(--qb-text-strong);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+
+.donate-preset-btn:hover {
+  border-color: var(--qb-emerald);
+  background: var(--qb-hover);
+}
+
+.donate-preset-btn.active {
+  border-color: var(--qb-emerald);
+  background: rgba(34, 197, 94, 0.16);
+  color: var(--qb-emerald);
+}
