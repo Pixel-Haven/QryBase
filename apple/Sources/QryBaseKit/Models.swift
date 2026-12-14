@@ -546,6 +546,7 @@ public enum AiProviderChoice: String, CaseIterable, Codable, Sendable {
     case openAI = "OpenAI"
     case gemini = "Google Gemini"
     case anthropic = "Claude (Anthropic)"
+    case cloudflare = "Cloudflare Workers AI"
     case ollama = "Ollama (Local)"
     case openAICompatible = "OpenAI-Compatible"
     case localOffline = "Local Schema Helper"
@@ -555,6 +556,7 @@ public enum AiProviderChoice: String, CaseIterable, Codable, Sendable {
         case .openAI: return "openai"
         case .gemini: return "gemini"
         case .anthropic: return "anthropic"
+        case .cloudflare: return "cloudflare"
         case .ollama: return "ollama"
         case .openAICompatible: return "openai_compatible"
         case .localOffline: return "local_offline"
@@ -570,6 +572,7 @@ public enum AiProviderChoice: String, CaseIterable, Codable, Sendable {
         case .openAI: return "openai"
         case .gemini: return "gemini"
         case .anthropic: return "anthropic"
+        case .cloudflare: return "cloudflare"
         case .ollama: return "ollama"
         case .openAICompatible: return "openai_compatible"
         case .localOffline: return nil
@@ -581,6 +584,7 @@ public enum AiProviderChoice: String, CaseIterable, Codable, Sendable {
         case .openAI: return "OpenAI"
         case .gemini: return "Gemini"
         case .anthropic: return "Claude"
+        case .cloudflare: return "Cloudflare AI"
         case .ollama: return "Ollama"
         case .openAICompatible: return "Custom API"
         case .localOffline: return "Offline"
@@ -592,6 +596,7 @@ public enum AiProviderChoice: String, CaseIterable, Codable, Sendable {
         case .openAI: return "sparkles"
         case .gemini: return "wand.and.stars"
         case .anthropic: return "brain.head.profile"
+        case .cloudflare: return "cloud"
         case .ollama: return "desktopcomputer"
         case .openAICompatible: return "network"
         case .localOffline: return "bolt.horizontal.circle"
@@ -605,7 +610,7 @@ public enum AiProviderChoice: String, CaseIterable, Codable, Sendable {
     }
 
     public var requiresCredential: Bool {
-        self == .openAI || self == .gemini || self == .anthropic
+        self == .openAI || self == .gemini || self == .anthropic || self == .cloudflare
     }
 
     public var defaultModel: String {
@@ -613,6 +618,7 @@ public enum AiProviderChoice: String, CaseIterable, Codable, Sendable {
         case .openAI: return "gpt-4.1-mini"
         case .gemini: return "gemini-2.5-flash"
         case .anthropic: return "claude-sonnet-4-6"
+        case .cloudflare: return "@cf/qwen/qwen2.5-coder-32b-instruct"
         case .ollama: return "qwen2.5-coder:7b"
         case .openAICompatible: return "openai/gpt-4.1-mini"
         case .localOffline: return "schema-local"
@@ -627,6 +633,16 @@ public enum AiProviderChoice: String, CaseIterable, Codable, Sendable {
             return ["gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash"]
         case .anthropic:
             return ["claude-sonnet-4-6", "claude-opus-4-6", "claude-haiku-4-5"]
+        case .cloudflare:
+            return [
+                "@cf/qwen/qwen2.5-coder-32b-instruct",
+                "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+                "@cf/meta/llama-4-scout-17b-16e-instruct",
+                "@cf/deepseek-ai/deepseek-r1-distill-qwen-32b",
+                "@cf/openai/gpt-oss-120b",
+                "@cf/openai/gpt-oss-20b",
+                "@cf/meta/llama-3.1-8b-instruct-fast",
+            ]
         case .ollama:
             return ["qwen2.5-coder:7b", "qwen2.5-coder:14b", "llama3.2", "deepseek-r1:8b"]
         case .openAICompatible:
@@ -641,6 +657,7 @@ public enum AiProviderChoice: String, CaseIterable, Codable, Sendable {
         case .openAI: return "https://api.openai.com"
         case .gemini: return "https://generativelanguage.googleapis.com"
         case .anthropic: return "https://api.anthropic.com"
+        case .cloudflare: return "https://api.cloudflare.com/client/v4"
         case .ollama: return "http://127.0.0.1:11434"
         case .openAICompatible: return "https://openrouter.ai/api/v1"
         case .localOffline: return ""
@@ -652,6 +669,7 @@ public enum AiProviderChoice: String, CaseIterable, Codable, Sendable {
         case .openAI: return "https://platform.openai.com/api-keys"
         case .gemini: return "https://aistudio.google.com/apikey"
         case .anthropic: return "https://console.anthropic.com/settings/keys"
+        case .cloudflare: return "https://dash.cloudflare.com/?to=/:account/ai/workers-ai"
         case .openAICompatible: return "https://openrouter.ai/keys"
         case .ollama, .localOffline: return nil
         }
@@ -686,6 +704,7 @@ public struct AiProviderSettings: Codable, Equatable, Sendable {
     public var authMode: AiAuthModeChoice
     public var oauthClientID: String
     public var googleProjectID: String
+    public var cloudflareAccountID: String
     public var oauthEmail: String?
     public var oauthExpiresAtUnix: UInt64?
 
@@ -695,6 +714,7 @@ public struct AiProviderSettings: Codable, Equatable, Sendable {
         authMode: AiAuthModeChoice = .apiKey,
         oauthClientID: String = "",
         googleProjectID: String = "",
+        cloudflareAccountID: String = "",
         oauthEmail: String? = nil,
         oauthExpiresAtUnix: UInt64? = nil
     ) {
@@ -703,8 +723,25 @@ public struct AiProviderSettings: Codable, Equatable, Sendable {
         self.authMode = authMode
         self.oauthClientID = oauthClientID
         self.googleProjectID = googleProjectID
+        self.cloudflareAccountID = cloudflareAccountID
         self.oauthEmail = oauthEmail
         self.oauthExpiresAtUnix = oauthExpiresAtUnix
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case model, baseURL, authMode, oauthClientID, googleProjectID, cloudflareAccountID, oauthEmail, oauthExpiresAtUnix
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.model = try c.decode(String.self, forKey: .model)
+        self.baseURL = try c.decode(String.self, forKey: .baseURL)
+        self.authMode = try c.decodeIfPresent(AiAuthModeChoice.self, forKey: .authMode) ?? .apiKey
+        self.oauthClientID = try c.decodeIfPresent(String.self, forKey: .oauthClientID) ?? ""
+        self.googleProjectID = try c.decodeIfPresent(String.self, forKey: .googleProjectID) ?? ""
+        self.cloudflareAccountID = try c.decodeIfPresent(String.self, forKey: .cloudflareAccountID) ?? ""
+        self.oauthEmail = try c.decodeIfPresent(String.self, forKey: .oauthEmail)
+        self.oauthExpiresAtUnix = try c.decodeIfPresent(UInt64.self, forKey: .oauthExpiresAtUnix)
     }
 
     public static func defaults(for provider: AiProviderChoice) -> AiProviderSettings {
@@ -2954,6 +2991,11 @@ public final class QryBaseAppState: ObservableObject {
             return !settings.baseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         case .anthropic:
             return !loadAiApiKey(for: .anthropic).isEmpty
+        case .cloudflare:
+            let hasAcct = !settings.cloudflareAccountID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                || settings.baseURL.contains("/ai/v1")
+                || settings.baseURL.contains("/workers-ai/v1")
+            return hasAcct && !loadAiApiKey(for: .cloudflare).isEmpty
         case .openAI, .gemini:
             if settings.authMode == .oauth {
                 return !loadAiOAuthAccessToken(for: provider).isEmpty
@@ -3074,6 +3116,12 @@ public final class QryBaseAppState: ObservableObject {
                 throw CoreError(code: "authentication_failed", message: "Add your Anthropic API key in AI Settings first.")
             }
             return ("api_key", key)
+        case .cloudflare:
+            let key = (apiKeyOverride ?? loadAiApiKey(for: .cloudflare)).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !key.isEmpty else {
+                throw CoreError(code: "authentication_failed", message: "Add your Cloudflare Workers AI API token and Account ID in AI Settings first.")
+            }
+            return ("api_key", key)
         case .openAI, .gemini:
             if settings.authMode == .oauth {
                 var accessToken = loadAiOAuthAccessToken(for: provider)
@@ -3143,6 +3191,7 @@ public final class QryBaseAppState: ObservableObject {
             )
             let trimmedBase = settings.baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
             let trimmedProj = settings.googleProjectID.trimmingCharacters(in: .whitespacesAndNewlines)
+            let trimmedCfAcct = settings.cloudflareAccountID.trimmingCharacters(in: .whitespacesAndNewlines)
             let modelName = settings.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 ? provider.defaultModel
                 : settings.model.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -3153,6 +3202,7 @@ public final class QryBaseAppState: ObservableObject {
                 baseURL: trimmedBase.isEmpty ? nil : trimmedBase,
                 credential: cred,
                 googleProjectID: trimmedProj.isEmpty ? nil : trimmedProj,
+                cloudflareAccountID: trimmedCfAcct.isEmpty ? nil : trimmedCfAcct,
                 privacyPolicy: "always",
                 userApprovedSession: true,
                 dialect: "postgres",
@@ -3296,6 +3346,7 @@ public final class QryBaseAppState: ObservableObject {
             let (authMode, cred) = try await resolveFreshAiCredentialAsync(provider: provider, settings: settings)
             let trimmedBase = settings.baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
             let trimmedProj = settings.googleProjectID.trimmingCharacters(in: .whitespacesAndNewlines)
+            let trimmedCfAcct = settings.cloudflareAccountID.trimmingCharacters(in: .whitespacesAndNewlines)
             let modelName = settings.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 ? provider.defaultModel
                 : settings.model.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -3307,6 +3358,7 @@ public final class QryBaseAppState: ObservableObject {
                 baseURL: trimmedBase.isEmpty ? nil : trimmedBase,
                 credential: cred,
                 googleProjectID: trimmedProj.isEmpty ? nil : trimmedProj,
+                cloudflareAccountID: trimmedCfAcct.isEmpty ? nil : trimmedCfAcct,
                 privacyPolicy: privacyPolicy,
                 userApprovedSession: approved,
                 dialect: dialect,

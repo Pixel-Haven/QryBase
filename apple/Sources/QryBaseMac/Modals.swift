@@ -2802,6 +2802,7 @@ struct AiSettingsSheet: View {
     @State private var oauthClientSecret: String = ""
     @State private var showOAuthSecret: Bool = false
     @State private var googleProjectID: String = ""
+    @State private var cloudflareAccountID: String = ""
     @State private var oauthEmail: String? = nil
 
     @State private var isTesting: Bool = false
@@ -2824,6 +2825,7 @@ struct AiSettingsSheet: View {
         oauthClientSecret = state.loadAiOAuthClientSecret(for: provider)
         showOAuthSecret = false
         googleProjectID = cfg.googleProjectID
+        cloudflareAccountID = cfg.cloudflareAccountID
         oauthEmail = cfg.oauthEmail
         feedback = ""
         feedbackIsError = false
@@ -2841,6 +2843,7 @@ struct AiSettingsSheet: View {
             authMode: selectedProvider.supportsOAuth ? authMode : .apiKey,
             oauthClientID: oauthClientID.trimmingCharacters(in: .whitespacesAndNewlines),
             googleProjectID: googleProjectID.trimmingCharacters(in: .whitespacesAndNewlines),
+            cloudflareAccountID: cloudflareAccountID.trimmingCharacters(in: .whitespacesAndNewlines),
             oauthEmail: oauthEmail,
             oauthExpiresAtUnix: existing.oauthExpiresAtUnix
         )
@@ -3028,7 +3031,7 @@ struct AiSettingsSheet: View {
             .padding(.vertical, 12)
             .background(t.panel)
         }
-        .frame(width: 740, height: 550)
+        .frame(width: 740, height: 590)
         .background(t.canvas)
         .onAppear {
             guard !didLoadInitial else { return }
@@ -3133,6 +3136,7 @@ struct AiSettingsSheet: View {
         case .openAI: return "API Key · ChatGPT Login"
         case .gemini: return "AI Studio · Google OAuth"
         case .anthropic: return "API Key Only"
+        case .cloudflare: return "Free Daily Tier · Edge"
         case .ollama: return "Free Local Models"
         case .openAICompatible: return "OpenRouter · Groq · Custom"
         case .localOffline: return "Zero Network Fallback"
@@ -3193,6 +3197,7 @@ struct AiSettingsSheet: View {
         case .openAI: return "GPT-4.1, GPT-5 & o4-mini via API key or official Sign in with ChatGPT"
         case .gemini: return "Gemini 2.5 Flash/Pro via free AI Studio key or Google Cloud OAuth"
         case .anthropic: return "Claude Sonnet 4.6, Opus 4.6 & Haiku 4.5 via official API key"
+        case .cloudflare: return "Free daily Workers AI quota (10,000 Neurons/day) · Qwen Coder, Llama 4 & DeepSeek"
         case .ollama: return "Run local open-weight SQL models on your Mac with zero cost"
         case .openAICompatible: return "Any OpenAI-compatible gateway (OpenRouter, Groq, DeepSeek, LM Studio)"
         case .localOffline: return "Deterministic local SQL templates from active table metadata"
@@ -3243,6 +3248,12 @@ struct AiSettingsSheet: View {
                     tint: Color(hex: 0xD97706),
                     text: "API Key Only — Anthropic prohibits third-party OAuth or Claude Pro/Max subscription login and may ban accounts that use it. QryBase strictly uses official Anthropic API keys."
                 )
+            } else if selectedProvider == .cloudflare {
+                infoNoticeBanner(
+                    icon: "cloud.bolt.fill",
+                    tint: t.emerald,
+                    text: "Free Daily Tier — Cloudflare Workers AI includes 10,000 free Neurons/day (no credit card required) plus long-context Qwen Coder, Llama 4 Scout, DeepSeek & GPT-OSS edge models."
+                )
             } else if selectedProvider == .openAI && authMode == .oauth {
                 infoNoticeBanner(
                     icon: "checkmark.seal",
@@ -3261,7 +3272,18 @@ struct AiSettingsSheet: View {
 
     @ViewBuilder
     private var apiKeyFieldsBody: some View {
-        aiRow(selectedProvider == .openAICompatible ? "API Key (Optional)" : "API Key") {
+        if selectedProvider == .cloudflare {
+            aiRow("Account ID") {
+                TextField("32-char Cloudflare Account ID", text: $cloudflareAccountID)
+                    .textFieldStyle(.plain)
+                    .multilineTextAlignment(.trailing)
+                    .font(.system(size: 12, design: .monospaced))
+                    .foregroundStyle(t.text)
+            }
+            Rectangle().fill(t.border).frame(height: 1)
+        }
+
+        aiRow(selectedProvider == .openAICompatible ? "API Key (Optional)" : (selectedProvider == .cloudflare ? "API Token" : "API Key")) {
             HStack(spacing: 8) {
                 Group {
                     if showApiKey {
@@ -3293,7 +3315,9 @@ struct AiSettingsSheet: View {
                     NSWorkspace.shared.open(url)
                 } label: {
                     HStack(spacing: 4) {
-                        Text(selectedProvider == .gemini ? "Get Free AI Studio Key" : "Open API Key Console")
+                        Text(selectedProvider == .gemini
+                             ? "Get Free AI Studio Key"
+                             : (selectedProvider == .cloudflare ? "Open Workers AI Dashboard" : "Open API Key Console"))
                             .font(.system(size: 12, weight: .medium))
                         Image(systemName: "arrow.up.right.square")
                             .font(.system(size: 11))
@@ -3502,6 +3526,7 @@ struct AiSettingsSheet: View {
         case .anthropic: return "sk-ant-api03-…"
         case .openAI: return "sk-proj-…"
         case .gemini: return "AIzaSy…"
+        case .cloudflare: return "Cloudflare Workers AI Token"
         case .openAICompatible: return "sk-or-v1-… (optional for local)"
         default: return ""
         }

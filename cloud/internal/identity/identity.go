@@ -24,12 +24,14 @@ import (
 
 // Sentinel errors returned by identity operations.
 var (
-	ErrNotFound        = errors.New("account not found")
-	ErrInvalidClaim    = errors.New("bootstrap claim code is invalid, expired, or already redeemed")
-	ErrAccountLocked   = errors.New("account is locked")
-	ErrInvalidInput    = errors.New("invalid identity input")
-	ErrEmailUnverified = errors.New("verified email is required before linking an existing account")
-	ErrBootstrapDenied = errors.New("bootstrap claims are only supported when PROFILE=selfhosted")
+	ErrNotFound           = errors.New("account not found")
+	ErrInvalidClaim       = errors.New("bootstrap claim code is invalid, expired, or already redeemed")
+	ErrAccountLocked      = errors.New("account is locked")
+	ErrInvalidInput       = errors.New("invalid identity input")
+	ErrEmailUnverified    = errors.New("verified email is required before linking an existing account")
+	ErrBootstrapDenied    = errors.New("bootstrap claims are only supported when PROFILE=selfhosted")
+	ErrAccountExists      = errors.New("an account with that email already exists")
+	ErrInvalidCredentials = errors.New("invalid email or password")
 )
 
 func normalizeAndValidateEmail(raw string) (string, error) {
@@ -64,6 +66,142 @@ type Service struct {
 	pool  *pgxpool.Pool
 	cfg   config.Config
 	audit *audit.Logger
+}
+
+// dummyArgon2Hash is verified when an account does not exist to equalize Argon2id timing.
+const dummyArgon2Hash = "$argon2id$v=19$m=32768,t=2,p=2$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+
+// RegisterWithPassword creates a new account protected by an Argon2id password hash and provisions its sync scopes.
+func (s *Service) RegisterWithPassword(
+	ctx context.Context,
+	email, displayName, password string,
+	ip *netip.Addr,
+) (Account, error) {
+	normEmail, err := normalizeAndValidateEmail(email)
+	if err != nil {
+		return Account{}, err
+	}
+	if len(password) < 10 || len(password) > 128 {
+		return Account{}, fmt.Errorf("%w: password must be between 10 and 128 characters", ErrInvalidInput)
+	}
+	cleanName := strings.TrimSpace(displayName)
+	if strings.ContainsRune(cleanName, 0) || len(cleanName) > 120 {
+		return Account{}, fmt.Errorf("%w: display name must be <= 120 characters", ErrInvalidInput)
+	}
+	if cleanName == "" {
+		cleanName = strings.SplitN(normEmail, "@", 2)[0]
+	}
+
+	pwHash, err := qbcrypto.HashPassword(password)
+	if err != nil {
+		return Account{}, fmt.Errorf("hash password: %w", err)
+	}
+
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return Account{}, fmt.Errorf("begin account registration: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var existingID uuid.UUID
+	err = tx.QueryRow(ctx, `SELECT id FROM accounts WHERE email = $1 FOR UPDATE`, normEmail).Scan(&existingID)
+	if err == nil {
+		return Account{}, ErrAccountExists
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return Account{}, fmt.Errorf("check existing account: %w", err)
+	}
+
+	now := time.Now().UTC()
+	var acc Account
+	err = tx.QueryRow(ctx, `
+		INSERT INTO accounts (email, display_name, is_server_admin, email_verified_at)
+		VALUES ($1, $2, FALSE, $3)
+		RETURNING id, email, display_name, is_server_admin, email_verified_at, locked_at, created_at
+	`, normEmail, cleanName, now).Scan(
+		&acc.ID, &acc.Email, &acc.DisplayName, &acc.IsServerAdmin, &acc.EmailVerifiedAt, &acc.LockedAt, &acc.CreatedAt,
+	)
+	if err != nil {
+		return Account{}, fmt.Errorf("insert account: %w", err)
+	}
+
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO account_passwords (account_id, password_hash)
+		VALUES ($1, $2)
+	`, acc.ID, pwHash); err != nil {
+		return Account{}, fmt.Errorf("store password credential: %w", err)
+	}
+
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO sync_scopes (scope_type, owner_id)
+		VALUES ('personal', $1), ('history', $1)
+		ON CONFLICT (scope_type, owner_id) DO NOTHING
+	`, acc.ID); err != nil {
+		return Account{}, fmt.Errorf("provision personal sync scopes: %w", err)
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return Account{}, fmt.Errorf("commit account registration: %w", err)
+	}
+
+	_ = s.audit.Record(ctx, audit.Event{
+		ActorAccountID: &acc.ID,
+		Action:         "account.register",
+		TargetType:     "account",
+		TargetID:       acc.ID.String(),
+		Metadata:       map[string]any{"provider": "password"},
+		IP:             ip,
+	})
+	return acc, nil
+}
+
+// AuthenticateWithPassword validates an account's Argon2id password hash with constant-time work.
+func (s *Service) AuthenticateWithPassword(
+	ctx context.Context,
+	email, password string,
+	ip *netip.Addr,
+) (Account, error) {
+	normEmail, err := normalizeAndValidateEmail(email)
+	if err != nil || password == "" || len(password) > 128 {
+		_ = qbcrypto.VerifyPassword(password, dummyArgon2Hash)
+		return Account{}, ErrInvalidCredentials
+	}
+
+	var (
+		acc    Account
+		pwHash string
+	)
+	err = s.pool.QueryRow(ctx, `
+		SELECT a.id, a.email, a.display_name, a.is_server_admin, a.email_verified_at, a.locked_at, a.created_at, p.password_hash
+		FROM accounts a
+		JOIN account_passwords p ON p.account_id = a.id
+		WHERE a.email = $1
+	`, normEmail).Scan(
+		&acc.ID, &acc.Email, &acc.DisplayName, &acc.IsServerAdmin, &acc.EmailVerifiedAt, &acc.LockedAt, &acc.CreatedAt, &pwHash,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		_ = qbcrypto.VerifyPassword(password, dummyArgon2Hash)
+		return Account{}, ErrInvalidCredentials
+	}
+	if err != nil {
+		return Account{}, fmt.Errorf("lookup password credential: %w", err)
+	}
+	if !qbcrypto.VerifyPassword(password, pwHash) {
+		return Account{}, ErrInvalidCredentials
+	}
+	if acc.LockedAt != nil {
+		return Account{}, ErrAccountLocked
+	}
+
+	_ = s.audit.Record(ctx, audit.Event{
+		ActorAccountID: &acc.ID,
+		Action:         "account.sign_in",
+		TargetType:     "account",
+		TargetID:       acc.ID.String(),
+		Metadata:       map[string]any{"provider": "password"},
+		IP:             ip,
+	})
+	return acc, nil
 }
 
 // New constructs an identity Service.

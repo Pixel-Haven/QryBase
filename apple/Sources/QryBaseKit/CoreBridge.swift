@@ -225,6 +225,7 @@ public struct CoreAiCompleteRequest: Encodable, Sendable {
     public let base_url: String?
     public let credential: String
     public let google_project_id: String?
+    public let cloudflare_account_id: String?
     public let privacy_policy: String
     public let user_approved_session: Bool
     public let dialect: String
@@ -239,6 +240,7 @@ public struct CoreAiCompleteRequest: Encodable, Sendable {
         baseURL: String?,
         credential: String,
         googleProjectID: String? = nil,
+        cloudflareAccountID: String? = nil,
         privacyPolicy: String,
         userApprovedSession: Bool,
         dialect: String,
@@ -252,6 +254,7 @@ public struct CoreAiCompleteRequest: Encodable, Sendable {
         self.base_url = baseURL
         self.credential = credential
         self.google_project_id = googleProjectID
+        self.cloudflare_account_id = cloudflareAccountID
         self.privacy_policy = privacyPolicy
         self.user_approved_session = userApprovedSession
         self.dialect = dialect

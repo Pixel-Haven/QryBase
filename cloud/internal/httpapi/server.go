@@ -136,6 +136,8 @@ func (s *Server) Handler() http.Handler {
 
 	// Signed OTA software update manifest feed dispatched directly from this QryBase server.
 	mux.HandleFunc("GET /v2/updates/latest", s.handleGetLatestUpdate)
+	// Interactive Argon2id OAuth 2.0 PKCE login / account creation form submission.
+	mux.HandleFunc("POST /oauth/authorize", s.handleOAuthAuthorizeSubmit)
 
 	// Emit RFC 9457 Problem Details JSON for unmatched routes instead of Go's plain-text 404.
 	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
@@ -354,7 +356,20 @@ func (s *Server) OauthAuthorize(w http.ResponseWriter, r *http.Request, params a
 		return
 	}
 
-	WriteProblem(w, http.StatusBadRequest, "interactive_login_required", "Authentication Required", "Interactive OIDC provider not configured; set OIDC_ISSUER_URL or redeem a bootstrap claim.")
+	mode := strings.TrimSpace(r.URL.Query().Get("mode"))
+	if mode != "signup" {
+		mode = "signin"
+	}
+	s.renderOAuthLoginPage(w, r, oauthLoginPageData{
+		Mode:                mode,
+		ClientID:            params.ClientId,
+		RedirectURI:         params.RedirectUri,
+		Scope:               params.Scope,
+		State:               params.State,
+		CodeChallenge:       params.CodeChallenge,
+		CodeChallengeMethod: string(params.CodeChallengeMethod),
+		Email:               strings.TrimSpace(r.URL.Query().Get("login_hint")),
+	}, http.StatusOK)
 }
 
 func (s *Server) OauthToken(w http.ResponseWriter, r *http.Request) {

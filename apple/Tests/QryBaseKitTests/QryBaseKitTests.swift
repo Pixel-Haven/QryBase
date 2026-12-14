@@ -787,6 +787,32 @@ final class QryBaseKitTests: XCTestCase {
         XCTAssertTrue(state.isAiProviderConfigured(.anthropic))
         XCTAssertEqual(state.loadAiApiKey(for: .anthropic), "sk-ant-test-key")
 
+        // Cloudflare Workers AI requires BOTH Account ID and API token (and rejects missing Account ID cleanly)
+        XCTAssertFalse(state.isAiProviderConfigured(.cloudflare))
+        XCTAssertFalse(AiProviderChoice.cloudflare.supportsOAuth)
+        let missingAcctCfReq = CoreAiCompleteRequest(
+            provider: "cloudflare",
+            authMode: "api_key",
+            model: "@cf/qwen/qwen2.5-coder-32b-instruct",
+            baseURL: nil,
+            credential: "cf-tok",
+            cloudflareAccountID: nil,
+            privacyPolicy: "always",
+            userApprovedSession: true,
+            dialect: "postgres",
+            schema: nil,
+            currentSQL: nil,
+            question: "SELECT 1"
+        )
+        XCTAssertThrowsError(try QryBaseCore.aiComplete(missingAcctCfReq)) { err in
+            let coreErr = err as? CoreError
+            XCTAssertEqual(coreErr?.code, "invalid_argument")
+        }
+        var cfCfg = AiProviderSettings.defaults(for: .cloudflare)
+        cfCfg.cloudflareAccountID = "5768b5ec2604b920a7a522f44cbf0b56"
+        state.saveAiProviderConfig(provider: .cloudflare, settings: cfCfg, apiKey: "cf-tok-test", activate: false)
+        XCTAssertTrue(state.isAiProviderConfigured(.cloudflare))
+
         // Unconfigured OpenAI OAuth surfaces clean sign-in error without crashing or blocking
         var oaiOAuthCfg = AiProviderSettings.defaults(for: .openAI)
         oaiOAuthCfg.authMode = .oauth

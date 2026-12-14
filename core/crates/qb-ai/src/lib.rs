@@ -34,6 +34,8 @@ pub enum AiProviderKind {
     OpenAi,
     #[serde(rename = "gemini", alias = "google_gemini")]
     GoogleGemini,
+    #[serde(rename = "cloudflare", alias = "cloudflare_workers_ai")]
+    CloudflareWorkersAi,
     #[serde(rename = "xai", alias = "x_ai")]
     XAi,
     #[serde(rename = "ollama")]
@@ -50,6 +52,7 @@ impl AiProviderKind {
             Self::Anthropic => "https://api.anthropic.com",
             Self::OpenAi => "https://api.openai.com",
             Self::GoogleGemini => "https://generativelanguage.googleapis.com",
+            Self::CloudflareWorkersAi => "https://api.cloudflare.com/client/v4",
             Self::XAi => "https://api.x.ai/v1",
             Self::Ollama => "http://127.0.0.1:11434",
             Self::OpenAiCompatible => "https://openrouter.ai/api/v1",
@@ -63,6 +66,7 @@ impl AiProviderKind {
             Self::Anthropic => "claude-sonnet-4-6",
             Self::OpenAi => "gpt-4.1-mini",
             Self::GoogleGemini => "gemini-2.5-flash",
+            Self::CloudflareWorkersAi => "@cf/qwen/qwen2.5-coder-32b-instruct",
             Self::XAi => "grok-3-mini",
             Self::Ollama => "qwen2.5-coder:7b",
             Self::OpenAiCompatible => "openai/gpt-4.1-mini",
@@ -124,6 +128,9 @@ pub struct AiCompleteRequest {
     pub credential: String,
     #[zeroize(skip)]
     pub google_project_id: Option<String>,
+    #[zeroize(skip)]
+    #[serde(default)]
+    pub cloudflare_account_id: Option<String>,
     #[zeroize(skip)]
     pub privacy_policy: AiPrivacyPolicy,
     #[zeroize(skip)]
@@ -420,6 +427,9 @@ fn build_http_client(timeout_secs: u64) -> QbResult<reqwest::Client> {
 
 fn extract_api_error_message(status: reqwest::StatusCode, body: &str) -> String {
     if let Ok(v) = serde_json::from_str::<Value>(body) {
+        if let Some(msg) = v.pointer("/errors/0/message").and_then(Value::as_str) {
+            return format!("HTTP {}: {msg}", status.as_u16());
+        }
         if let Some(msg) = v.pointer("/error/message").and_then(Value::as_str) {
             return format!("HTTP {}: {msg}", status.as_u16());
         }
@@ -785,8 +795,38 @@ pub async fn complete_prompt(req: &AiCompleteRequest) -> QbResult<AiCompleteResp
             })
         }
 
-        AiProviderKind::XAi | AiProviderKind::OpenAiCompatible => {
-            let endpoint = if base_url.ends_with("/chat/completions") {
+        AiProviderKind::CloudflareWorkersAi
+        | AiProviderKind::XAi
+        | AiProviderKind::OpenAiCompatible => {
+            let endpoint = if req.provider == AiProviderKind::CloudflareWorkersAi {
+                if base_url.ends_with("/chat/completions") {
+                    base_url
+                } else if base_url.ends_with("/ai/v1") || base_url.contains("/workers-ai/v1") {
+                    format!("{base_url}/chat/completions")
+                } else {
+                    let acct = req
+                        .cloudflare_account_id
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .ok_or_else(|| {
+                            QbError::new(
+                                ErrorCode::InvalidArgument,
+                                "Cloudflare Account ID is required for Workers AI (configure it in AI Settings).",
+                            )
+                        })?;
+                    if !acct
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+                    {
+                        return Err(QbError::new(
+                            ErrorCode::InvalidArgument,
+                            "Cloudflare Account ID contains invalid characters",
+                        ));
+                    }
+                    format!("{base_url}/accounts/{acct}/ai/v1/chat/completions")
+                }
+            } else if base_url.ends_with("/chat/completions") {
                 base_url
             } else {
                 format!("{base_url}/chat/completions")
@@ -1429,6 +1469,7 @@ mod tests {
             base_url: None,
             credential: "tok".to_owned(),
             google_project_id: None,
+            cloudflare_account_id: None,
             privacy_policy: AiPrivacyPolicy::Always,
             user_approved_session: true,
             dialect: "postgres".to_owned(),
@@ -1456,6 +1497,7 @@ mod tests {
             base_url: Some(base),
             credential: "sk-ant-test".to_owned(),
             google_project_id: None,
+            cloudflare_account_id: None,
             privacy_policy: AiPrivacyPolicy::Always,
             user_approved_session: true,
             dialect: "postgres".to_owned(),
@@ -1489,6 +1531,7 @@ mod tests {
             base_url: Some(oai_base),
             credential: "oauth-chatgpt-token".to_owned(),
             google_project_id: None,
+            cloudflare_account_id: None,
             privacy_policy: AiPrivacyPolicy::Always,
             user_approved_session: true,
             dialect: "postgres".to_owned(),
@@ -1519,6 +1562,7 @@ mod tests {
             base_url: Some(gem_base),
             credential: "google-oauth-token".to_owned(),
             google_project_id: Some("my-gcp-project".to_owned()),
+            cloudflare_account_id: None,
             privacy_policy: AiPrivacyPolicy::Always,
             user_approved_session: true,
             dialect: "postgres".to_owned(),
@@ -1548,6 +1592,7 @@ mod tests {
             base_url: Some(ollama_base),
             credential: String::new(),
             google_project_id: None,
+            cloudflare_account_id: None,
             privacy_policy: AiPrivacyPolicy::Always,
             user_approved_session: true,
             dialect: "sqlite".to_owned(),
@@ -1560,6 +1605,37 @@ mod tests {
         assert_eq!(
             ollama_res.and_then(|r| r.extracted_sql).as_deref(),
             Some("SELECT 42;")
+        );
+
+        let cf_base = spawn_mock_json_server(
+            "200 OK",
+            json!({
+                "choices": [{ "message": { "role": "assistant", "content": "```sql\nSELECT count(*) FROM invoices;\n```" } }],
+                "usage": { "prompt_tokens": 18, "completion_tokens": 9 }
+            })
+            .to_string(),
+        )
+        .await;
+        let cf_res = complete_prompt(&AiCompleteRequest {
+            provider: AiProviderKind::CloudflareWorkersAi,
+            auth_mode: AiAuthMode::ApiKey,
+            model: "@cf/qwen/qwen2.5-coder-32b-instruct".to_owned(),
+            base_url: Some(cf_base),
+            credential: "cf-test-token".to_owned(),
+            google_project_id: None,
+            cloudflare_account_id: Some("5768b5ec2604b920a7a522f44cbf0b56".to_owned()),
+            privacy_policy: AiPrivacyPolicy::Always,
+            user_approved_session: true,
+            dialect: "postgres".to_owned(),
+            schema: None,
+            current_sql: None,
+            question: "count invoices".to_owned(),
+        })
+        .await
+        .ok();
+        assert_eq!(
+            cf_res.and_then(|r| r.extracted_sql).as_deref(),
+            Some("SELECT count(*) FROM invoices;")
         );
     }
 

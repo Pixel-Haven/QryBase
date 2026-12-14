@@ -880,7 +880,7 @@ struct QryBaseMacApp: App {
         )
         renderSwiftUIView(
             AiSettingsSheet(state: welcomeState).preferredColorScheme(.dark),
-            size: CGSize(width: 740, height: 550),
+            size: CGSize(width: 740, height: 590),
             to: outDir.appendingPathComponent("macos_ai_settings_dark.png")
         )
         let updateState = QryBaseAppState(persistToDisk: false)
