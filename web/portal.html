@@ -70,7 +70,7 @@
 
       <div class="portal-nav-label">Settings</div>
       <button class="portal-nav-btn" data-pane="pricing" type="button">
-        <span>Plan</span>
+        <span>Plan &amp; Subscription</span>
       </button>
       <button class="portal-nav-btn" data-pane="bootstrap" type="button">
         <span>Self-Host Setup</span>
@@ -88,6 +88,7 @@
 
       <!-- CLEAN SIGN-IN GATE (Only thing visible before signing in) -->
       <section id="portal-signin-card" class="auth-card">
+        <div id="signin-plan-note" class="badge" style="display:none;margin-bottom:12px;"></div>
         <h1>Sign in to QryBase</h1>
         <p class="auth-sub">Sync connections across your devices and collaborate with your team.</p>
 
@@ -331,21 +332,52 @@
           </div>
         </section>
 
-        <!-- PANE 7: PLAN -->
+        <!-- PANE 7: PLAN & SUBSCRIPTION -->
         <section id="pane-pricing" class="portal-pane">
-          <div class="card">
-            <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:12px;">
-              <h3 style="margin:0;">Plans</h3>
-              <span id="pricing-profile-pill" class="badge mono"></span>
+          <div class="card" style="margin-bottom:16px;">
+            <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px;">
+              <div>
+                <div class="wb-field-label mono">CURRENT SUBSCRIPTION</div>
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:4px;">
+                  <h3 id="sub-current-plan" style="margin:0;">Local / Free</h3>
+                  <span id="sub-current-status" class="badge">Active</span>
+                </div>
+                <p id="sub-current-detail" style="margin:6px 0 0;font-size:12.5px;color:var(--qb-muted);">
+                  Full native client included. Upgrade below to unlock managed encrypted sync and team libraries.
+                </p>
+              </div>
+              <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+                <span id="pricing-profile-pill" class="badge mono"></span>
+                <div class="seg-group" role="tablist" aria-label="Subscription Billing Interval">
+                  <button class="seg-btn" type="button" data-portal-billing="monthly">Monthly</button>
+                  <button class="seg-btn active" type="button" data-portal-billing="annual">Annual <span class="save-tag">Save 20%</span></button>
+                </div>
+              </div>
             </div>
-            <div id="pricing-plans-grid" class="grid"></div>
+          </div>
+
+          <div id="pricing-plans-grid" class="pricing-grid" style="grid-template-columns:repeat(auto-fit,minmax(230px,1fr));margin-bottom:16px;"></div>
+
+          <div class="card">
+            <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;">
+              <div>
+                <h3 style="margin:0 0 4px;">Need full plan comparison or self-hosting details?</h3>
+                <p style="margin:0;font-size:12.5px;color:var(--qb-muted);">
+                  Compare every feature or self-host <code>qrybase-cloud</code> on your own server under Apache-2.0 with zero seat fees.
+                </p>
+              </div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                <a class="btn btn-sm" href="https://qrybase.dev/pricing">Full Pricing Table</a>
+                <a class="btn btn-sm" href="https://docs.qrybase.dev/#self-hosting">Self-Host Free</a>
+              </div>
+            </div>
           </div>
         </section>
       </div>
     </main>
   </div>
 
-  <script src="/site.js?v=10"></script>
-  <script src="/portal.js?v=10"></script>
+  <script src="/site.js?v=11"></script>
+  <script src="/portal.js?v=11"></script>
 </body>
 </html>

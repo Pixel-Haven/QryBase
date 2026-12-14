@@ -91,7 +91,7 @@
           </div>
           <p class="pricing-desc">Managed end-to-end encrypted sync and advanced power tools across up to 3 devices.</p>
         </div>
-        <a class="btn btn-primary" href="https://account.qrybase.dev/" style="width:100%;">Get Started with Pro</a>
+        <a class="btn btn-primary" data-plan-cta="pro" href="https://account.qrybase.dev/?plan=pro&amp;billing=annual" style="width:100%;">Get Started with Pro</a>
         <ul class="pricing-list">
           <li><strong>Everything in Local / Free</strong></li>
           <li>End-to-End Encrypted Cloud Sync (up to 3 devices)</li>
@@ -112,7 +112,7 @@
           </div>
           <p class="pricing-desc">Zero-knowledge shared connections, queries, and seat controls for engineering teams.</p>
         </div>
-        <a class="btn" href="https://account.qrybase.dev/" style="width:100%;">Create a Team</a>
+        <a class="btn" data-plan-cta="team" href="https://account.qrybase.dev/?plan=team&amp;billing=annual" style="width:100%;">Create a Team</a>
         <ul class="pricing-list">
           <li><strong>Everything in QryBase Pro</strong></li>
           <li>Shared E2EE Team Library (connections, folders &amp; SQL)</li>
@@ -283,10 +283,15 @@
       const buttons = document.querySelectorAll("[data-billing]");
       const amounts = document.querySelectorAll(".pricing-price .amount[data-monthly]");
       const periods = document.querySelectorAll(".pricing-price .period[data-monthly]");
+      const planCtas = document.querySelectorAll("a[data-plan-cta]");
       function setCadence(mode) {
         buttons.forEach((b) => b.classList.toggle("active", b.dataset.billing === mode));
         amounts.forEach((el) => { el.textContent = el.dataset[mode]; });
         periods.forEach((el) => { el.textContent = el.dataset[mode]; });
+        planCtas.forEach((a) => {
+          const plan = a.dataset.planCta;
+          a.href = `https://account.qrybase.dev/?plan=${encodeURIComponent(plan)}&billing=${encodeURIComponent(mode)}`;
+        });
       }
       buttons.forEach((b) => b.addEventListener("click", () => setCadence(b.dataset.billing)));
     })();

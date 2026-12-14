@@ -21,6 +21,62 @@
   const STORAGE_PKCE_VERIFIER = "qb_portal_pkce_verifier";
   const STORAGE_PKCE_STATE = "qb_portal_pkce_state";
   const STORAGE_PKCE_ORIGIN = "qb_portal_pkce_origin";
+  const STORAGE_DESIRED_PLAN = "qb_portal_desired_plan";
+  const STORAGE_DESIRED_BILLING = "qb_portal_desired_billing";
+
+  const FEATURE_LABELS = {
+    compare_sync: "Schema & Data Compare + Sync",
+    data_rewind: "Data Rewind (point-in-time undo)",
+    query_insights: "Query Insights & plan analyzer",
+    result_charts: "Native result charts",
+    encrypted_export: "Encrypted exports",
+    env_var_references: "Environment variable references",
+    linked_folders: "Linked workspace folders",
+    team_catalog: "Git / shared-drive Team Catalog",
+    icloud_sync: "iCloud / Apple sync",
+    service_sync: "End-to-End Encrypted Cloud Sync",
+    team_library: "Shared E2EE Team Library",
+    shared_links: "Hosted read-only Share Links",
+  };
+
+  const PLAN_META = {
+    free: {
+      monthly: "$0",
+      annual: "$0",
+      periodMonthly: "forever",
+      periodAnnual: "forever",
+      desc: "Full native database client on your machine with no account required.",
+      highlights: [
+        "Unlimited local connections & databases",
+        "Safe Mode, staged edits & tunnel scripts",
+        "All AI providers + local MCP server",
+      ],
+    },
+    pro: {
+      monthly: "$9",
+      annual: "$7",
+      periodMonthly: "/ month",
+      periodAnnual: "/ mo · billed annually",
+      desc: "Managed end-to-end encrypted sync and power tools across up to 3 devices.",
+      highlights: [
+        "Everything in Local / Free",
+        "E2EE Cloud Sync across 3 devices",
+        "Compare & Sync, Data Rewind, Charts & Share Links",
+      ],
+    },
+    team: {
+      monthly: "$19",
+      annual: "$15",
+      periodMonthly: "/ seat / month",
+      periodAnnual: "/ seat / mo · billed annually",
+      desc: "Zero-knowledge shared connections, team libraries, and seat RBAC.",
+      highlights: [
+        "Everything in QryBase Pro",
+        "Shared E2EE Team Library & Team Catalog",
+        "Role-based access control & audit logs",
+      ],
+    },
+  };
 
   const originInput = document.getElementById("portal-origin");
   const healthPill = document.getElementById("server-health-pill");
@@ -41,6 +97,10 @@
   let unlockedFeatures = new Set();
   let isSignedIn = false;
   let refreshInFlight = null;
+  let lastPricingCatalog = null;
+  let currentBillingCadence = "annual";
+  let currentAccountEmail = "";
+  let currentServerProfile = "saas";
 
   function formatUtcTimestamp(raw) {
     if (!raw) return "—";
@@ -313,38 +373,159 @@
     }
   }
 
+  function inferCurrentPlanId() {
+    if (currentServerProfile === "selfhosted") return "selfhosted";
+    if (unlockedFeatures.has("team_library") || unlockedFeatures.has("team_catalog")) return "team";
+    if (unlockedFeatures.has("service_sync") || unlockedFeatures.has("compare_sync")) return "pro";
+    return "free";
+  }
+
+  function updateSubscriptionSummary() {
+    const planEl = document.getElementById("sub-current-plan");
+    const statusEl = document.getElementById("sub-current-status");
+    const detailEl = document.getElementById("sub-current-detail");
+    if (!planEl || !statusEl || !detailEl) return;
+    const planId = inferCurrentPlanId();
+    if (planId === "selfhosted") {
+      planEl.textContent = "Self-Hosted (Unlimited)";
+      statusEl.textContent = "All Features Unlocked";
+      detailEl.textContent = "Running on your own server under Apache-2.0 — unlimited devices and all 12 Pro & Team features enabled.";
+    } else if (planId === "team") {
+      planEl.textContent = "QryBase Team";
+      statusEl.textContent = "Active";
+      detailEl.textContent = "Includes all Pro tools, Shared E2EE Team Libraries, Team Catalog publishing, and seat RBAC.";
+    } else if (planId === "pro") {
+      planEl.textContent = "QryBase Pro";
+      statusEl.textContent = "Active";
+      detailEl.textContent = "Includes E2EE Cloud Sync (up to 3 devices), Compare & Sync, Data Rewind, Charts, Insights, and Share Links.";
+    } else {
+      planEl.textContent = "Local / Free";
+      statusEl.textContent = "Active";
+      detailEl.textContent = "Full native client included forever. Upgrade below for managed encrypted cloud sync and team sharing.";
+    }
+  }
+
   function renderPricing(catalog) {
+    lastPricingCatalog = catalog || lastPricingCatalog;
+    const data = lastPricingCatalog;
     const grid = document.getElementById("pricing-plans-grid");
     const pill = document.getElementById("pricing-profile-pill");
-    if (!catalog) return;
-    pill.textContent = `PROFILE=${catalog.profile}`;
+    if (!data || !grid || !pill) return;
+    currentServerProfile = data.profile || currentServerProfile;
+    pill.textContent = data.profile === "selfhosted" ? "Self-Hosted" : "QryBase Cloud";
+    updateSubscriptionSummary();
     grid.innerHTML = "";
-    const plans = catalog.plans || [];
+    const plans = data.plans || [];
     if (plans.length === 0) {
       const div = document.createElement("div");
-      div.className = "card";
-      div.innerHTML = `<h3>Self-Hosted Air-Gapped Mode</h3><p>Commercial billing is unmounted in <code>PROFILE=selfhosted</code>. Unlimited devices and all 12 feature codes are unlocked via your server's Ed25519 JWKS.</p>`;
+      div.className = "pricing-card featured";
+      div.innerHTML = `<div class="pricing-head"><div class="pricing-tier">Self-Hosted Edition</div><div class="pricing-price"><span class="amount">$0</span><span class="period">Apache-2.0</span></div><p class="pricing-desc">Commercial billing is disabled in <code>PROFILE=selfhosted</code>. Unlimited devices and all 12 Pro &amp; Team features are unlocked automatically via your server's signing key.</p></div>`;
       grid.appendChild(div);
       return;
     }
+
+    const activePlanId = inferCurrentPlanId();
+    const desiredPlan = sessionStorage.getItem(STORAGE_DESIRED_PLAN) || "";
+
     for (const plan of plans) {
+      const meta = PLAN_META[plan.id] || {
+        monthly: "—",
+        annual: "—",
+        periodMonthly: "",
+        periodAnnual: "",
+        desc: "",
+        highlights: [],
+      };
+      const isCurrent = plan.id === activePlanId;
+      const isHighlighted = plan.id === desiredPlan || (!desiredPlan && plan.id === "pro");
+
       const card = document.createElement("div");
-      card.className = "card";
-      const h3 = document.createElement("h3");
-      h3.textContent = plan.name;
-      const p = document.createElement("p");
-      p.className = "mono";
-      p.style.fontSize = "12px";
-      p.textContent = `ID: ${plan.id} · Max devices: ${plan.max_devices == null ? "Unlimited" : plan.max_devices}`;
+      card.className = "pricing-card" + (isHighlighted ? " featured" : "");
+
+      const head = document.createElement("div");
+      head.className = "pricing-head";
+
+      const tierRow = document.createElement("div");
+      tierRow.className = "pricing-tier-row";
+      const tierName = document.createElement("span");
+      tierName.className = "pricing-tier";
+      tierName.textContent = plan.name;
+      tierRow.appendChild(tierName);
+      if (isCurrent) {
+        const curBadge = document.createElement("span");
+        curBadge.className = "badge";
+        curBadge.textContent = "Current Plan";
+        tierRow.appendChild(curBadge);
+      } else if (plan.id === desiredPlan) {
+        const selBadge = document.createElement("span");
+        selBadge.className = "badge badge-warn";
+        selBadge.textContent = "Selected";
+        tierRow.appendChild(selBadge);
+      }
+
+      const priceWrap = document.createElement("div");
+      priceWrap.className = "pricing-price";
+      const amount = document.createElement("span");
+      amount.className = "amount";
+      amount.textContent = currentBillingCadence === "monthly" ? meta.monthly : meta.annual;
+      const period = document.createElement("span");
+      period.className = "period";
+      period.textContent = currentBillingCadence === "monthly" ? meta.periodMonthly : meta.periodAnnual;
+      priceWrap.append(amount, period);
+
+      const desc = document.createElement("p");
+      desc.className = "pricing-desc";
+      desc.textContent = meta.desc || `Up to ${plan.max_devices == null ? "unlimited" : plan.max_devices} devices.`;
+
+      head.append(tierRow, priceWrap, desc);
+
+      const cta = document.createElement("button");
+      cta.type = "button";
+      cta.style.width = "100%";
+      if (isCurrent) {
+        cta.className = "btn";
+        cta.disabled = true;
+        cta.textContent = "Your Active Plan";
+      } else if (plan.id === "free") {
+        cta.className = "btn";
+        cta.textContent = "Included with Account";
+        cta.disabled = true;
+      } else {
+        cta.className = isHighlighted ? "btn btn-primary" : "btn";
+        const cadenceLabel = currentBillingCadence === "monthly" ? "Monthly" : "Annual";
+        cta.textContent = `Subscribe to ${plan.name} (${cadenceLabel})`;
+        cta.addEventListener("click", () => {
+          const subject = encodeURIComponent(`QryBase ${plan.name} (${cadenceLabel}) Subscription Activation`);
+          const body = encodeURIComponent(
+            `Hi PixelHaven Billing,\n\nPlease activate ${plan.name} (${cadenceLabel}) for my QryBase account: ${currentAccountEmail || "(signed-in account)"}.\n`
+          );
+          showBanner(
+            `Self-serve Stripe checkout is being enabled for ${plan.name} (${cadenceLabel}). Need immediate activation for ${currentAccountEmail || "your account"}? Email billing@pixelhaven.mv or self-host qrybase-cloud free under Apache-2.0.`,
+            "ok"
+          );
+          const mailto = `mailto:billing@pixelhaven.mv?subject=${subject}&body=${body}`;
+          const link = document.createElement("a");
+          link.href = mailto;
+          link.textContent = " Request Activation via Email";
+          link.style.marginLeft = "8px";
+          link.style.textDecoration = "underline";
+          link.style.color = "inherit";
+          bannerEl.appendChild(link);
+        });
+      }
+
       const list = document.createElement("ul");
-      list.className = "check-list";
-      for (const f of plan.features || []) {
+      list.className = "pricing-list";
+      const items = (plan.features && plan.features.length > 0)
+        ? plan.features.map((code) => FEATURE_LABELS[code] || code)
+        : meta.highlights;
+      for (const text of items) {
         const li = document.createElement("li");
-        li.className = "mono";
-        li.textContent = f;
+        li.textContent = text;
         list.appendChild(li);
       }
-      card.append(h3, p, list);
+
+      card.append(head, cta, list);
       grid.appendChild(card);
     }
   }
@@ -715,7 +896,10 @@
     if (caps.profile === "selfhosted") {
       unlockedFeatures = new Set(ALL_12_FEATURES);
     }
+    currentAccountEmail = me.email || "";
+    currentServerProfile = caps.profile || currentServerProfile;
     renderFeatureGrid();
+    renderPricing(lastPricingCatalog);
   }
 
   function renderFeatureGrid() {
@@ -1300,12 +1484,57 @@
     }
   });
 
+  document.querySelectorAll("[data-portal-billing]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const mode = btn.dataset.portalBilling === "monthly" ? "monthly" : "annual";
+      currentBillingCadence = mode;
+      sessionStorage.setItem(STORAGE_DESIRED_BILLING, mode);
+      document.querySelectorAll("[data-portal-billing]").forEach((b) => {
+        b.classList.toggle("active", b.dataset.portalBilling === mode);
+      });
+      renderPricing(lastPricingCatalog);
+    });
+  });
+
+  function capturePlanIntentFromURL() {
+    const params = new URLSearchParams(window.location.search);
+    const plan = (params.get("plan") || "").toLowerCase();
+    const billing = (params.get("billing") || "").toLowerCase();
+    const tab = (params.get("tab") || "").toLowerCase();
+    if (plan === "pro" || plan === "team" || plan === "free") {
+      sessionStorage.setItem(STORAGE_DESIRED_PLAN, plan);
+    }
+    if (billing === "monthly" || billing === "annual") {
+      sessionStorage.setItem(STORAGE_DESIRED_BILLING, billing);
+    }
+    const savedBilling = sessionStorage.getItem(STORAGE_DESIRED_BILLING);
+    if (savedBilling === "monthly" || savedBilling === "annual") {
+      currentBillingCadence = savedBilling;
+      document.querySelectorAll("[data-portal-billing]").forEach((b) => {
+        b.classList.toggle("active", b.dataset.portalBilling === savedBilling);
+      });
+    }
+    const savedPlan = sessionStorage.getItem(STORAGE_DESIRED_PLAN);
+    const note = document.getElementById("signin-plan-note");
+    if (note && (savedPlan === "pro" || savedPlan === "team")) {
+      const label = savedPlan === "team" ? "QryBase Team" : "QryBase Pro";
+      const cadence = currentBillingCadence === "monthly" ? "Monthly" : "Annual";
+      note.textContent = `Selected: ${label} (${cadence}) — sign in to continue`;
+      note.style.display = "inline-flex";
+    }
+    return tab === "pricing" || savedPlan === "pro" || savedPlan === "team";
+  }
+
   // Boot sequence
   (async () => {
     clearBanner();
+    const openPricingAfterAuth = capturePlanIntentFromURL();
     await handleOAuthCallbackIfPresent();
     await checkServer();
     await loadAllAuthenticatedData();
+    if (isSignedIn && openPricingAfterAuth) {
+      activatePane("pricing");
+    }
     if (pendingUntrustedOrigin) {
       showUntrustedOriginPrompt(pendingUntrustedOrigin);
     }
