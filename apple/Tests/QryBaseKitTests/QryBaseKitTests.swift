@@ -962,4 +962,106 @@ final class QryBaseKitTests: XCTestCase {
         }
         XCTAssertEqual(forceQuitText, "post_disconnect_force_quit|tunnel.internal")
     }
+
+    @MainActor
+    func testInlineSqlAiSelectionSplicingAndLiveEngineVerification() async throws {
+        // Open an in-memory SQLite session seeded with sample tables (users, orders, etc.)
+        let conn = SavedConnectionItem(
+            id: "inline-ai-verify-test",
+            name: "Inline AI Test DB",
+            engine: .sqlite,
+            environment: .local,
+            subtitle: ":memory:",
+            sqlitePath: ":memory:",
+            savePasswordInKeychain: false
+        )
+        let state = QryBaseAppState(persistToDisk: false)
+        await state.openConnectionAsync(conn)
+        XCTAssertNotEqual(state.sessionHandle, 0)
+        defer { state.closeActiveSession() }
+
+        // Default unconfigured provider resolves to QryBase Free Daily Cloudflare AI
+        XCTAssertEqual(state.aiProvider, .qryBaseFree)
+        XCTAssertEqual(state.inlineAiEffectiveProvider, .qryBaseFree)
+        XCTAssertFalse(state.hasPersonalAiProviderConfigured)
+
+        // Selection context helpers: select ONLY the subquery inside a larger query
+        let fullSQL = """
+        SELECT u.email, t.total_cents
+        FROM users u
+        JOIN (SELECT customer_id, SUM(total_cents) AS total_cents FROM orders GROUP BY customer_id) t
+          ON t.customer_id = u.id
+        ORDER BY t.total_cents DESC;
+        """
+        let subRange = (fullSQL as NSString).range(of: "(SELECT customer_id, SUM(total_cents) AS total_cents FROM orders GROUP BY customer_id)")
+        XCTAssertNotEqual(subRange.location, NSNotFound)
+
+        let snippet = QryBaseAppState.selectedSQLSnippet(in: fullSQL, range: subRange)
+        XCTAssertEqual(snippet, "(SELECT customer_id, SUM(total_cents) AS total_cents FROM orders GROUP BY customer_id)")
+        let lines = QryBaseAppState.lineBounds(in: fullSQL, for: subRange)
+        XCTAssertEqual(lines?.start, 3)
+        XCTAssertEqual(lines?.end, 3)
+
+        // Splice a refined subquery replacement and verify the WHOLE resulting query via live EXPLAIN QUERY PLAN
+        let replacement = "(SELECT customer_id, SUM(total_cents) AS total_cents FROM orders WHERE status = 'paid' GROUP BY customer_id)"
+        let spliced = QryBaseAppState.spliceSelection(fullSQL: fullSQL, range: subRange, replacement: replacement)
+        XCTAssertTrue(spliced.contains("WHERE status = 'paid'"))
+        XCTAssertTrue(spliced.contains("ORDER BY t.total_cents DESC;"))
+
+        let goodCheck = QryBaseAppState.verifyCandidateQuery(
+            fullSQL: spliced,
+            dialect: "sqlite",
+            driverFamily: .sqlite,
+            sessionHandle: state.sessionHandle,
+            engineLabel: "SQLite 3"
+        )
+        if case .verified(let eng, _, _) = goodCheck {
+            XCTAssertEqual(eng, "SQLite 3")
+        } else {
+            XCTFail("Expected live EXPLAIN QUERY PLAN verification to succeed, got: \(goodCheck)")
+        }
+
+        // Invalid column must FAIL live engine verification with the real SQLite error message
+        let badCheck = QryBaseAppState.verifyCandidateQuery(
+            fullSQL: "SELECT nonexistent_column_xyz FROM orders;",
+            dialect: "sqlite",
+            driverFamily: .sqlite,
+            sessionHandle: state.sessionHandle,
+            engineLabel: "SQLite 3"
+        )
+        if case .failed(let msg) = badCheck {
+            XCTAssertTrue(msg.lowercased().contains("nonexistent_column_xyz") || msg.lowercased().contains("no such column"), msg)
+        } else {
+            XCTFail("Expected invalid column query to fail EXPLAIN verification, got: \(badCheck)")
+        }
+
+        // Write queries must NEVER execute during verification — only static syntax check
+        let writeCheck = QryBaseAppState.verifyCandidateQuery(
+            fullSQL: "DELETE FROM orders WHERE id = 999999;",
+            dialect: "sqlite",
+            driverFamily: .sqlite,
+            sessionHandle: state.sessionHandle,
+            engineLabel: "SQLite 3"
+        )
+        if case .syntaxChecked(let detail) = writeCheck {
+            XCTAssertTrue(detail.lowercased().contains("write"))
+        } else {
+            XCTFail("Expected write query to return syntaxChecked without executing, got: \(writeCheck)")
+        }
+
+        // Apply selection replacement through WorkspaceState
+        state.sqlText = fullSQL
+        state.inlineAiCandidateSQL = replacement
+        state.inlineAiTargetRange = subRange
+        state.inlineAiWasSelectionEdit = true
+        state.applyInlineAiCandidate()
+        XCTAssertEqual(state.sqlText, spliced)
+        XCTAssertTrue(state.inlineAiCandidateSQL.isEmpty)
+
+        // Explanation extraction below fenced block
+        let expl = QryBaseAppState.extractExplanationAfterCodeBlock(
+            from: "```sql\nSELECT 1;\n```\nFilters paid orders before aggregating per customer."
+        )
+        XCTAssertEqual(expl, "Filters paid orders before aggregating per customer.")
+    }
 }

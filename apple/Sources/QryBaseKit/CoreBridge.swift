@@ -229,8 +229,15 @@ public struct CoreAiCompleteRequest: Encodable, Sendable {
     public let privacy_policy: String
     public let user_approved_session: Bool
     public let dialect: String
+    public let engine_version: String?
     public let schema: CoreSchemaInfo?
     public let current_sql: String?
+    public let selected_sql: String?
+    public let selection_start_line: UInt32?
+    public let selection_end_line: UInt32?
+    public let task_mode: String?
+    public let previous_attempt_sql: String?
+    public let verification_error: String?
     public let question: String
 
     public init(
@@ -244,8 +251,15 @@ public struct CoreAiCompleteRequest: Encodable, Sendable {
         privacyPolicy: String,
         userApprovedSession: Bool,
         dialect: String,
+        engineVersion: String? = nil,
         schema: CoreSchemaInfo?,
         currentSQL: String?,
+        selectedSQL: String? = nil,
+        selectionStartLine: UInt32? = nil,
+        selectionEndLine: UInt32? = nil,
+        taskMode: String? = nil,
+        previousAttemptSQL: String? = nil,
+        verificationError: String? = nil,
         question: String
     ) {
         self.provider = provider
@@ -258,8 +272,15 @@ public struct CoreAiCompleteRequest: Encodable, Sendable {
         self.privacy_policy = privacyPolicy
         self.user_approved_session = userApprovedSession
         self.dialect = dialect
+        self.engine_version = engineVersion
         self.schema = schema
         self.current_sql = currentSQL
+        self.selected_sql = selectedSQL
+        self.selection_start_line = selectionStartLine
+        self.selection_end_line = selectionEndLine
+        self.task_mode = taskMode
+        self.previous_attempt_sql = previousAttemptSQL
+        self.verification_error = verificationError
         self.question = question
     }
 }
@@ -271,6 +292,8 @@ public struct CoreAiCompleteResponse: Codable, Sendable {
     public let extracted_sql: String?
     public let input_tokens: UInt64?
     public let output_tokens: UInt64?
+    public let daily_remaining: UInt64?
+    public let daily_limit: UInt64?
 }
 
 public struct CoreAiOAuthStartResult: Codable, Sendable {

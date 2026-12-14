@@ -36,6 +36,8 @@ pub enum AiProviderKind {
     GoogleGemini,
     #[serde(rename = "cloudflare", alias = "cloudflare_workers_ai")]
     CloudflareWorkersAi,
+    #[serde(rename = "qrybase_free", alias = "free_cloudflare")]
+    QryBaseFree,
     #[serde(rename = "xai", alias = "x_ai")]
     XAi,
     #[serde(rename = "ollama")]
@@ -53,6 +55,7 @@ impl AiProviderKind {
             Self::OpenAi => "https://api.openai.com",
             Self::GoogleGemini => "https://generativelanguage.googleapis.com",
             Self::CloudflareWorkersAi => "https://api.cloudflare.com/client/v4",
+            Self::QryBaseFree => "https://api.qrybase.dev",
             Self::XAi => "https://api.x.ai/v1",
             Self::Ollama => "http://127.0.0.1:11434",
             Self::OpenAiCompatible => "https://openrouter.ai/api/v1",
@@ -67,6 +70,7 @@ impl AiProviderKind {
             Self::OpenAi => "gpt-4.1-mini",
             Self::GoogleGemini => "gemini-2.5-flash",
             Self::CloudflareWorkersAi => "@cf/qwen/qwen2.5-coder-32b-instruct",
+            Self::QryBaseFree => "@cf/qwen/qwen2.5-coder-32b-instruct",
             Self::XAi => "grok-3-mini",
             Self::Ollama => "qwen2.5-coder:7b",
             Self::OpenAiCompatible => "openai/gpt-4.1-mini",
@@ -114,6 +118,19 @@ pub enum ConsentDecision {
     BlockedByPolicy,
 }
 
+/// High-level intent of an AI request so the system prompt enforces exact output boundaries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AiTaskMode {
+    Generate,
+    EditSelection,
+    Fix,
+    Explain,
+    Optimize,
+    #[default]
+    Chat,
+}
+
 /// Completion request executed by [`complete_prompt`]. Secrets are zeroized on drop and redacted from `Debug`.
 #[derive(Clone, Deserialize, Zeroize, ZeroizeOnDrop)]
 pub struct AiCompleteRequest {
@@ -138,9 +155,30 @@ pub struct AiCompleteRequest {
     #[zeroize(skip)]
     pub dialect: String,
     #[zeroize(skip)]
+    #[serde(default)]
+    pub engine_version: Option<String>,
+    #[zeroize(skip)]
     pub schema: Option<SchemaInfo>,
     #[zeroize(skip)]
     pub current_sql: Option<String>,
+    #[zeroize(skip)]
+    #[serde(default)]
+    pub selected_sql: Option<String>,
+    #[zeroize(skip)]
+    #[serde(default)]
+    pub selection_start_line: Option<u32>,
+    #[zeroize(skip)]
+    #[serde(default)]
+    pub selection_end_line: Option<u32>,
+    #[zeroize(skip)]
+    #[serde(default)]
+    pub task_mode: AiTaskMode,
+    #[zeroize(skip)]
+    #[serde(default)]
+    pub previous_attempt_sql: Option<String>,
+    #[zeroize(skip)]
+    #[serde(default)]
+    pub verification_error: Option<String>,
     #[zeroize(skip)]
     pub question: String,
 }
@@ -167,6 +205,10 @@ pub struct AiCompleteResponse {
     pub extracted_sql: Option<String>,
     pub input_tokens: Option<u64>,
     pub output_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub daily_remaining: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub daily_limit: Option<u64>,
 }
 
 /// Evaluate per-connection AI privacy policy before sending schema or query context.
@@ -329,18 +371,284 @@ pub fn build_dialect_schema_prompt(
     Ok(prompt)
 }
 
-fn system_instructions(dialect: &str) -> String {
-    let lang = match dialect.trim().to_ascii_lowercase().as_str() {
-        "redis" | "valkey" => "Redis CLI commands (fenced in ```redis)",
-        "mongodb" | "mongo" | "elasticsearch" | "dynamodb" | "json" => {
-            "MongoDB/Elasticsearch/JSON query (fenced in ```json)"
+/// Build the full structured, zero-row-data prompt including engine version, schema metadata,
+/// surrounding SQL, optional highlighted selection context, and optional live engine verification error.
+pub fn build_structured_prompt(req: &AiCompleteRequest) -> QbResult<String> {
+    match evaluate_ai_consent(req.privacy_policy, req.user_approved_session) {
+        ConsentDecision::BlockedByPolicy => {
+            return Err(QbError::new(
+                ErrorCode::PermissionDenied,
+                "AI Assistant is disabled (policy=never) for this connection",
+            ));
         }
-        _ => "clean, safe SQL for the target dialect (fenced in ```sql)",
+        ConsentDecision::RequiresUserConfirmation => {
+            return Err(QbError::new(
+                ErrorCode::PermissionDenied,
+                "explicit user confirmation is required before sharing schema metadata with AI",
+            ));
+        }
+        ConsentDecision::Allowed => {}
+    }
+
+    let trimmed_q = req.question.trim();
+    if trimmed_q.is_empty() {
+        return Err(QbError::new(
+            ErrorCode::InvalidArgument,
+            "AI prompt must not be empty",
+        ));
+    }
+
+    const MAX_PROMPT_BYTES: usize = 48 * 1024;
+    let clean_ident = |s: &str| -> String {
+        s.chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .collect()
     };
+
+    let clean_dialect = if req.dialect.trim().is_empty() {
+        "postgres".to_owned()
+    } else {
+        clean_ident(req.dialect.trim())
+    };
+    let version_suffix = req
+        .engine_version
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|v| format!(" ({})", clean_ident(v)))
+        .unwrap_or_default();
+
+    let mut prompt = format!(
+        "Target engine/dialect: {clean_dialect}{version_suffix}.\n\
+         Privacy boundary: ONLY schema metadata is included (zero table row values).\n"
+    );
+
+    if let Some(sc) = &req.schema {
+        prompt.push_str(&format!(
+            "Active schema: `{}`\nTables:\n",
+            clean_ident(&sc.name)
+        ));
+        for t in &sc.tables {
+            let cols: Vec<String> = t
+                .columns
+                .iter()
+                .map(|c| {
+                    let pk = if c.is_primary_key { " PK" } else { "" };
+                    let nn = if !c.nullable && !c.is_primary_key {
+                        " NOT NULL"
+                    } else {
+                        ""
+                    };
+                    format!(
+                        "{} {}{}{}",
+                        clean_ident(&c.name),
+                        clean_ident(&c.data_type),
+                        pk,
+                        nn
+                    )
+                })
+                .collect();
+            let mut line = format!("- {} ({})", clean_ident(&t.name), cols.join(", "));
+            if !t.foreign_keys.is_empty() {
+                let fks: Vec<String> = t
+                    .foreign_keys
+                    .iter()
+                    .map(|fk| {
+                        format!(
+                            "{}->{}.{}",
+                            clean_ident(&fk.column),
+                            clean_ident(&fk.ref_table),
+                            clean_ident(&fk.ref_column)
+                        )
+                    })
+                    .collect();
+                line.push_str(&format!(" [FK: {}]", fks.join(", ")));
+            }
+            line.push('\n');
+            if prompt.len().saturating_add(line.len()) + trimmed_q.len() + 1024 > MAX_PROMPT_BYTES {
+                prompt.push_str("- ... (schema truncated to 48 KiB budget)\n");
+                break;
+            }
+            prompt.push_str(&line);
+        }
+        if !sc.views.is_empty() {
+            let names: Vec<String> = sc.views.iter().map(|v| clean_ident(&v.name)).collect();
+            let line = format!("Views: {}\n", names.join(", "));
+            if prompt.len().saturating_add(line.len()) + trimmed_q.len() + 1024 <= MAX_PROMPT_BYTES
+            {
+                prompt.push_str(&line);
+            }
+        }
+    }
+
+    let selected = req
+        .selected_sql
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    if let Some(sql) = req.current_sql.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let clipped: String = sql.chars().take(6000).collect();
+        if selected.is_some() {
+            prompt.push_str("\nFull surrounding query in editor (context only — keep untouched parts intact):\n```");
+        } else {
+            prompt.push_str("\nCurrent editor query:\n```");
+        }
+        prompt.push_str(&clean_dialect);
+        prompt.push('\n');
+        prompt.push_str(&clipped);
+        prompt.push_str("\n```\n");
+    }
+
+    if let Some(sel) = selected {
+        let clipped: String = sel.chars().take(3500).collect();
+        let line_note = match (req.selection_start_line, req.selection_end_line) {
+            (Some(s), Some(e)) if s == e => format!(" (line {s})"),
+            (Some(s), Some(e)) => format!(" (lines {s}-{e})"),
+            _ => String::new(),
+        };
+        prompt.push_str(&format!(
+            "\nHighlighted selection to update{line_note}:\n```{clean_dialect}\n{clipped}\n```\n\
+             IMPORTANT: Return ONLY the updated replacement for the highlighted selection above \
+             so it can drop cleanly into that exact position in the surrounding query.\n"
+        ));
+    }
+
+    if let Some(ver_err) = req
+        .verification_error
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if let Some(prev) = req
+            .previous_attempt_sql
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let clipped_prev: String = prev.chars().take(4000).collect();
+            prompt.push_str(&format!(
+                "\nPrevious candidate query that FAILED live engine verification:\n```{clean_dialect}\n{clipped_prev}\n```\n"
+            ));
+        }
+        let clipped_err: String = ver_err.chars().take(1200).collect();
+        prompt.push_str(&format!(
+            "Live database engine verification error:\n{clipped_err}\n\
+             Fix this exact error while keeping the query simplified, efficient, and faithful to the user request.\n"
+        ));
+    }
+
+    prompt.push_str("\nUser request: ");
+    prompt.push_str(trimmed_q);
+    Ok(prompt)
+}
+
+/// Well-rounded, engine-specific system prompt governing QryBase's SQL/NoSQL AI generator.
+#[must_use]
+pub fn system_instructions(
+    dialect: &str,
+    engine_version: Option<&str>,
+    task_mode: AiTaskMode,
+    has_selection: bool,
+) -> String {
+    let norm = dialect.trim().to_ascii_lowercase();
+    let (fence, engine_rules) = match norm.as_str() {
+        "redis" | "valkey" => (
+            "redis",
+            "Target engine is Redis / Valkey.\n\
+             - Output valid Redis CLI commands, one command per line.\n\
+             - Prefer non-blocking O(1)/cursor commands (`SCAN`, `HSCAN`, `ZSCAN`, `GET`, `MGET`, `HGETALL`, `ZREVRANGE`, `TTL`, `TYPE`) and NEVER emit blocking `KEYS *` or `FLUSHALL` unless explicitly requested.",
+        ),
+        "mongodb" | "mongo" | "elasticsearch" | "dynamodb" | "json" => (
+            "json",
+            "Target engine uses structured JSON queries (MongoDB / Elasticsearch / DynamoDB).\n\
+             - Output strictly valid JSON (double-quoted keys, no trailing commas, no comments inside JSON).\n\
+             - Prefer selective indexed filters and projection fields to minimize scanned documents.",
+        ),
+        "mysql" | "mariadb" | "singlestore" => (
+            "sql",
+            "Target engine is MySQL / MariaDB.\n\
+             - Use backtick identifier quoting (`` `table` ``) only when needed for reserved words or mixed-case names.\n\
+             - Comply strictly with `ONLY_FULL_GROUP_BY`, use standard MySQL date arithmetic (`NOW() - INTERVAL 30 DAY`), `COALESCE`/`IFNULL`, and `LIMIT` / `OFFSET`.\n\
+             - Avoid PostgreSQL-only syntax (`::` casts, `ILIKE`, `DISTINCT ON`, `FILTER (WHERE ...)`).",
+        ),
+        "sqlite" | "libsql" => (
+            "sql",
+            "Target engine is SQLite / LibSQL.\n\
+             - Use double-quote identifier quoting (`\"ident\"`) only when needed.\n\
+             - Use SQLite date/time functions (`datetime('now', '-30 days')`, `strftime`), `COALESCE`, CTEs (`WITH`), and standard window functions.\n\
+             - Avoid PostgreSQL/MySQL-only syntax (`ILIKE`, `::` casts, `INTERVAL`, `DISTINCT ON`, `DATE_TRUNC`).",
+        ),
+        "mssql" | "sqlserver" => (
+            "sql",
+            "Target engine is Microsoft SQL Server (T-SQL).\n\
+             - Use `[ident]` quoting when needed, `TOP (N)` or `OFFSET ... FETCH NEXT ... ROWS ONLY`, `DATEADD`/`DATEDIFF`, and `ISNULL`/`COALESCE`.",
+        ),
+        "clickhouse" => (
+            "sql",
+            "Target engine is ClickHouse.\n\
+             - Leverage columnar aggregations (`countIf`, `sumIf`, `uniqExact`, `toStartOfDay`), explicit partition/order-key predicates, and avoid unnecessary `SELECT *`.",
+        ),
+        _ => (
+            "sql",
+            "Target engine is PostgreSQL (or PostgreSQL-compatible dialect).\n\
+             - Use double-quote identifier quoting (`\"ident\"`) only when identifiers require quoting (uppercase, spaces, reserved words).\n\
+             - Use idiomatic PostgreSQL syntax: explicit `JOIN ... ON`, CTEs (`WITH`), `COALESCE`, `DATE_TRUNC`, `INTERVAL`, `FILTER (WHERE ...)`, `ILIKE`, and explicit casts (`::numeric`, `::timestamptz`) where needed.\n\
+             - Respect schema qualification when tables live outside `public`.",
+        ),
+    };
+
+    let version_line = engine_version
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|v| format!("Target server version: {v}.\n"))
+        .unwrap_or_default();
+
+    let mode_contract = if has_selection || task_mode == AiTaskMode::EditSelection {
+        "SELECTION EDIT CONTRACT:\n\
+         - The user highlighted a specific subquery, CTE, clause, or expression inside a larger query.\n\
+         - Return ONLY the updated replacement snippet for the highlighted selection inside a single fenced code block.\n\
+         - Match the exact syntactic boundary of the selection (keep enclosing parentheses/leading keywords ONLY if the selection included them) and preserve all aliases, output column names, and join keys expected by the surrounding query.\n\
+         - Do NOT duplicate or rewrite untouched parts of the outer query."
+    } else {
+        match task_mode {
+            AiTaskMode::Generate => {
+                "GENERATION CONTRACT:\n\
+                 - Translate the user's natural-language requirement into a single, complete, simplified, production-ready executable query."
+            }
+            AiTaskMode::Fix => {
+                "REPAIR CONTRACT:\n\
+                 - Diagnose and fix all syntax, schema, type, quoting, and logic errors in the user's query while keeping it concise and preserving intent."
+            }
+            AiTaskMode::Optimize => {
+                "OPTIMIZATION CONTRACT:\n\
+                 - Rewrite the query to minimize scan cost and improve clarity: make WHERE predicates sargable (avoid wrapping indexed columns in functions), eliminate redundant subqueries/DISTINCT/SELECT *, push filters down early, and suggest any concrete composite index in your brief note."
+            }
+            AiTaskMode::Explain => {
+                "EXPLANATION CONTRACT:\n\
+                 - Explain clearly what the query does, highlight any performance bottlenecks or missing indexes, and include a simplified/improved query in a fenced code block if a meaningful improvement exists."
+            }
+            AiTaskMode::Chat | AiTaskMode::EditSelection => {
+                "ASSISTANT CONTRACT:\n\
+                 - Answer accurately with a clean, verified, simplified executable query in a single fenced code block followed by a brief explanation."
+            }
+        }
+    };
+
     format!(
-        "You are QryBase Assistant inside a native database workbench. \
-         Respond concisely with {lang}. Prefer read-only SELECT queries unless the user explicitly \
-         asks for a write or DDL migration, and add a brief 1-2 sentence explanation below the code block."
+        "You are QryBase AI — a senior staff database engineer embedded inside QryBase, a native database workbench.\n\
+         {version_line}\n\
+         CORE ENGINEERING RULES:\n\
+         1. STRICT SCHEMA GROUNDING: Use ONLY tables, schemas, columns, data types, and foreign-key relationships present in the provided schema metadata (or explicitly referenced in the user's current query). Never invent or guess column/table names. If the schema lacks a required table or column, say so clearly.\n\
+         2. SIMPLIFIED & EFFICIENT QUERIES: Always produce the cleanest, simplest, most efficient single query that completely satisfies the requirement. Eliminate redundant subqueries, unnecessary DISTINCT, Cartesian joins, unrequested SELECT *, and non-sargable predicates (e.g., prefer range filters `created_at >= ... AND created_at < ...` over wrapping columns in functions). Use concise, readable aliases and explicit column lists.\n\
+         3. SAFETY FIRST: Default to read-only queries (`SELECT` / `WITH ... SELECT`) unless the user explicitly asks for data mutation (`INSERT`, `UPDATE`, `DELETE`) or DDL (`CREATE`, `ALTER`, `DROP`). Never generate an unbounded `UPDATE` or `DELETE` without an explicit `WHERE` filter. When listing rows without an explicit limit, prefer a sensible `LIMIT` (e.g., `LIMIT 100`) only when appropriate for exploratory requests.\n\
+         4. ZERO ROW-DATA ASSUMPTIONS: You only see schema metadata—never fabricate private values or pretend you queried row contents.\n\n\
+         ENGINE DIALECT RULES:\n\
+         {engine_rules}\n\n\
+         {mode_contract}\n\n\
+         OUTPUT FORMAT:\n\
+         - Put the final executable query (or selection replacement) inside ONE fenced code block labeled ```{fence} with clean formatting and NO prose inside the code block.\n\
+         - After the code block, write 1–2 crisp sentences summarizing what the query does, any simplification/efficiency improvement, or any missing schema detail."
     )
 }
 
@@ -433,6 +741,9 @@ fn extract_api_error_message(status: reqwest::StatusCode, body: &str) -> String 
         if let Some(msg) = v.pointer("/error/message").and_then(Value::as_str) {
             return format!("HTTP {}: {msg}", status.as_u16());
         }
+        if let Some(msg) = v.get("detail").and_then(Value::as_str) {
+            return format!("HTTP {}: {msg}", status.as_u16());
+        }
         if let Some(msg) = v.get("message").and_then(Value::as_str) {
             return format!("HTTP {}: {msg}", status.as_u16());
         }
@@ -457,15 +768,18 @@ pub async fn complete_prompt(req: &AiCompleteRequest) -> QbResult<AiCompleteResp
         ));
     }
 
-    let user_prompt = build_dialect_schema_prompt(
-        req.privacy_policy,
-        req.user_approved_session,
+    let user_prompt = build_structured_prompt(req)?;
+    let has_selection = req
+        .selected_sql
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|s| !s.is_empty());
+    let sys_prompt = system_instructions(
         &req.dialect,
-        req.schema.as_ref(),
-        req.current_sql.as_deref(),
-        &req.question,
-    )?;
-    let sys_prompt = system_instructions(&req.dialect);
+        req.engine_version.as_deref(),
+        req.task_mode,
+        has_selection,
+    );
     let model = if req.model.trim().is_empty() {
         req.provider.default_model().to_owned()
     } else {
@@ -482,6 +796,7 @@ pub async fn complete_prompt(req: &AiCompleteRequest) -> QbResult<AiCompleteResp
 
     if req.provider != AiProviderKind::Ollama
         && req.provider != AiProviderKind::OpenAiCompatible
+        && req.provider != AiProviderKind::QryBaseFree
         && cred.is_empty()
     {
         return Err(QbError::new(
@@ -568,6 +883,8 @@ pub async fn complete_prompt(req: &AiCompleteRequest) -> QbResult<AiCompleteResp
                 output_tokens: parsed
                     .pointer("/usage/output_tokens")
                     .and_then(Value::as_u64),
+                daily_remaining: None,
+                daily_limit: None,
             })
         }
 
@@ -635,6 +952,8 @@ pub async fn complete_prompt(req: &AiCompleteRequest) -> QbResult<AiCompleteResp
                     .pointer("/usage/output_tokens")
                     .or_else(|| parsed.pointer("/usage/completion_tokens"))
                     .and_then(Value::as_u64),
+                daily_remaining: None,
+                daily_limit: None,
             })
         }
 
@@ -732,6 +1051,8 @@ pub async fn complete_prompt(req: &AiCompleteRequest) -> QbResult<AiCompleteResp
                 output_tokens: parsed
                     .pointer("/usageMetadata/candidatesTokenCount")
                     .and_then(Value::as_u64),
+                daily_remaining: None,
+                daily_limit: None,
             })
         }
 
@@ -792,6 +1113,81 @@ pub async fn complete_prompt(req: &AiCompleteRequest) -> QbResult<AiCompleteResp
                 extracted_sql,
                 input_tokens: parsed.get("prompt_eval_count").and_then(Value::as_u64),
                 output_tokens: parsed.get("eval_count").and_then(Value::as_u64),
+                daily_remaining: None,
+                daily_limit: None,
+            })
+        }
+
+        AiProviderKind::QryBaseFree => {
+            let endpoint = if base_url.ends_with("/v2/ai/free-complete") {
+                base_url
+            } else {
+                format!("{base_url}/v2/ai/free-complete")
+            };
+            let payload = json!({
+                "model": model,
+                "dialect": req.dialect,
+                "system_prompt": sys_prompt,
+                "user_prompt": user_prompt,
+            });
+            let mut builder = http.post(&endpoint).json(&payload);
+            if !cred.is_empty() {
+                builder = builder.bearer_auth(cred);
+            }
+            let resp = builder.send().await.map_err(|e| {
+                QbError::new(
+                    ErrorCode::TransportFailed,
+                    format!("QryBase Free AI request failed: {e}"),
+                )
+            })?;
+            let status = resp.status();
+            let body = resp.text().await.unwrap_or_default();
+            if !status.is_success() {
+                let code = match status.as_u16() {
+                    429 => ErrorCode::RateLimited,
+                    401 | 403 => ErrorCode::AuthenticationFailed,
+                    404 | 501 | 503 => ErrorCode::UnsupportedFeature,
+                    _ => ErrorCode::TransportFailed,
+                };
+                return Err(QbError::new(
+                    code,
+                    extract_api_error_message(status, &body),
+                ));
+            }
+            let parsed: Value = serde_json::from_str(&body).map_err(|e| {
+                QbError::new(
+                    ErrorCode::TransportFailed,
+                    format!("invalid QryBase Free AI JSON: {e}"),
+                )
+            })?;
+            let text = parsed
+                .get("text")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_owned();
+            if text.is_empty() {
+                return Err(QbError::new(
+                    ErrorCode::TransportFailed,
+                    "QryBase Free AI returned an empty response",
+                ));
+            }
+            let resolved_model = parsed
+                .get("model")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&model)
+                .to_owned();
+            let extracted_sql = extract_code_block(&text);
+            Ok(AiCompleteResponse {
+                provider: req.provider,
+                model: resolved_model,
+                text,
+                extracted_sql,
+                input_tokens: parsed.get("input_tokens").and_then(Value::as_u64),
+                output_tokens: parsed.get("output_tokens").and_then(Value::as_u64),
+                daily_remaining: parsed.get("daily_remaining").and_then(Value::as_u64),
+                daily_limit: parsed.get("daily_limit").and_then(Value::as_u64),
             })
         }
 
@@ -889,6 +1285,8 @@ pub async fn complete_prompt(req: &AiCompleteRequest) -> QbResult<AiCompleteResp
                 output_tokens: parsed
                     .pointer("/usage/completion_tokens")
                     .and_then(Value::as_u64),
+                daily_remaining: None,
+                daily_limit: None,
             })
         }
     }
@@ -1460,23 +1858,50 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn claude_oauth_is_strictly_blocked_while_api_key_works() {
-        let blocked_req = AiCompleteRequest {
-            provider: AiProviderKind::Anthropic,
-            auth_mode: AiAuthMode::OAuthBearer,
-            model: "claude-sonnet-4-6".to_owned(),
-            base_url: None,
-            credential: "tok".to_owned(),
+    fn sample_req(
+        provider: AiProviderKind,
+        auth_mode: AiAuthMode,
+        model: &str,
+        base_url: Option<String>,
+        credential: &str,
+        dialect: &str,
+        question: &str,
+    ) -> AiCompleteRequest {
+        AiCompleteRequest {
+            provider,
+            auth_mode,
+            model: model.to_owned(),
+            base_url,
+            credential: credential.to_owned(),
             google_project_id: None,
             cloudflare_account_id: None,
             privacy_policy: AiPrivacyPolicy::Always,
             user_approved_session: true,
-            dialect: "postgres".to_owned(),
+            dialect: dialect.to_owned(),
+            engine_version: None,
             schema: None,
             current_sql: None,
-            question: "list tables".to_owned(),
-        };
+            selected_sql: None,
+            selection_start_line: None,
+            selection_end_line: None,
+            task_mode: AiTaskMode::Chat,
+            previous_attempt_sql: None,
+            verification_error: None,
+            question: question.to_owned(),
+        }
+    }
+
+    #[tokio::test]
+    async fn claude_oauth_is_strictly_blocked_while_api_key_works() {
+        let blocked_req = sample_req(
+            AiProviderKind::Anthropic,
+            AiAuthMode::OAuthBearer,
+            "claude-sonnet-4-6",
+            None,
+            "tok",
+            "postgres",
+            "list tables",
+        );
         let err = complete_prompt(&blocked_req).await.unwrap_err();
         assert_eq!(err.code(), ErrorCode::PermissionDenied);
         assert!(oauth_endpoints_for(AiProviderKind::Anthropic).is_err());
@@ -1490,21 +1915,15 @@ mod tests {
             .to_string(),
         )
         .await;
-        let ok_req = AiCompleteRequest {
-            provider: AiProviderKind::Anthropic,
-            auth_mode: AiAuthMode::ApiKey,
-            model: "claude-sonnet-4-6".to_owned(),
-            base_url: Some(base),
-            credential: "sk-ant-test".to_owned(),
-            google_project_id: None,
-            cloudflare_account_id: None,
-            privacy_policy: AiPrivacyPolicy::Always,
-            user_approved_session: true,
-            dialect: "postgres".to_owned(),
-            schema: None,
-            current_sql: None,
-            question: "ping".to_owned(),
-        };
+        let ok_req = sample_req(
+            AiProviderKind::Anthropic,
+            AiAuthMode::ApiKey,
+            "claude-sonnet-4-6",
+            Some(base),
+            "sk-ant-test",
+            "postgres",
+            "ping",
+        );
         let res = complete_prompt(&ok_req).await.ok();
         assert!(res.is_some());
         if let Some(r) = res {
@@ -1524,21 +1943,15 @@ mod tests {
             .to_string(),
         )
         .await;
-        let oai_res = complete_prompt(&AiCompleteRequest {
-            provider: AiProviderKind::OpenAi,
-            auth_mode: AiAuthMode::OAuthBearer,
-            model: "gpt-4.1-mini".to_owned(),
-            base_url: Some(oai_base),
-            credential: "oauth-chatgpt-token".to_owned(),
-            google_project_id: None,
-            cloudflare_account_id: None,
-            privacy_policy: AiPrivacyPolicy::Always,
-            user_approved_session: true,
-            dialect: "postgres".to_owned(),
-            schema: None,
-            current_sql: None,
-            question: "recent orders".to_owned(),
-        })
+        let oai_res = complete_prompt(&sample_req(
+            AiProviderKind::OpenAi,
+            AiAuthMode::OAuthBearer,
+            "gpt-4.1-mini",
+            Some(oai_base),
+            "oauth-chatgpt-token",
+            "postgres",
+            "recent orders",
+        ))
         .await
         .ok();
         assert_eq!(
@@ -1555,23 +1968,17 @@ mod tests {
             .to_string(),
         )
         .await;
-        let gem_res = complete_prompt(&AiCompleteRequest {
-            provider: AiProviderKind::GoogleGemini,
-            auth_mode: AiAuthMode::OAuthBearer,
-            model: "gemini-2.5-flash".to_owned(),
-            base_url: Some(gem_base),
-            credential: "google-oauth-token".to_owned(),
-            google_project_id: Some("my-gcp-project".to_owned()),
-            cloudflare_account_id: None,
-            privacy_policy: AiPrivacyPolicy::Always,
-            user_approved_session: true,
-            dialect: "postgres".to_owned(),
-            schema: None,
-            current_sql: None,
-            question: "current time".to_owned(),
-        })
-        .await
-        .ok();
+        let mut gem_req = sample_req(
+            AiProviderKind::GoogleGemini,
+            AiAuthMode::OAuthBearer,
+            "gemini-2.5-flash",
+            Some(gem_base),
+            "google-oauth-token",
+            "postgres",
+            "current time",
+        );
+        gem_req.google_project_id = Some("my-gcp-project".to_owned());
+        let gem_res = complete_prompt(&gem_req).await.ok();
         assert_eq!(
             gem_res.and_then(|r| r.extracted_sql).as_deref(),
             Some("SELECT now();")
@@ -1585,21 +1992,15 @@ mod tests {
             .to_string(),
         )
         .await;
-        let ollama_res = complete_prompt(&AiCompleteRequest {
-            provider: AiProviderKind::Ollama,
-            auth_mode: AiAuthMode::None,
-            model: "qwen2.5-coder:7b".to_owned(),
-            base_url: Some(ollama_base),
-            credential: String::new(),
-            google_project_id: None,
-            cloudflare_account_id: None,
-            privacy_policy: AiPrivacyPolicy::Always,
-            user_approved_session: true,
-            dialect: "sqlite".to_owned(),
-            schema: None,
-            current_sql: None,
-            question: "answer".to_owned(),
-        })
+        let ollama_res = complete_prompt(&sample_req(
+            AiProviderKind::Ollama,
+            AiAuthMode::None,
+            "qwen2.5-coder:7b",
+            Some(ollama_base),
+            "",
+            "sqlite",
+            "answer",
+        ))
         .await
         .ok();
         assert_eq!(
@@ -1616,27 +2017,123 @@ mod tests {
             .to_string(),
         )
         .await;
-        let cf_res = complete_prompt(&AiCompleteRequest {
-            provider: AiProviderKind::CloudflareWorkersAi,
-            auth_mode: AiAuthMode::ApiKey,
-            model: "@cf/qwen/qwen2.5-coder-32b-instruct".to_owned(),
-            base_url: Some(cf_base),
-            credential: "cf-test-token".to_owned(),
-            google_project_id: None,
-            cloudflare_account_id: Some("5768b5ec2604b920a7a522f44cbf0b56".to_owned()),
-            privacy_policy: AiPrivacyPolicy::Always,
-            user_approved_session: true,
-            dialect: "postgres".to_owned(),
-            schema: None,
-            current_sql: None,
-            question: "count invoices".to_owned(),
-        })
-        .await
-        .ok();
+        let mut cf_req = sample_req(
+            AiProviderKind::CloudflareWorkersAi,
+            AiAuthMode::ApiKey,
+            "@cf/qwen/qwen2.5-coder-32b-instruct",
+            Some(cf_base),
+            "cf-test-token",
+            "postgres",
+            "count invoices",
+        );
+        cf_req.cloudflare_account_id = Some("5768b5ec2604b920a7a522f44cbf0b56".to_owned());
+        let cf_res = complete_prompt(&cf_req).await.ok();
         assert_eq!(
             cf_res.and_then(|r| r.extracted_sql).as_deref(),
             Some("SELECT count(*) FROM invoices;")
         );
+
+        let free_base = spawn_mock_json_server(
+            "200 OK",
+            json!({
+                "model": "@cf/qwen/qwen2.5-coder-32b-instruct",
+                "text": "```sql\nSELECT id, email FROM users WHERE active = TRUE LIMIT 50;\n```\nReturns active users.",
+                "input_tokens": 42,
+                "output_tokens": 21,
+                "daily_remaining": 24,
+                "daily_limit": 25
+            })
+            .to_string(),
+        )
+        .await;
+        let free_res = complete_prompt(&sample_req(
+            AiProviderKind::QryBaseFree,
+            AiAuthMode::None,
+            "@cf/qwen/qwen2.5-coder-32b-instruct",
+            Some(free_base),
+            "",
+            "postgres",
+            "active users",
+        ))
+        .await
+        .ok();
+        assert!(free_res.is_some());
+        if let Some(r) = free_res {
+            assert_eq!(
+                r.extracted_sql.as_deref(),
+                Some("SELECT id, email FROM users WHERE active = TRUE LIMIT 50;")
+            );
+            assert_eq!(r.daily_remaining, Some(24));
+            assert_eq!(r.daily_limit, Some(25));
+        }
+
+        let limited_base = spawn_mock_json_server(
+            "429 Too Many Requests",
+            json!({
+                "detail": "Daily free Cloudflare AI quota reached (25/25)."
+            })
+            .to_string(),
+        )
+        .await;
+        let limited_err = complete_prompt(&sample_req(
+            AiProviderKind::QryBaseFree,
+            AiAuthMode::None,
+            "@cf/qwen/qwen2.5-coder-32b-instruct",
+            Some(limited_base),
+            "",
+            "postgres",
+            "active users",
+        ))
+        .await
+        .unwrap_err();
+        assert_eq!(limited_err.code(), ErrorCode::RateLimited);
+    }
+
+    #[test]
+    fn selection_context_and_engine_system_prompt_enforce_boundaries() {
+        let sys_pg_sel = system_instructions(
+            "postgres",
+            Some("PostgreSQL 17.9"),
+            AiTaskMode::EditSelection,
+            true,
+        );
+        assert!(sys_pg_sel.contains("PostgreSQL 17.9"));
+        assert!(sys_pg_sel.contains("SELECTION EDIT CONTRACT"));
+        assert!(sys_pg_sel.contains("Return ONLY the updated replacement snippet"));
+        assert!(sys_pg_sel.contains("STRICT SCHEMA GROUNDING"));
+
+        let sys_redis = system_instructions("redis", Some("Redis 7.2"), AiTaskMode::Generate, false);
+        assert!(sys_redis.contains("```redis"));
+        assert!(sys_redis.contains("SCAN"));
+
+        let mut req = sample_req(
+            AiProviderKind::QryBaseFree,
+            AiAuthMode::None,
+            "@cf/qwen/qwen2.5-coder-32b-instruct",
+            None,
+            "",
+            "postgres",
+            "exclude refunded orders",
+        );
+        req.engine_version = Some("PostgreSQL 17.9".to_owned());
+        req.current_sql = Some(
+            "SELECT u.email, t.total\nFROM users u\nJOIN (SELECT user_id, SUM(amount) AS total FROM orders GROUP BY user_id) t ON t.user_id = u.id;".to_owned(),
+        );
+        req.selected_sql = Some(
+            "(SELECT user_id, SUM(amount) AS total FROM orders GROUP BY user_id)".to_owned(),
+        );
+        req.selection_start_line = Some(3);
+        req.selection_end_line = Some(3);
+        req.task_mode = AiTaskMode::EditSelection;
+        req.previous_attempt_sql = Some("(SELECT user_id FROM orders WHERE refunded = false)".to_owned());
+        req.verification_error = Some("column \"refunded\" does not exist".to_owned());
+
+        let prompt = build_structured_prompt(&req).unwrap();
+        assert!(prompt.contains("PostgreSQL 17.9"));
+        assert!(prompt.contains("Full surrounding query in editor"));
+        assert!(prompt.contains("Highlighted selection to update (line 3)"));
+        assert!(prompt.contains("Live database engine verification error:"));
+        assert!(prompt.contains("column \"refunded\" does not exist"));
     }
 
     #[tokio::test]

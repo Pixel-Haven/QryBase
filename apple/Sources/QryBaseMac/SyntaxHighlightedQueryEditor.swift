@@ -2,15 +2,58 @@ import AppKit
 import QryBaseKit
 import SwiftUI
 
+private final class QryBaseQueryTextView: NSTextView {
+    var onAiEditSelection: (() -> Void)?
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let baseMenu = super.menu(for: event) ?? NSMenu()
+        if selectedRange().length > 0, onAiEditSelection != nil {
+            let item = NSMenuItem(
+                title: "Edit Selection with QryBase AI… (⌘⇧K)",
+                action: #selector(handleAiEditSelectionMenu(_:)),
+                keyEquivalent: ""
+            )
+            item.target = self
+            baseMenu.insertItem(NSMenuItem.separator(), at: 0)
+            baseMenu.insertItem(item, at: 0)
+        }
+        return baseMenu
+    }
+
+    @objc private func handleAiEditSelectionMenu(_ sender: Any?) {
+        onAiEditSelection?()
+    }
+}
+
 /// Native AppKit `NSTextView` query editor powered by Rust `qrybase-core` multi-dialect
 /// tokenization (PostgreSQL, MySQL, MariaDB, SQLite, DuckDB, MSSQL, ClickHouse, Redis/Valkey,
 /// MongoDB/MQL, Elasticsearch/DynamoDB JSON). Zero WebViews, full native undo/redo & find bar.
 struct SyntaxHighlightedQueryEditor: NSViewRepresentable {
     @Binding var text: String
+    @Binding var selectedRange: NSRange
     let dialect: String
     let isDarkMode: Bool
     var fontSize: CGFloat = 12.5
     var backgroundHex: UInt32? = nil
+    var onAiEditSelection: (() -> Void)? = nil
+
+    init(
+        text: Binding<String>,
+        selectedRange: Binding<NSRange> = .constant(NSRange(location: 0, length: 0)),
+        dialect: String,
+        isDarkMode: Bool,
+        fontSize: CGFloat = 12.5,
+        backgroundHex: UInt32? = nil,
+        onAiEditSelection: (() -> Void)? = nil
+    ) {
+        self._text = text
+        self._selectedRange = selectedRange
+        self.dialect = dialect
+        self.isDarkMode = isDarkMode
+        self.fontSize = fontSize
+        self.backgroundHex = backgroundHex
+        self.onAiEditSelection = onAiEditSelection
+    }
 
     func makeCoordinator() -> Coordinator {
         Coordinator(parent: self)
@@ -24,8 +67,9 @@ struct SyntaxHighlightedQueryEditor: NSViewRepresentable {
         scrollView.borderType = .noBorder
         scrollView.drawsBackground = true
 
-        let textView = NSTextView()
+        let textView = QryBaseQueryTextView()
         textView.delegate = context.coordinator
+        textView.onAiEditSelection = onAiEditSelection
         textView.isEditable = true
         textView.isSelectable = true
         textView.isRichText = false
@@ -79,6 +123,9 @@ struct SyntaxHighlightedQueryEditor: NSViewRepresentable {
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
         context.coordinator.parent = self
         guard let textView = scrollView.documentView as? NSTextView else { return }
+        if let qv = textView as? QryBaseQueryTextView {
+            qv.onAiEditSelection = onAiEditSelection
+        }
 
         let themeChanged = context.coordinator.lastDarkMode != isDarkMode
             || context.coordinator.lastBackgroundHex != backgroundHex
@@ -97,7 +144,14 @@ struct SyntaxHighlightedQueryEditor: NSViewRepresentable {
         if textView.string != text {
             context.coordinator.isUpdatingFromSwiftUI = true
             let prevRange = textView.selectedRange()
-            textView.string = text
+            let fullRange = NSRange(location: 0, length: (textView.string as NSString).length)
+            // Route through NSTextView's undo-aware replacement when possible so ⌘Z undoes AI edits cleanly.
+            if textView.shouldChangeText(in: fullRange, replacementString: text) {
+                textView.textStorage?.replaceCharacters(in: fullRange, with: text)
+                textView.didChangeText()
+            } else {
+                textView.string = text
+            }
             context.coordinator.applyHighlighting(
                 to: textView,
                 dialect: dialect,
@@ -105,9 +159,13 @@ struct SyntaxHighlightedQueryEditor: NSViewRepresentable {
                 fontSize: fontSize
             )
             let newLen = (text as NSString).length
-            let clampedLoc = min(prevRange.location, newLen)
-            let clampedLen = min(prevRange.length, max(0, newLen - clampedLoc))
-            textView.setSelectedRange(NSRange(location: clampedLoc, length: clampedLen))
+            let desired = selectedRange.location != NSNotFound && selectedRange.location + selectedRange.length <= newLen
+                ? selectedRange
+                : NSRange(
+                    location: min(prevRange.location, newLen),
+                    length: min(prevRange.length, max(0, newLen - min(prevRange.location, newLen)))
+                )
+            textView.setSelectedRange(desired)
             context.coordinator.isUpdatingFromSwiftUI = false
         } else if themeChanged || dialectChanged || fontChanged {
             context.coordinator.applyHighlighting(
@@ -147,6 +205,20 @@ struct SyntaxHighlightedQueryEditor: NSViewRepresentable {
                     isDarkMode: parent.isDarkMode,
                     fontSize: parent.fontSize
                 )
+            }
+        }
+
+        func textViewDidChangeSelection(_ notification: Notification) {
+            guard !isUpdatingFromSwiftUI,
+                  let textView = notification.object as? NSTextView else { return }
+            let range = textView.selectedRange()
+            if parent.selectedRange != range {
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
+                    if self.parent.selectedRange != range {
+                        self.parent.selectedRange = range
+                    }
+                }
             }
         }
 

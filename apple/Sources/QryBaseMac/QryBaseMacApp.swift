@@ -692,6 +692,12 @@ private struct QryBaseCommands: Commands {
             Button("Beautify SQL") { state?.beautifyCurrentSQL() }
                 .keyboardShortcut("i", modifiers: .command)
                 .disabled(state?.activeConnection == nil)
+            Button("Generate / Edit SQL with AI…") {
+                ensureSQLTabVisible()
+                state?.showInlineAiBar = true
+            }
+            .keyboardShortcut("k", modifiers: [.shift, .command])
+            .disabled(state?.activeConnection == nil)
             Divider()
             Button("Toggle Left Sidebar") { state?.showLeftSidebar.toggle() }
                 .keyboardShortcut("0", modifiers: .command)

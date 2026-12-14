@@ -57,6 +57,7 @@ struct WorkspaceView: View {
     @State private var editingCell: StagedCellKey?
     @State private var editDraft: String = ""
     @FocusState private var isEditingCellFocused: Bool
+    @FocusState private var inlineAiFieldFocused: Bool
     @State private var showColumnsPopover: Bool = false
     @State private var newQueryTitle: String = ""
 
@@ -1338,14 +1339,24 @@ struct WorkspaceView: View {
     // MARK: - SQL Editor Split View (DESIGN_SYSTEM.md §2.3)
     private var sqlEditorSplitView: some View {
         VStack(spacing: 0) {
+            if state.showInlineAiBar {
+                inlineSqlAiBar
+            }
+
             SyntaxHighlightedQueryEditor(
                 text: $state.sqlText,
+                selectedRange: $state.inlineAiSelectionRange,
                 dialect: state.activeConnection?.syntaxDialect ?? "postgres",
-                isDarkMode: state.isDarkMode
+                isDarkMode: state.isDarkMode,
+                onAiEditSelection: {
+                    state.showInlineAiBar = true
+                    state.inlineAiUseSelection = true
+                    inlineAiFieldFocused = true
+                }
             )
-            .frame(minHeight: 190)
+            .frame(minHeight: 168)
 
-            // Exact TablePlus Middle Action Divider (32px): status | Limit | Export | Beautify ⌘I | Run Current ⌘↩
+            // Exact TablePlus Middle Action Divider (32px): status | Limit | Export | AI | Beautify ⌘I | Run Current ⌘↩
             HStack(spacing: 8) {
                 if state.isBusy {
                     ProgressView()
@@ -1377,6 +1388,22 @@ struct WorkspaceView: View {
                 .fixedSize()
                 .disabled(state.sqlResultHandle == 0)
 
+                Button {
+                    state.showInlineAiBar.toggle()
+                    if state.showInlineAiBar {
+                        inlineAiFieldFocused = true
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "sparkles")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(state.showInlineAiBar ? QryBasePalette.brandEmerald : t.muted)
+                        Text("AI ⌘⇧K")
+                    }
+                }
+                .buttonStyle(NeutralOutlineButtonStyle(theme: t))
+                .help("Generate or edit selected SQL with AI (⌘⇧K)")
+
                 Button("Beautify ⌘I") { state.beautifyCurrentSQL() }
                     .buttonStyle(NeutralOutlineButtonStyle(theme: t))
                 Button("Run Current ⌘↩") {
@@ -1397,6 +1424,326 @@ struct WorkspaceView: View {
             .overlay(Rectangle().fill(t.border).frame(height: 1), alignment: .bottom)
 
             denseZebraGrid
+        }
+    }
+
+    // MARK: - Inline SQL AI Query Composer (Selection Context + Verified Generation)
+    @ViewBuilder
+    private var inlineSqlAiBar: some View {
+        let effectiveProvider = state.inlineAiEffectiveProvider
+        let hasSelection = QryBaseAppState.selectedSQLSnippet(in: state.sqlText, range: state.inlineAiSelectionRange) != nil
+        let selLines = hasSelection ? QryBaseAppState.lineBounds(in: state.sqlText, for: state.inlineAiSelectionRange) : nil
+        let usingSelection = hasSelection && state.inlineAiUseSelection
+        let engineName = state.activeConnection?.engine.displayName ?? "SQL"
+
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 7) {
+                Image(systemName: "sparkles")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(QryBasePalette.brandEmerald)
+
+                if hasSelection, let lines = selLines {
+                    Button {
+                        state.inlineAiUseSelection.toggle()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: usingSelection ? "selection.pin.in.out" : "doc.text")
+                                .font(.system(size: 9.5))
+                            Text(usingSelection
+                                 ? (lines.start == lines.end ? "Selection L\(lines.start)" : "Selection L\(lines.start)–\(lines.end)")
+                                 : "Full Query")
+                                .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                        }
+                        .foregroundStyle(usingSelection ? QryBasePalette.brandEmerald : t.muted)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(usingSelection ? QryBasePalette.brandEmerald.opacity(0.14) : t.canvas)
+                        .overlay(
+                            Capsule().stroke(
+                                usingSelection ? QryBasePalette.brandEmerald.opacity(0.45) : t.border,
+                                lineWidth: 1
+                            )
+                        )
+                        .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .help(usingSelection
+                          ? "AI will update ONLY your highlighted SQL selection (click to switch to full query)"
+                          : "Click to scope AI to your highlighted SQL selection")
+                }
+
+                TextField(
+                    usingSelection
+                        ? "Describe how to update the selected \(engineName) fragment…"
+                        : "Describe the \(engineName) query you want (verified & simplified)…",
+                    text: $state.inlineAiPrompt
+                )
+                .textFieldStyle(.plain)
+                .font(.system(size: 12))
+                .foregroundStyle(t.text)
+                .focused($inlineAiFieldFocused)
+                .onSubmit {
+                    guard !state.inlineAiIsLoading else { return }
+                    Task { await state.generateInlineSQLAsync() }
+                }
+
+                Button {
+                    state.showAiSettingsModal = true
+                } label: {
+                    HStack(spacing: 4) {
+                        Circle()
+                            .fill(state.isAiProviderConfigured(effectiveProvider) ? QryBasePalette.brandEmerald : Color(hex: 0xD97706))
+                            .frame(width: 6, height: 6)
+                        if effectiveProvider == .qryBaseFree {
+                            if let rem = state.inlineAiDailyRemaining, let lim = state.inlineAiDailyLimit {
+                                Text("Free CF · \(rem)/\(lim)")
+                            } else {
+                                Text("Free CF Daily")
+                            }
+                        } else {
+                            Text(effectiveProvider.shortName)
+                        }
+                    }
+                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                    .foregroundStyle(t.muted)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(t.canvas)
+                    .overlay(Capsule().stroke(t.border, lineWidth: 1))
+                    .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .help(state.hasPersonalAiProviderConfigured
+                      ? "Active AI provider: \(effectiveProvider.rawValue) (click to change)"
+                      : "Defaulting to QryBase Free Daily Cloudflare AI — click to configure your own OpenAI, Gemini, Claude, Cloudflare, or Ollama key")
+
+                if !state.hasPersonalAiProviderConfigured {
+                    Button("Configure AI") {
+                        state.showAiSettingsModal = true
+                    }
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(QryBasePalette.brandEmerald)
+                    .buttonStyle(.plain)
+                    .help("Configure your own API key or OAuth login")
+                }
+
+                Button {
+                    Task { await state.generateInlineSQLAsync() }
+                } label: {
+                    HStack(spacing: 4) {
+                        if state.inlineAiIsLoading {
+                            ProgressView().controlSize(.mini)
+                            Text("Verifying…")
+                        } else {
+                            Text(usingSelection ? "Update Selection" : "Generate")
+                        }
+                    }
+                }
+                .buttonStyle(NeutralOutlineButtonStyle(theme: t))
+                .disabled(state.inlineAiIsLoading || state.inlineAiPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(t.toolbar)
+
+            if !state.inlineAiError.isEmpty {
+                HStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Color(hex: 0xE5484D))
+                    Text(state.inlineAiError)
+                        .font(.system(size: 11))
+                        .foregroundStyle(Color(hex: 0xE5484D))
+                        .lineLimit(3)
+                        .textSelection(.enabled)
+                    Spacer()
+                    if state.inlineAiNeedsConfigPrompt {
+                        if state.inlineAiEffectiveProvider != .qryBaseFree {
+                            Button("Use Free CF AI") {
+                                state.aiProvider = .qryBaseFree
+                                Task { await state.generateInlineSQLAsync(forceProvider: .qryBaseFree) }
+                            }
+                            .buttonStyle(NeutralOutlineButtonStyle(theme: t))
+                        }
+                        Button("Configure AI…") {
+                            state.showAiSettingsModal = true
+                        }
+                        .buttonStyle(NeutralOutlineButtonStyle(theme: t))
+                    }
+                    Button {
+                        state.inlineAiError = ""
+                        state.inlineAiNeedsConfigPrompt = false
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 10))
+                            .foregroundStyle(t.muted)
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(t.panel)
+                .overlay(Rectangle().fill(t.border).frame(height: 1), alignment: .top)
+            }
+
+            if !state.inlineAiCandidateSQL.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 8) {
+                        inlineVerificationBadge
+                        if state.inlineAiWasSelectionEdit {
+                            Text("Selection Replacement")
+                                .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(t.muted)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(t.canvas)
+                                .overlay(Capsule().stroke(t.border, lineWidth: 1))
+                                .clipShape(Capsule())
+                        }
+                        Spacer()
+                        if !state.inlineAiUsageNote.isEmpty {
+                            Text(state.inlineAiUsageNote)
+                                .font(.system(size: 10, design: .monospaced))
+                                .foregroundStyle(t.muted)
+                        }
+                        Button {
+                            state.discardInlineAiCandidate()
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 10))
+                                .foregroundStyle(t.muted)
+                        }
+                        .buttonStyle(.plain)
+                        .help("Discard AI suggestion")
+                    }
+
+                    ScrollView {
+                        Text(state.inlineAiCandidateSQL)
+                            .font(.system(size: 11.5, design: .monospaced))
+                            .foregroundStyle(t.text)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(8)
+                    }
+                    .frame(maxHeight: 136)
+                    .background(t.canvas)
+                    .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).stroke(t.border, lineWidth: 1))
+                    .cornerRadius(6)
+
+                    if !state.inlineAiExplanation.isEmpty {
+                        Text(state.inlineAiExplanation)
+                            .font(.system(size: 11))
+                            .foregroundStyle(t.muted)
+                            .lineLimit(3)
+                            .textSelection(.enabled)
+                    }
+
+                    HStack(spacing: 7) {
+                        Button {
+                            state.applyInlineAiCandidate()
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "checkmark")
+                                    .font(.system(size: 10.5, weight: .bold))
+                                Text(state.inlineAiWasSelectionEdit ? "Replace Selection" : "Apply to Editor")
+                                    .font(.system(size: 11.5, weight: .semibold))
+                            }
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 10)
+                            .frame(height: 24)
+                            .background(QryBasePalette.brandEmerald)
+                            .cornerRadius(5)
+                        }
+                        .buttonStyle(.plain)
+
+                        if !state.inlineAiWasSelectionEdit {
+                            Button("Apply & Run") {
+                                state.applyInlineAiCandidate()
+                                Task { await state.runCurrentSQLAsync() }
+                            }
+                            .buttonStyle(NeutralOutlineButtonStyle(theme: t))
+                        } else {
+                            Button("Open in New Tab") {
+                                let sql = state.inlineAiCandidateSQL
+                                state.discardInlineAiCandidate()
+                                state.openSqlTab(withSQL: sql)
+                            }
+                            .buttonStyle(NeutralOutlineButtonStyle(theme: t))
+                        }
+
+                        if case .failed = state.inlineAiVerification {
+                            Button("Retry Fix") {
+                                Task { await state.generateInlineSQLAsync(taskMode: "fix") }
+                            }
+                            .buttonStyle(NeutralOutlineButtonStyle(theme: t))
+                        }
+
+                        Button("Copy") {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(state.inlineAiCandidateSQL, forType: .string)
+                            state.setStatus("Copied generated SQL to clipboard")
+                        }
+                        .buttonStyle(NeutralOutlineButtonStyle(theme: t))
+
+                        Spacer()
+
+                        Button("Discard") {
+                            state.discardInlineAiCandidate()
+                        }
+                        .font(.system(size: 11))
+                        .foregroundStyle(t.muted)
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .background(t.panel)
+                .overlay(Rectangle().fill(t.border).frame(height: 1), alignment: .top)
+            }
+        }
+        .overlay(Rectangle().fill(t.border).frame(height: 1), alignment: .bottom)
+    }
+
+    @ViewBuilder
+    private var inlineVerificationBadge: some View {
+        switch state.inlineAiVerification {
+        case .none:
+            EmptyView()
+        case .verifying:
+            HStack(spacing: 5) {
+                ProgressView().controlSize(.mini)
+                Text("Verifying against live engine…")
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(t.muted)
+            }
+        case .verified(_, let detail, _):
+            HStack(spacing: 4) {
+                Image(systemName: "checkmark.seal.fill")
+                    .font(.system(size: 11))
+                    .foregroundStyle(QryBasePalette.brandEmerald)
+                Text(detail)
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(QryBasePalette.brandEmerald)
+            }
+        case .syntaxChecked(let detail):
+            HStack(spacing: 4) {
+                Image(systemName: "checkmark.circle")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Color(hex: 0xD97706))
+                Text(detail)
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(Color(hex: 0xD97706))
+            }
+        case .failed(let msg):
+            HStack(spacing: 4) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Color(hex: 0xE5484D))
+                Text("Engine check failed: \(msg)")
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(Color(hex: 0xE5484D))
+                    .lineLimit(2)
+            }
         }
     }
 
@@ -1699,6 +2046,17 @@ struct WorkspaceView: View {
                         .cornerRadius(5)
 
                     HStack(spacing: 6) {
+                        if state.activeIsSqlTab && state.inlineAiSelectionRange.length > 0 {
+                            Button("Replace Selection") {
+                                state.sqlText = QryBaseAppState.spliceSelection(
+                                    fullSQL: state.sqlText,
+                                    range: state.inlineAiSelectionRange,
+                                    replacement: state.aiExtractedSQL
+                                )
+                                state.setStatus("Replaced selected SQL from Assistant")
+                            }
+                            .buttonStyle(NeutralOutlineButtonStyle(theme: t))
+                        }
                         Button("Open in SQL Editor") {
                             state.openSqlTab(withSQL: state.aiExtractedSQL)
                         }

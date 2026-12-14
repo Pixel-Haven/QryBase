@@ -3207,10 +3207,11 @@ struct AiSettingsSheet: View {
 
     private func providerSubtitle(_ provider: AiProviderChoice) -> String {
         switch provider {
+        case .qryBaseFree: return "Zero-Config · 25 Free/Day"
         case .openAI: return "API Key · ChatGPT Login"
         case .gemini: return "AI Studio · Google OAuth"
         case .anthropic: return "API Key Only"
-        case .cloudflare: return "Free Daily Tier · Edge"
+        case .cloudflare: return "Own Free 10k Neurons/Day"
         case .ollama: return "Free Local Models"
         case .openAICompatible: return "OpenRouter · Groq · Custom"
         case .localOffline: return "Zero Network Fallback"
@@ -3268,10 +3269,11 @@ struct AiSettingsSheet: View {
 
     private func providerDescription(_ provider: AiProviderChoice) -> String {
         switch provider {
+        case .qryBaseFree: return "Built-in daily free Cloudflare Workers AI tier via QryBase Cloud (no API key needed)"
         case .openAI: return "GPT-4.1, GPT-5 & o4-mini via API key or official Sign in with ChatGPT"
         case .gemini: return "Gemini 2.5 Flash/Pro via free AI Studio key or Google Cloud OAuth"
         case .anthropic: return "Claude Sonnet 4.6, Opus 4.6 & Haiku 4.5 via official API key"
-        case .cloudflare: return "Free daily Workers AI quota (10,000 Neurons/day) · Qwen Coder, Llama 4 & DeepSeek"
+        case .cloudflare: return "Bring your own Cloudflare Workers AI token (10,000 free Neurons/day)"
         case .ollama: return "Run local open-weight SQL models on your Mac with zero cost"
         case .openAICompatible: return "Any OpenAI-compatible gateway (OpenRouter, Groq, DeepSeek, LM Studio)"
         case .localOffline: return "Deterministic local SQL templates from active table metadata"
@@ -3302,7 +3304,13 @@ struct AiSettingsSheet: View {
                         Rectangle().fill(t.border).frame(height: 1)
                     }
 
-                    if selectedProvider == .ollama {
+                    if selectedProvider == .qryBaseFree {
+                        aiRow("Credentials") {
+                            Text("Included free daily quota (25 req/day)")
+                                .font(.system(size: 12))
+                                .foregroundStyle(QryBasePalette.brandEmerald)
+                        }
+                    } else if selectedProvider == .ollama {
                         aiRow("Credentials") {
                             Text("Not required (local loopback)")
                                 .font(.system(size: 12))
@@ -3316,7 +3324,13 @@ struct AiSettingsSheet: View {
                 }
             }
 
-            if selectedProvider == .anthropic {
+            if selectedProvider == .qryBaseFree {
+                infoNoticeBanner(
+                    icon: "sparkles.rectangle.stack",
+                    tint: t.emerald,
+                    text: "Works out of the box using PixelHaven's daily free Cloudflare Workers AI pool via your active QryBase server (zero row data sent, zero prompt logging). Need higher volume? Plug in your own Cloudflare, OpenAI, Gemini, Claude, or Ollama key anytime."
+                )
+            } else if selectedProvider == .anthropic {
                 infoNoticeBanner(
                     icon: "shield.lefthalf.filled",
                     tint: Color(hex: 0xD97706),
@@ -3562,12 +3576,18 @@ struct AiSettingsSheet: View {
 
                     Rectangle().fill(t.border).frame(height: 1)
 
-                    aiRow("Base URL") {
-                        TextField(selectedProvider.defaultBaseURL, text: $baseURL)
-                            .textFieldStyle(.plain)
-                            .multilineTextAlignment(.trailing)
-                            .font(.system(size: 12, design: .monospaced))
-                            .foregroundStyle(t.text)
+                    aiRow(selectedProvider == .qryBaseFree ? "Server Origin" : "Base URL") {
+                        if selectedProvider == .qryBaseFree {
+                            Text(state.cloudOrigin)
+                                .font(.system(size: 12, design: .monospaced))
+                                .foregroundStyle(t.muted)
+                        } else {
+                            TextField(selectedProvider.defaultBaseURL, text: $baseURL)
+                                .textFieldStyle(.plain)
+                                .multilineTextAlignment(.trailing)
+                                .font(.system(size: 12, design: .monospaced))
+                                .foregroundStyle(t.text)
+                        }
                     }
                 }
             }

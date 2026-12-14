@@ -187,6 +187,7 @@ fn parse_ai_provider(raw: &str) -> Result<AiProviderKind, String> {
         "openai" | "open_ai" => Ok(AiProviderKind::OpenAi),
         "gemini" | "google" | "google_gemini" => Ok(AiProviderKind::GoogleGemini),
         "cloudflare" | "cloudflare_workers_ai" => Ok(AiProviderKind::CloudflareWorkersAi),
+        "qrybase_free" | "free_cloudflare" => Ok(AiProviderKind::QryBaseFree),
         "xai" | "x_ai" => Ok(AiProviderKind::XAi),
         "ollama" => Ok(AiProviderKind::Ollama),
         "openai_compatible" | "open_ai_compatible" => Ok(AiProviderKind::OpenAiCompatible),

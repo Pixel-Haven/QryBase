@@ -66,6 +66,13 @@ type Config struct {
 	// strictly empty/air-gapped by default in selfhosted mode unless operator sets them).
 	UpdateManifestURL  string
 	UpdateManifestFile string
+
+	// Optional Cloudflare Workers AI free daily quota relay (strictly disabled when unset).
+	CFAIAccountID        string
+	CFAIAPIToken         string
+	CFAIModel            string
+	CFAIDailyUserLimit   int
+	CFAIDailyGlobalLimit int
 }
 
 // LoadFromEnv parses and validates runtime configuration from environment variables.
@@ -214,33 +221,47 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 	}
 	updateManifestFile := get("UPDATE_MANIFEST_FILE", "")
 
+	cfAIDailyUserLimit, err := parseIntStrict("CF_AI_DAILY_USER_LIMIT", get("CF_AI_DAILY_USER_LIMIT", "25"), 1, 10_000)
+	if err != nil {
+		return Config{}, err
+	}
+	cfAIDailyGlobalLimit, err := parseIntStrict("CF_AI_DAILY_GLOBAL_LIMIT", get("CF_AI_DAILY_GLOBAL_LIMIT", "400"), 1, 100_000)
+	if err != nil {
+		return Config{}, err
+	}
+
 	cfg := Config{
-		Profile:             profile,
-		ListenAddr:          get("LISTEN_ADDR", ":8080"),
-		DatabaseURL:         dbURL,
-		PublicAPIOrigin:     apiOrigin,
-		PublicShareOrigin:   shareOrigin,
-		PublicAccountOrigin: accountOrigin,
-		SigningPrivateKey:   signingKey,
-		ClientIPMode:        ipMode,
-		ClientIPHeader:      clientIPHeader,
-		TrustedProxyCIDRs:   trustedCIDRs,
-		PasswordSync:        passwordSync,
-		HistorySync:         historySync,
-		SharesEnabled:       sharesEnabled,
-		ShareMaxLinks:       shareMaxLinks,
-		ShareMaxRows:        shareMaxRows,
-		RateLimitPerMinute:  rateLimit,
-		AccessTokenTTL:      15 * time.Minute,
-		RefreshTokenTTL:     30 * 24 * time.Hour,
-		StepUpWindow:        5 * time.Minute,
-		OIDCIssuerURL:       oidcIssuer,
-		OIDCClientID:        get("OIDC_CLIENT_ID", ""),
-		OIDCClientSecret:    get("OIDC_CLIENT_SECRET", ""),
-		OIDCAdminGroupIDs:   adminGroups,
-		AllowDevAuth:        allowDevAuth,
-		UpdateManifestURL:   updateManifestURL,
-		UpdateManifestFile:  updateManifestFile,
+		Profile:              profile,
+		ListenAddr:           get("LISTEN_ADDR", ":8080"),
+		DatabaseURL:          dbURL,
+		PublicAPIOrigin:      apiOrigin,
+		PublicShareOrigin:    shareOrigin,
+		PublicAccountOrigin:  accountOrigin,
+		SigningPrivateKey:    signingKey,
+		ClientIPMode:         ipMode,
+		ClientIPHeader:       clientIPHeader,
+		TrustedProxyCIDRs:    trustedCIDRs,
+		PasswordSync:         passwordSync,
+		HistorySync:          historySync,
+		SharesEnabled:        sharesEnabled,
+		ShareMaxLinks:        shareMaxLinks,
+		ShareMaxRows:         shareMaxRows,
+		RateLimitPerMinute:   rateLimit,
+		AccessTokenTTL:       15 * time.Minute,
+		RefreshTokenTTL:      30 * 24 * time.Hour,
+		StepUpWindow:         5 * time.Minute,
+		OIDCIssuerURL:        oidcIssuer,
+		OIDCClientID:         get("OIDC_CLIENT_ID", ""),
+		OIDCClientSecret:     get("OIDC_CLIENT_SECRET", ""),
+		OIDCAdminGroupIDs:    adminGroups,
+		AllowDevAuth:         allowDevAuth,
+		UpdateManifestURL:    updateManifestURL,
+		UpdateManifestFile:   updateManifestFile,
+		CFAIAccountID:        get("CF_AI_ACCOUNT_ID", ""),
+		CFAIAPIToken:         get("CF_AI_API_TOKEN", ""),
+		CFAIModel:            get("CF_AI_MODEL", "@cf/qwen/qwen2.5-coder-32b-instruct"),
+		CFAIDailyUserLimit:   cfAIDailyUserLimit,
+		CFAIDailyGlobalLimit: cfAIDailyGlobalLimit,
 	}
 
 	loaded = true

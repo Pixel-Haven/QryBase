@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/pixelhaven/qrybase/cloud/internal/ai"
 	"github.com/pixelhaven/qrybase/cloud/internal/api"
 	"github.com/pixelhaven/qrybase/cloud/internal/audit"
 	"github.com/pixelhaven/qrybase/cloud/internal/auth"
@@ -49,6 +50,7 @@ type Server struct {
 	sync         *qbsync.Service
 	shares       *shares.Service
 	updates      *updates.Service
+	freeAI       *ai.Service
 	limiter      *RateLimiter
 }
 
@@ -81,6 +83,7 @@ func NewServer(cfg config.Config, pool *pgxpool.Pool, logger *slog.Logger) (*Ser
 	syncSvc := qbsync.New(pool, cfg, auditLog)
 	shareSvc := shares.New(pool, cfg, auditLog)
 	updateSvc := updates.New(cfg)
+	freeAISvc := ai.New(cfg)
 
 	return &Server{
 		cfg:          cfg,
@@ -97,6 +100,7 @@ func NewServer(cfg config.Config, pool *pgxpool.Pool, logger *slog.Logger) (*Ser
 		sync:         syncSvc,
 		shares:       shareSvc,
 		updates:      updateSvc,
+		freeAI:       freeAISvc,
 		limiter:      NewRateLimiter(cfg.RateLimitPerMinute, time.Minute),
 	}, nil
 }
@@ -136,6 +140,9 @@ func (s *Server) Handler() http.Handler {
 
 	// Signed OTA software update manifest feed dispatched directly from this QryBase server.
 	mux.HandleFunc("GET /v2/updates/latest", s.handleGetLatestUpdate)
+	// Rate-limited daily free Cloudflare Workers AI completion relay (disabled unless configured).
+	mux.HandleFunc("GET /v2/ai/free-status", s.handleGetFreeAIStatus)
+	mux.HandleFunc("POST /v2/ai/free-complete", s.handlePostFreeAIComplete)
 	// Interactive Argon2id OAuth 2.0 PKCE login / account creation form submission.
 	mux.HandleFunc("POST /oauth/authorize", s.handleOAuthAuthorizeSubmit)
 
@@ -1145,4 +1152,43 @@ func writeShareError(w http.ResponseWriter, err error) {
 	default:
 		WriteProblem(w, http.StatusInternalServerError, "internal_error", "Internal Server Error", "share operation failed")
 	}
+}
+
+func (s *Server) freeAICallerKey(r *http.Request) string {
+	// Prefer authenticated account ID when signed in; otherwise fall back to trusted client IP.
+	if p, err := s.tokens.VerifyBearer(r, time.Now().UTC()); err == nil && p.AccountID != uuid.Nil {
+		return "acct:" + p.AccountID.String()
+	}
+	if ip := ExtractClientIP(r, s.cfg); ip != nil {
+		return "ip:" + ip.String()
+	}
+	return "ip:unknown"
+}
+
+func (s *Server) handleGetFreeAIStatus(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	WriteJSON(w, http.StatusOK, s.freeAI.Status(s.freeAICallerKey(r)))
+}
+
+func (s *Server) handlePostFreeAIComplete(w http.ResponseWriter, r *http.Request) {
+	var req ai.CompleteRequest
+	if _, ok := decodeJSONBody(w, r, 72*1024, &req); !ok {
+		return
+	}
+	res, err := s.freeAI.Complete(r.Context(), s.freeAICallerKey(r), req)
+	if err != nil {
+		switch {
+		case errors.Is(err, ai.ErrDisabled):
+			WriteProblem(w, http.StatusServiceUnavailable, "free_ai_disabled", "Service Unavailable", err.Error())
+		case errors.Is(err, ai.ErrQuotaExceeded):
+			WriteProblem(w, http.StatusTooManyRequests, "free_ai_quota_exceeded", "Too Many Requests", err.Error())
+		case errors.Is(err, ai.ErrInvalidRequest):
+			WriteProblem(w, http.StatusBadRequest, "invalid_request", "Bad Request", err.Error())
+		default:
+			WriteProblem(w, http.StatusBadGateway, "ai_upstream_failed", "Bad Gateway", err.Error())
+		}
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	WriteJSON(w, http.StatusOK, res)
 }

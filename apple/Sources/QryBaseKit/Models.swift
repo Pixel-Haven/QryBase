@@ -601,6 +601,7 @@ public enum SafeModeChoice: String, CaseIterable, Sendable {
 }
 
 public enum AiProviderChoice: String, CaseIterable, Codable, Sendable {
+    case qryBaseFree = "QryBase Free AI (Cloudflare)"
     case openAI = "OpenAI"
     case gemini = "Google Gemini"
     case anthropic = "Claude (Anthropic)"
@@ -611,6 +612,7 @@ public enum AiProviderChoice: String, CaseIterable, Codable, Sendable {
 
     public var storageKey: String {
         switch self {
+        case .qryBaseFree: return "qrybase_free"
         case .openAI: return "openai"
         case .gemini: return "gemini"
         case .anthropic: return "anthropic"
@@ -627,6 +629,7 @@ public enum AiProviderChoice: String, CaseIterable, Codable, Sendable {
 
     public var rustKind: String? {
         switch self {
+        case .qryBaseFree: return "qrybase_free"
         case .openAI: return "openai"
         case .gemini: return "gemini"
         case .anthropic: return "anthropic"
@@ -639,6 +642,7 @@ public enum AiProviderChoice: String, CaseIterable, Codable, Sendable {
 
     public var shortName: String {
         switch self {
+        case .qryBaseFree: return "Free AI (CF)"
         case .openAI: return "OpenAI"
         case .gemini: return "Gemini"
         case .anthropic: return "Claude"
@@ -651,6 +655,7 @@ public enum AiProviderChoice: String, CaseIterable, Codable, Sendable {
 
     public var iconName: String {
         switch self {
+        case .qryBaseFree: return "sparkles.rectangle.stack"
         case .openAI: return "sparkles"
         case .gemini: return "wand.and.stars"
         case .anthropic: return "brain.head.profile"
@@ -673,6 +678,7 @@ public enum AiProviderChoice: String, CaseIterable, Codable, Sendable {
 
     public var defaultModel: String {
         switch self {
+        case .qryBaseFree: return "@cf/qwen/qwen2.5-coder-32b-instruct"
         case .openAI: return "gpt-4.1-mini"
         case .gemini: return "gemini-2.5-flash"
         case .anthropic: return "claude-sonnet-4-6"
@@ -685,6 +691,13 @@ public enum AiProviderChoice: String, CaseIterable, Codable, Sendable {
 
     public var presetModels: [String] {
         switch self {
+        case .qryBaseFree:
+            return [
+                "@cf/qwen/qwen2.5-coder-32b-instruct",
+                "@cf/meta/llama-4-scout-17b-16e-instruct",
+                "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+                "@cf/deepseek-ai/deepseek-r1-distill-qwen-32b",
+            ]
         case .openAI:
             return ["gpt-4.1-mini", "gpt-4.1", "gpt-5", "gpt-5-mini", "o4-mini"]
         case .gemini:
@@ -712,6 +725,7 @@ public enum AiProviderChoice: String, CaseIterable, Codable, Sendable {
 
     public var defaultBaseURL: String {
         switch self {
+        case .qryBaseFree: return "https://api.qrybase.dev"
         case .openAI: return "https://api.openai.com"
         case .gemini: return "https://generativelanguage.googleapis.com"
         case .anthropic: return "https://api.anthropic.com"
@@ -724,6 +738,7 @@ public enum AiProviderChoice: String, CaseIterable, Codable, Sendable {
 
     public var apiKeyPortalURL: String? {
         switch self {
+        case .qryBaseFree: return "https://dash.cloudflare.com/?to=/:account/ai/workers-ai"
         case .openAI: return "https://platform.openai.com/api-keys"
         case .gemini: return "https://aistudio.google.com/apikey"
         case .anthropic: return "https://console.anthropic.com/settings/keys"
@@ -845,6 +860,14 @@ public enum AiPrivacyChoice: String, CaseIterable, Sendable {
         default: return .schemaOnly
         }
     }
+}
+
+public enum SqlAiVerificationStatus: Equatable, Sendable {
+    case none
+    case verifying
+    case verified(engineLabel: String, detail: String, repaired: Bool)
+    case syntaxChecked(detail: String)
+    case failed(message: String)
 }
 
 public struct WorkspaceTab: Identifiable, Sendable {
@@ -983,8 +1006,8 @@ public final class QryBaseAppState: ObservableObject {
     @Published public private(set) var backgroundActivityLabel: String = ""
     public var isBusy: Bool { activeBackgroundOps > 0 }
 
-    // Assistant State (live BYOK + OAuth PKCE + offline fallback)
-    @Published public var aiProvider: AiProviderChoice = .localOffline {
+    // Assistant State (live BYOK + OAuth PKCE + QryBase Free Cloudflare AI + offline fallback)
+    @Published public var aiProvider: AiProviderChoice = .qryBaseFree {
         didSet {
             if !isLoadingAiConfig { persistAiSettings() }
         }
@@ -1003,6 +1026,24 @@ public final class QryBaseAppState: ObservableObject {
     @Published public var aiIsLoading: Bool = false
     @Published public var aiErrorMessage: String = ""
     @Published public var aiUsageSummary: String = ""
+
+    // Inline SQL Query Editor AI Composer + Selection Context + Verification State
+    @Published public var showInlineAiBar: Bool = true
+    @Published public var inlineAiPrompt: String = ""
+    @Published public var inlineAiSelectionRange: NSRange = NSRange(location: 0, length: 0)
+    @Published public var inlineAiUseSelection: Bool = true
+    @Published public var inlineAiIsLoading: Bool = false
+    @Published public var inlineAiCandidateSQL: String = ""
+    @Published public var inlineAiExplanation: String = ""
+    @Published public var inlineAiError: String = ""
+    @Published public var inlineAiUsageNote: String = ""
+    @Published public var inlineAiVerification: SqlAiVerificationStatus = .none
+    @Published public var inlineAiTargetRange: NSRange? = nil
+    @Published public var inlineAiWasSelectionEdit: Bool = false
+    @Published public var inlineAiNeedsConfigPrompt: Bool = false
+    @Published public var inlineAiDailyRemaining: Int? = nil
+    @Published public var inlineAiDailyLimit: Int? = nil
+    private var inlineAiGeneration: UInt64 = 0
 
     // Modals & Safe Mode Gates
     @Published public var showAiSettingsModal: Bool = false
@@ -1913,6 +1954,10 @@ public final class QryBaseAppState: ObservableObject {
         sqlRunGeneration &+= 1
         dbListGeneration &+= 1
         schemaRefreshGeneration &+= 1
+        inlineAiGeneration &+= 1
+        inlineAiIsLoading = false
+        inlineAiSelectionRange = NSRange(location: 0, length: 0)
+        discardInlineAiCandidate()
         clearAllCachedTables()
         if sqlResultHandle != 0 {
             QryBaseCore.freeCursor(sqlResultHandle)
@@ -3091,6 +3136,8 @@ public final class QryBaseAppState: ObservableObject {
     public func isAiProviderConfigured(_ provider: AiProviderChoice) -> Bool {
         let settings = aiSettings(for: provider)
         switch provider {
+        case .qryBaseFree:
+            return !cloudOrigin.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         case .localOffline:
             return true
         case .ollama, .openAICompatible:
@@ -3108,6 +3155,25 @@ public final class QryBaseAppState: ObservableObject {
             }
             return !loadAiApiKey(for: provider).isEmpty
         }
+    }
+
+    /// True if the user has configured at least one personal BYOK/OAuth/Ollama AI provider.
+    public var hasPersonalAiProviderConfigured: Bool {
+        let personal: [AiProviderChoice] = [.openAI, .gemini, .anthropic, .cloudflare]
+        if personal.contains(where: { isAiProviderConfigured($0) }) {
+            return true
+        }
+        return aiProvider == .ollama || aiProvider == .openAICompatible
+    }
+
+    /// Resolves the provider used by the inline SQL AI composer:
+    /// - Uses the active configured provider if set.
+    /// - Falls back to `QryBase Free AI (Cloudflare)` when no personal key is configured yet.
+    public var inlineAiEffectiveProvider: AiProviderChoice {
+        if aiProvider == .localOffline && !hasPersonalAiProviderConfigured {
+            return .qryBaseFree
+        }
+        return aiProvider
     }
 
     public func saveAiProviderConfig(
@@ -3211,6 +3277,8 @@ public final class QryBaseAppState: ObservableObject {
         apiKeyOverride: String? = nil
     ) async throws -> (authMode: String, credential: String) {
         switch provider {
+        case .qryBaseFree:
+            return ("none", "")
         case .ollama:
             return ("none", "")
         case .openAICompatible:
@@ -3295,7 +3363,12 @@ public final class QryBaseAppState: ObservableObject {
                 settings: settings,
                 apiKeyOverride: apiKeyOverride
             )
-            let trimmedBase = settings.baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+            let trimmedBase: String = {
+                if provider == .qryBaseFree {
+                    return cloudOrigin.trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+                return settings.baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+            }()
             let trimmedProj = settings.googleProjectID.trimmingCharacters(in: .whitespacesAndNewlines)
             let trimmedCfAcct = settings.cloudflareAccountID.trimmingCharacters(in: .whitespacesAndNewlines)
             let modelName = settings.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -3312,14 +3385,23 @@ public final class QryBaseAppState: ObservableObject {
                 privacyPolicy: "always",
                 userApprovedSession: true,
                 dialect: "postgres",
+                engineVersion: nil,
                 schema: nil,
                 currentSQL: nil,
+                taskMode: "generate",
                 question: "Reply only with ```sql\nSELECT 1;\n```"
             )
             let resp = try await Task.detached(priority: .userInitiated) {
                 try QryBaseCore.aiComplete(req)
             }.value
+            if let rem = resp.daily_remaining, let lim = resp.daily_limit {
+                inlineAiDailyRemaining = Int(rem)
+                inlineAiDailyLimit = Int(lim)
+            }
             let tokenNote: String = {
+                if let rem = resp.daily_remaining, let lim = resp.daily_limit {
+                    return " (\(rem)/\(lim) free calls left today)"
+                }
                 if let i = resp.input_tokens, let o = resp.output_tokens {
                     return " (\(i) in / \(o) out tokens)"
                 }
@@ -3450,12 +3532,32 @@ public final class QryBaseAppState: ObservableObject {
 
         do {
             let (authMode, cred) = try await resolveFreshAiCredentialAsync(provider: provider, settings: settings)
-            let trimmedBase = settings.baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+            let trimmedBase: String = {
+                if provider == .qryBaseFree {
+                    return cloudOrigin.trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+                return settings.baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+            }()
             let trimmedProj = settings.googleProjectID.trimmingCharacters(in: .whitespacesAndNewlines)
             let trimmedCfAcct = settings.cloudflareAccountID.trimmingCharacters(in: .whitespacesAndNewlines)
             let modelName = settings.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 ? provider.defaultModel
                 : settings.model.trimmingCharacters(in: .whitespacesAndNewlines)
+            let engineVer = Self.resolvedEngineVersionLabel(connection: activeConnection, serverVersion: serverVersion)
+            let selectedSnippet: String? = (includeCurrentSQL && inlineAiSelectionRange.length > 0)
+                ? Self.selectedSQLSnippet(in: sqlText, range: inlineAiSelectionRange)
+                : nil
+            let selLines = (includeCurrentSQL && inlineAiSelectionRange.length > 0)
+                ? Self.lineBounds(in: sqlText, for: inlineAiSelectionRange)
+                : nil
+            let taskMode: String = {
+                if selectedSnippet != nil { return "edit_selection" }
+                let low = q.lowercased()
+                if low.contains("fix") { return "fix" }
+                if low.contains("explain") { return "explain" }
+                if low.contains("optim") { return "optimize" }
+                return "chat"
+            }()
 
             let req = CoreAiCompleteRequest(
                 provider: rustKind,
@@ -3468,8 +3570,13 @@ public final class QryBaseAppState: ObservableObject {
                 privacyPolicy: privacyPolicy,
                 userApprovedSession: approved,
                 dialect: dialect,
+                engineVersion: engineVer,
                 schema: currentSchema,
                 currentSQL: currentSQL,
+                selectedSQL: selectedSnippet,
+                selectionStartLine: selLines.map { UInt32($0.start) },
+                selectionEndLine: selLines.map { UInt32($0.end) },
+                taskMode: taskMode,
                 question: q
             )
 
@@ -3478,6 +3585,10 @@ public final class QryBaseAppState: ObservableObject {
             }.value
 
             guard aiRequestGeneration == gen else { return }
+            if let rem = resp.daily_remaining, let lim = resp.daily_limit {
+                inlineAiDailyRemaining = Int(rem)
+                inlineAiDailyLimit = Int(lim)
+            }
             aiResponse = resp.text
             if let sql = resp.extracted_sql, !sql.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 aiExtractedSQL = sql
@@ -3486,7 +3597,9 @@ public final class QryBaseAppState: ObservableObject {
                 aiExtractedSQL = ""
                 aiResponseIsSQL = false
             }
-            if let inp = resp.input_tokens, let out = resp.output_tokens {
+            if let rem = resp.daily_remaining, let lim = resp.daily_limit {
+                aiUsageSummary = "\(provider.shortName) · \(resp.model) · \(rem)/\(lim) free left today"
+            } else if let inp = resp.input_tokens, let out = resp.output_tokens {
                 aiUsageSummary = "\(provider.shortName) · \(resp.model) · \(inp) in / \(out) out"
             } else {
                 aiUsageSummary = "\(provider.shortName) · \(resp.model)"
@@ -3497,6 +3610,408 @@ public final class QryBaseAppState: ObservableObject {
             aiResponse = ""
             aiExtractedSQL = ""
             aiResponseIsSQL = false
+        }
+    }
+
+    // MARK: - Inline SQL Query AI Composer (Selection Context + Engine Verification + Auto-Repair)
+
+    public static func resolvedEngineVersionLabel(connection: SavedConnectionItem?, serverVersion: String) -> String {
+        let trimmedVer = serverVersion.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedVer.isEmpty {
+            return trimmedVer
+        }
+        return connection?.engine.displayName ?? "PostgreSQL"
+    }
+
+    public static func selectedSQLSnippet(in text: String, range: NSRange) -> String? {
+        guard range.location != NSNotFound, range.length > 0 else { return nil }
+        let ns = text as NSString
+        guard range.location >= 0, range.location + range.length <= ns.length else { return nil }
+        let raw = ns.substring(with: range)
+        return raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : raw
+    }
+
+    public static func lineBounds(in text: String, for range: NSRange) -> (start: Int, end: Int)? {
+        guard range.location != NSNotFound else { return nil }
+        let ns = text as NSString
+        let clampedLoc = max(0, min(range.location, ns.length))
+        let clampedEnd = max(clampedLoc, min(range.location + range.length, ns.length))
+        let prefix = ns.substring(to: clampedLoc)
+        let selected = ns.substring(with: NSRange(location: clampedLoc, length: clampedEnd - clampedLoc))
+        let startLine = prefix.reduce(into: 1) { if $1 == "\n" { $0 += 1 } }
+        let extraLines = selected.reduce(into: 0) { if $1 == "\n" { $0 += 1 } }
+        return (start: startLine, end: startLine + extraLines)
+    }
+
+    public static func spliceSelection(fullSQL: String, range: NSRange, replacement: String) -> String {
+        let ns = fullSQL as NSString
+        guard range.location != NSNotFound,
+              range.location >= 0,
+              range.location + range.length <= ns.length else {
+            return replacement
+        }
+        return ns.replacingCharacters(in: range, with: replacement)
+    }
+
+    public static func extractExplanationAfterCodeBlock(from markdown: String) -> String {
+        guard let firstFence = markdown.range(of: "```") else {
+            return markdown.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        let afterFirst = markdown[firstFence.upperBound...]
+        guard let nl = afterFirst.firstIndex(of: "\n") else { return "" }
+        let body = afterFirst[markdown.index(after: nl)...]
+        guard let closeFence = body.range(of: "```") else { return "" }
+        let trailing = body[closeFence.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trailing.isEmpty { return trailing }
+        let leading = markdown[..<firstFence.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines)
+        return leading
+    }
+
+    /// Verifies a candidate SQL query statically and—for read-only SQL on an open session—
+    /// runs a real non-executing engine `EXPLAIN` (`EXPLAIN (FORMAT TEXT)` / `EXPLAIN QUERY PLAN` / `EXPLAIN`)
+    /// so every table, schema, column, alias, type, and syntax rule is verified by the live database engine.
+    public nonisolated static func verifyCandidateQuery(
+        fullSQL: String,
+        dialect: String,
+        driverFamily: EngineDriverFamily,
+        sessionHandle: UInt64,
+        engineLabel: String
+    ) -> SqlAiVerificationStatus {
+        let trimmed = fullSQL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return .failed(message: "AI did not return an executable query.")
+        }
+
+        // Stage 1: Static delimiter balance & dialect tokenization check.
+        let tokens = (try? QryBaseCore.highlightTokens(trimmed, dialect: dialect)) ?? []
+        var parenDepth = 0
+        for tok in tokens where tok.kind == "punctuation" {
+            let ns = trimmed as NSString
+            if tok.utf16_start >= 0, tok.utf16_start + tok.utf16_len <= ns.length {
+                let ch = ns.substring(with: NSRange(location: tok.utf16_start, length: tok.utf16_len))
+                if ch == "(" { parenDepth += 1 }
+                else if ch == ")" { parenDepth -= 1 }
+                if parenDepth < 0 {
+                    return .failed(message: "Unmatched closing parenthesis ')' in generated query.")
+                }
+            }
+        }
+        if parenDepth != 0 {
+            return .failed(message: "Unbalanced parentheses (\(parenDepth) unclosed '(') in generated query.")
+        }
+
+        guard driverFamily == .postgres || driverFamily == .mysql || driverFamily == .sqlite else {
+            return .syntaxChecked(detail: "Syntax checked for \(engineLabel)")
+        }
+
+        let stmts = (try? QryBaseCore.splitStatements(trimmed, dialect: dialect)) ?? []
+        let nonEmptyStmts = stmts.map { $0.text.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        guard !nonEmptyStmts.isEmpty else {
+            return .failed(message: "No executable SQL statement found.")
+        }
+
+        // Stage 2: Live read-only engine verification via EXPLAIN (never executes writes/DDL!).
+        guard sessionHandle != 0 else {
+            return .syntaxChecked(detail: "Syntax checked (connect to verify against live schema)")
+        }
+
+        var explainedCount = 0
+        var hasWriteOrDDL = false
+        for stmt in nonEmptyStmts {
+            let cleanStmt = stmt.hasSuffix(";") ? String(stmt.dropLast()).trimmingCharacters(in: .whitespacesAndNewlines) : stmt
+            guard !cleanStmt.isEmpty else { continue }
+            let decision = try? QryBaseCore.evaluateSafeMode(sql: cleanStmt, level: "guarded", dialect: dialect)
+            let safetyClass = decision?.safety_class.lowercased() ?? "unknown"
+            let upper = cleanStmt.uppercased()
+            let canExplainReadOnly = safetyClass == "read_only" && (
+                upper.hasPrefix("SELECT") || upper.hasPrefix("WITH") || upper.hasPrefix("VALUES")
+            )
+            if !canExplainReadOnly {
+                if safetyClass != "read_only" {
+                    hasWriteOrDDL = true
+                }
+                continue
+            }
+
+            let explainSQL: String
+            switch driverFamily {
+            case .postgres:
+                explainSQL = "EXPLAIN (FORMAT TEXT) \(cleanStmt)"
+            case .sqlite:
+                explainSQL = "EXPLAIN QUERY PLAN \(cleanStmt)"
+            case .mysql:
+                explainSQL = "EXPLAIN \(cleanStmt)"
+            case .redis, .pluginPending:
+                continue
+            }
+
+            do {
+                let res = try QryBaseCore.executeQuery(handle: sessionHandle, sql: explainSQL, maxRows: 64)
+                if res.result_handle != 0 {
+                    QryBaseCore.freeCursor(res.result_handle)
+                }
+                explainedCount += 1
+            } catch {
+                return .failed(message: error.localizedDescription)
+            }
+        }
+
+        if explainedCount > 0 && !hasWriteOrDDL {
+            return .verified(
+                engineLabel: engineLabel,
+                detail: "Verified by \(engineLabel) planner (EXPLAIN)",
+                repaired: false
+            )
+        }
+        if hasWriteOrDDL {
+            return .syntaxChecked(detail: "Syntax checked (write/DDL statement — review before executing)")
+        }
+        return .syntaxChecked(detail: "Syntax checked for \(engineLabel)")
+    }
+
+    public func discardInlineAiCandidate() {
+        inlineAiCandidateSQL = ""
+        inlineAiExplanation = ""
+        inlineAiError = ""
+        inlineAiUsageNote = ""
+        inlineAiVerification = .none
+        inlineAiTargetRange = nil
+        inlineAiWasSelectionEdit = false
+        inlineAiNeedsConfigPrompt = false
+    }
+
+    public func applyInlineAiCandidate() {
+        let candidate = inlineAiCandidateSQL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !candidate.isEmpty else { return }
+        if inlineAiWasSelectionEdit, let targetRange = inlineAiTargetRange {
+            sqlText = Self.spliceSelection(fullSQL: sqlText, range: targetRange, replacement: candidate)
+            let newEnd = min((sqlText as NSString).length, targetRange.location + (candidate as NSString).length)
+            inlineAiSelectionRange = NSRange(location: targetRange.location, length: max(0, newEnd - targetRange.location))
+            setStatus("Updated selected SQL snippet with AI")
+        } else {
+            sqlText = candidate
+            inlineAiSelectionRange = NSRange(location: 0, length: 0)
+            setStatus("Applied verified AI query to SQL editor")
+        }
+        discardInlineAiCandidate()
+    }
+
+    /// Generates (or updates a highlighted selection of) a verified, simplified query directly
+    /// from the SQL Query Editor inline AI composer, automatically repairing engine `EXPLAIN` errors once.
+    public func generateInlineSQLAsync(
+        overridePrompt: String? = nil,
+        taskMode: String? = nil,
+        forceProvider: AiProviderChoice? = nil
+    ) async {
+        let promptText = (overridePrompt ?? inlineAiPrompt).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !promptText.isEmpty else { return }
+        if let overridePrompt {
+            inlineAiPrompt = overridePrompt
+        }
+
+        inlineAiError = ""
+        inlineAiUsageNote = ""
+        inlineAiNeedsConfigPrompt = false
+        inlineAiCandidateSQL = ""
+        inlineAiExplanation = ""
+        inlineAiVerification = .none
+
+        if activeConnection?.allowAiSchema == false {
+            inlineAiError = "Blocked by Connection AI Policy (`Allow Schema Metadata for AI` is disabled in Connection Settings)."
+            return
+        }
+        if aiPrivacy == .never {
+            inlineAiError = "Blocked by AI Privacy Policy (`Never`). Switch AI Privacy to `Schema Only` or `Ask` to generate schema-aware SQL."
+            return
+        }
+        if aiPrivacy == .ask && !aiSessionApproved {
+            inlineAiError = "Approval required (`Ask` policy): enable session schema sharing before sending schema metadata to AI."
+            return
+        }
+
+        let provider = forceProvider ?? inlineAiEffectiveProvider
+        if provider == .localOffline {
+            aiPrompt = promptText
+            generateAssistantResponse()
+            inlineAiCandidateSQL = aiExtractedSQL
+            inlineAiExplanation = "Generated locally from active table schema (no external AI provider configured)."
+            inlineAiVerification = .syntaxChecked(detail: "Offline schema template")
+            inlineAiNeedsConfigPrompt = true
+            return
+        }
+
+        guard let rustKind = provider.rustKind else { return }
+        if !isAiProviderConfigured(provider) {
+            inlineAiNeedsConfigPrompt = true
+            inlineAiError = "\(provider.shortName) isn't configured yet. Add your API key/login in AI Settings or use QryBase Free Daily Cloudflare AI."
+            return
+        }
+
+        inlineAiGeneration &+= 1
+        let gen = inlineAiGeneration
+
+        let capturedRange = inlineAiSelectionRange
+        let selectedSnippet = inlineAiUseSelection
+            ? Self.selectedSQLSnippet(in: sqlText, range: capturedRange)
+            : nil
+        let isSelectionEdit = selectedSnippet != nil
+        let selLines = isSelectionEdit ? Self.lineBounds(in: sqlText, for: capturedRange) : nil
+        let resolvedTaskMode = taskMode ?? (isSelectionEdit ? "edit_selection" : "generate")
+        let fullSQLSnapshot = sqlText
+        let settings = aiSettings(for: provider)
+        let dialect = activeConnection?.syntaxDialect ?? "postgres"
+        let driverFamily = activeConnection?.engine.driverFamily ?? .postgres
+        let engineLabel = Self.resolvedEngineVersionLabel(connection: activeConnection, serverVersion: serverVersion)
+        let currentSchema = schema
+        let privacyPolicy = aiPrivacy.rustPolicy
+        let approved = aiSessionApproved
+        let activeHandle = sessionHandle
+        let baseURLOverride: String? = {
+            if provider == .qryBaseFree {
+                let o = cloudOrigin.trimmingCharacters(in: .whitespacesAndNewlines)
+                return o.isEmpty ? nil : o
+            }
+            let b = settings.baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+            return b.isEmpty ? nil : b
+        }()
+
+        inlineAiTargetRange = isSelectionEdit ? capturedRange : nil
+        inlineAiWasSelectionEdit = isSelectionEdit
+        inlineAiIsLoading = true
+        let opID = beginBackgroundOp(isSelectionEdit ? "Updating selection with \(provider.shortName)…" : "Generating \(engineLabel) query…")
+        defer {
+            endBackgroundOp(opID)
+            if inlineAiGeneration == gen {
+                inlineAiIsLoading = false
+            }
+        }
+
+        do {
+            let (authMode, cred) = try await resolveFreshAiCredentialAsync(provider: provider, settings: settings)
+            let trimmedProj = settings.googleProjectID.trimmingCharacters(in: .whitespacesAndNewlines)
+            let trimmedCfAcct = settings.cloudflareAccountID.trimmingCharacters(in: .whitespacesAndNewlines)
+            let modelName = settings.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? provider.defaultModel
+                : settings.model.trimmingCharacters(in: .whitespacesAndNewlines)
+
+            let makeRequest: (String?, String?) -> CoreAiCompleteRequest = { prevSQL, verErr in
+                CoreAiCompleteRequest(
+                    provider: rustKind,
+                    authMode: authMode,
+                    model: modelName,
+                    baseURL: baseURLOverride,
+                    credential: cred,
+                    googleProjectID: trimmedProj.isEmpty ? nil : trimmedProj,
+                    cloudflareAccountID: trimmedCfAcct.isEmpty ? nil : trimmedCfAcct,
+                    privacyPolicy: privacyPolicy,
+                    userApprovedSession: approved,
+                    dialect: dialect,
+                    engineVersion: engineLabel,
+                    schema: currentSchema,
+                    currentSQL: fullSQLSnapshot.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : fullSQLSnapshot,
+                    selectedSQL: selectedSnippet,
+                    selectionStartLine: selLines.map { UInt32($0.start) },
+                    selectionEndLine: selLines.map { UInt32($0.end) },
+                    taskMode: resolvedTaskMode,
+                    previousAttemptSQL: prevSQL,
+                    verificationError: verErr,
+                    question: promptText
+                )
+            }
+
+            let firstReq = makeRequest(nil, nil)
+            var resp = try await Task.detached(priority: .userInitiated) {
+                try QryBaseCore.aiComplete(firstReq)
+            }.value
+            guard inlineAiGeneration == gen else { return }
+
+            var candidate = (resp.extracted_sql ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if candidate.isEmpty {
+                candidate = resp.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            // Format full-query SQL neatly while keeping selection replacements faithful to their splice boundary.
+            if !isSelectionEdit && (driverFamily == .postgres || driverFamily == .mysql || driverFamily == .sqlite) {
+                let pretty = QryBaseCore.beautifySQL(candidate, dialect: dialect)
+                if !pretty.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    candidate = pretty
+                }
+            }
+
+            inlineAiVerification = .verifying
+            let fullToVerify1 = isSelectionEdit
+                ? Self.spliceSelection(fullSQL: fullSQLSnapshot, range: capturedRange, replacement: candidate)
+                : candidate
+            var verification = await Task.detached(priority: .userInitiated) {
+                Self.verifyCandidateQuery(
+                    fullSQL: fullToVerify1,
+                    dialect: dialect,
+                    driverFamily: driverFamily,
+                    sessionHandle: activeHandle,
+                    engineLabel: engineLabel
+                )
+            }.value
+            guard inlineAiGeneration == gen else { return }
+
+            // Automatic 1-pass self-repair if live engine EXPLAIN or static syntax check failed.
+            if case .failed(let verifyErr) = verification {
+                let repairReq = makeRequest(fullToVerify1, verifyErr)
+                let repairTask = Task.detached(priority: .userInitiated) {
+                    try QryBaseCore.aiComplete(repairReq)
+                }
+                if let repairedResp = try? await repairTask.value {
+                    guard inlineAiGeneration == gen else { return }
+                    resp = repairedResp
+                    var repairedCandidate = (repairedResp.extracted_sql ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !repairedCandidate.isEmpty {
+                        if !isSelectionEdit && (driverFamily == .postgres || driverFamily == .mysql || driverFamily == .sqlite) {
+                            let pretty = QryBaseCore.beautifySQL(repairedCandidate, dialect: dialect)
+                            if !pretty.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                repairedCandidate = pretty
+                            }
+                        }
+                        candidate = repairedCandidate
+                        let fullToVerify2 = isSelectionEdit
+                            ? Self.spliceSelection(fullSQL: fullSQLSnapshot, range: capturedRange, replacement: candidate)
+                            : candidate
+                        let secondVer = await Task.detached(priority: .userInitiated) {
+                            Self.verifyCandidateQuery(
+                                fullSQL: fullToVerify2,
+                                dialect: dialect,
+                                driverFamily: driverFamily,
+                                sessionHandle: activeHandle,
+                                engineLabel: engineLabel
+                            )
+                        }.value
+                        if case .verified(let eng, let detail, _) = secondVer {
+                            verification = .verified(engineLabel: eng, detail: "\(detail) · auto-repaired", repaired: true)
+                        } else {
+                            verification = secondVer
+                        }
+                    }
+                }
+            }
+
+            guard inlineAiGeneration == gen else { return }
+            inlineAiCandidateSQL = candidate
+            inlineAiExplanation = Self.extractExplanationAfterCodeBlock(from: resp.text)
+            inlineAiVerification = verification
+            if let rem = resp.daily_remaining, let lim = resp.daily_limit {
+                inlineAiDailyRemaining = Int(rem)
+                inlineAiDailyLimit = Int(lim)
+                inlineAiUsageNote = "\(provider.shortName) · \(rem)/\(lim) free left today"
+            } else if let inp = resp.input_tokens, let out = resp.output_tokens {
+                inlineAiUsageNote = "\(provider.shortName) · \(resp.model) · \(inp) in / \(out) out"
+            } else {
+                inlineAiUsageNote = "\(provider.shortName) · \(resp.model)"
+            }
+        } catch {
+            guard inlineAiGeneration == gen else { return }
+            let coreErr = error as? CoreError
+            if coreErr?.code == "rate_limited" || coreErr?.code == "unsupported_feature" || coreErr?.code == "authentication_failed" {
+                inlineAiNeedsConfigPrompt = true
+            }
+            inlineAiError = error.localizedDescription
+            inlineAiVerification = .none
         }
     }
 

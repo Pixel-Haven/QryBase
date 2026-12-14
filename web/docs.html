@@ -124,17 +124,19 @@ fi</pre>
         Available environment variables (zero secrets are ever exported): <code>$QRYBASE_CONNECTION_ID</code>, <code>$QRYBASE_CONNECTION_NAME</code>, <code>$QRYBASE_ENGINE</code>, <code>$QRYBASE_ENVIRONMENT</code>, <code>$QRYBASE_HOST</code>, <code>$QRYBASE_PORT</code>, <code>$QRYBASE_DATABASE</code>, <code>$QRYBASE_USERNAME</code>, and <code>$QRYBASE_PHASE</code> (<code>pre_connect</code>, <code>post_disconnect</code>, or <code>post_disconnect_force_quit</code>).
       </p>
 
-      <h2 id="ai-assistant">5. Built-In AI Assistant</h2>
-      <p>Open <strong>AI Assistant Settings</strong> (click <code>✨</code> on the Welcome screen or the gear icon in the right <strong>Assistant</strong> tab) to connect your preferred model:</p>
+      <h2 id="ai-assistant">5. Built-In AI Assistant &amp; Inline SQL Composer</h2>
+      <p>Press <code>⌘⇧K</code> inside any <strong>SQL Query</strong> tab (or click <strong>AI ⌘⇧K</strong> on the editor toolbar) to describe what you want in plain English — QryBase generates a simplified, dialect-specific query and automatically verifies read-only SQL against your live database planner (<code>EXPLAIN</code> / <code>EXPLAIN QUERY PLAN</code>) with one-pass auto-repair before you apply it.</p>
       <ul>
+        <li><strong>Selection Context Editing:</strong> Highlight any subquery, CTE, or <code>WHERE</code> clause inside a larger query and right-click <strong>Edit Selection with QryBase AI… (⌘⇧K)</strong> — AI updates <em>only</em> the selected fragment while preserving surrounding aliases and joins, and verifies the spliced full query against your engine.</li>
+        <li><strong>Zero-Config Free Daily Tier (Default):</strong> Works out of the box using QryBase's daily free Cloudflare Workers AI pool (25 requests/day) with zero API key setup — or click <strong>Configure AI</strong> anytime to use your own provider:</li>
         <li><strong>OpenAI:</strong> Use an API key or official <em>Sign in with ChatGPT</em> (OAuth 2.0 PKCE) to use your ChatGPT plan.</li>
         <li><strong>Google Gemini:</strong> Use a free Google AI Studio API key or official Google OAuth (bills your GCP / AI Studio project).</li>
         <li><strong>Claude (Anthropic):</strong> Official API keys only (OAuth is disabled to keep your Anthropic account safe).</li>
-        <li><strong>Cloudflare Workers AI:</strong> Paste your Cloudflare Account ID &amp; Workers AI Token to use Cloudflare's free daily quota (10,000 Neurons/day) with Qwen Coder, Llama 4, DeepSeek, and GPT-OSS edge models.</li>
+        <li><strong>Cloudflare Workers AI (BYOK):</strong> Paste your own Cloudflare Account ID &amp; Workers AI Token for 10,000 free Neurons/day with Qwen Coder, Llama 4, DeepSeek, and GPT-OSS edge models.</li>
         <li><strong>Ollama &amp; OpenAI-Compatible:</strong> Run completely local models with zero cost or point at OpenRouter, Groq, or LM Studio.</li>
       </ul>
       <p style="color:var(--qb-muted);font-size:13px;">
-        All API keys and OAuth tokens are stored exclusively in your macOS Keychain. QryBase sends table/column metadata only — never your row values.
+        All API keys and OAuth tokens stay strictly in your macOS Keychain. QryBase sends table/column metadata only — never your row values. Self-hosted servers remain 100% air-gapped unless you configure your own provider.
       </p>
 
       <h2 id="updates">6. Automatic Signed OTA Updates</h2>
@@ -174,6 +176,6 @@ docker compose up -d --build</pre>
     </div>
   </footer>
 
-  <script src="/site.js?v=10"></script>
+  <script src="/site.js?v=11"></script>
 </body>
 </html>
