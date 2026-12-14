@@ -8,6 +8,8 @@ export PATH="$HOME/.cargo/bin:$HOME/.local/go/bin:$HOME/go/bin:$PATH"
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 VERSION="${QRYBASE_VERSION:-0.1.0}"
+BUILD_NUMBER="${QRYBASE_BUILD_NUMBER:-2}"
+RELEASE_NOTES="${QRYBASE_RELEASE_NOTES:-Multi-provider AI Assistant (OpenAI API/ChatGPT OAuth, Google Gemini, Claude API key, Ollama) and signed OTA updates dispatched from QryBase Cloud.}"
 OUT_DIR="${ROOT_DIR}/web/downloads"
 STAGE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/qrybase-release-XXXXXX")"
 cleanup() { rm -rf "${STAGE_DIR}"; }
@@ -182,13 +184,15 @@ fi
 # 5. Generate SHA256SUMS.txt and manifest.json
 # ------------------------------------------------------------------------------
 echo "[5/5] Generating SHA256SUMS.txt and manifest.json..."
-python3 - "${OUT_DIR}" "${VERSION}" "$(git -C "${ROOT_DIR}" rev-parse --short HEAD 2>/dev/null || echo dev)" <<'PY'
+python3 - "${OUT_DIR}" "${VERSION}" "${BUILD_NUMBER}" "${RELEASE_NOTES}" "$(git -C "${ROOT_DIR}" rev-parse --short HEAD 2>/dev/null || echo dev)" <<'PY'
 import hashlib, json, os, pathlib, sys
 from datetime import datetime, timezone
 
 out_dir = pathlib.Path(sys.argv[1])
 version = sys.argv[2]
-commit = sys.argv[3]
+build_number = int(sys.argv[3])
+release_notes = sys.argv[4]
+commit = sys.argv[5]
 
 META = {
     f"QryBase-{version}-macos-arm64.dmg": ("macos", "arm64", "desktop", "macOS 14+ Apple Silicon Installer (.dmg)"),
@@ -239,8 +243,10 @@ for name in sorted(META.keys()):
 (out_dir / "SHA256SUMS.txt").write_text("\n".join(checksum_lines) + "\n", encoding="utf-8")
 manifest = {
     "version": version,
+    "build_number": build_number,
     "commit": commit,
     "built_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    "release_notes": release_notes,
     "checksums_url": "downloads/SHA256SUMS.txt",
     "artifacts": artifacts,
 }

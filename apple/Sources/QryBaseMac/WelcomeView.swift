@@ -46,26 +46,62 @@ struct WelcomeView: View {
                     .font(.system(size: 22, weight: .bold))
                     .foregroundStyle(t.text)
 
-                Text("Version \(QryBaseCore.coreVersion()) · by PixelHaven")
+                Text("Version \(QryBaseUpdater.currentAppVersion) (build \(QryBaseUpdater.currentAppBuild)) · by PixelHaven")
                     .font(.system(size: 11))
                     .foregroundStyle(t.muted)
+
+                if let upd = state.availableUpdate {
+                    Button {
+                        state.showUpdateModal = true
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "arrow.down.circle.fill")
+                                .font(.system(size: 10.5))
+                            Text("Update v\(upd.latest_version) ready")
+                                .font(.system(size: 11, weight: .semibold))
+                        }
+                        .foregroundStyle(QryBasePalette.brandEmerald)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 3)
+                        .background(QryBasePalette.brandEmerald.opacity(0.14))
+                        .overlay(Capsule().stroke(QryBasePalette.brandEmerald.opacity(0.4), lineWidth: 1))
+                        .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
 
                 Text(state.isSelfHosted ? "Self-Hosted (\(state.cloudOrigin))" : "QryBase Cloud (api.qrybase.dev)")
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(QryBasePalette.brandEmerald)
                     .lineLimit(1)
 
-                HStack(spacing: 8) {
+                HStack(spacing: 6) {
                     Button(state.accountEmail ?? "Account") { state.showSelfHostModal = true }
                         .buttonStyle(NeutralOutlineButtonStyle(theme: t))
                     Button("Self-Host") { state.showSelfHostModal = true }
                         .buttonStyle(NeutralOutlineButtonStyle(theme: t))
+                    Button {
+                        state.showAiSettingsModal = true
+                    } label: {
+                        Image(systemName: "sparkles")
+                    }
+                    .buttonStyle(NeutralOutlineButtonStyle(theme: t))
+                    .help("AI Assistant Settings (OpenAI, Gemini, Claude, Ollama)")
                 }
 
                 HStack(spacing: 8) {
                     Text("Open Source · Apache-2.0")
                         .font(.system(size: 10.5))
                         .foregroundStyle(QryBasePalette.brandEmerald.opacity(0.9))
+                    Button {
+                        state.showUpdateModal = true
+                    } label: {
+                        Image(systemName: "arrow.down.circle")
+                            .font(.system(size: 11))
+                            .foregroundStyle(state.availableUpdate != nil ? QryBasePalette.brandEmerald : t.muted)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Check for Software Updates")
                     Button {
                         state.isDarkMode.toggle()
                     } label: {

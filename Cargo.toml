@@ -45,6 +45,7 @@ qb-compare = { path = "core/crates/qb-compare" }
 qb-session = { path = "core/crates/qb-session" }
 qb-cloud-api = { path = "core/crates/qb-cloud-api" }
 qb-account = { path = "core/crates/qb-account" }
+qb-ai = { path = "core/crates/qb-ai" }
 qb-mcp = { path = "core/crates/qb-mcp" }
 qb-driver-sqlite = { path = "core/crates/drivers/sqlite" }
 qb-driver-postgres = { path = "core/crates/drivers/postgres" }

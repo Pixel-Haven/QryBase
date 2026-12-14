@@ -1482,28 +1482,72 @@ struct WorkspaceView: View {
     }
 
     private var assistantInspectorBody: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("QryBase Assistant (BYOK)")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(t.text)
+        let activeSettings = state.aiSettings(for: state.aiProvider)
+        let configured = state.isAiProviderConfigured(state.aiProvider)
 
-            Picker("Provider", selection: $state.aiProvider) {
-                ForEach(AiProviderChoice.allCases, id: \.self) { p in
-                    Text(p.rawValue).tag(p)
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(configured ? t.emerald : Color(hex: 0xD97706))
+                    .frame(width: 7, height: 7)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(state.aiProvider.shortName)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(t.text)
+                        .lineLimit(1)
+                    Text(state.aiProvider == .localOffline
+                         ? "Offline schema helper"
+                         : "\(activeSettings.model)\(activeSettings.authMode == .oauth && state.aiProvider.supportsOAuth ? " · OAuth" : "")")
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(t.muted)
+                        .lineLimit(1)
                 }
+                Spacer()
+                Button {
+                    state.showAiSettingsModal = true
+                } label: {
+                    Image(systemName: "gearshape")
+                        .font(.system(size: 12))
+                        .foregroundStyle(t.muted)
+                }
+                .buttonStyle(NeutralOutlineButtonStyle(theme: t))
+                .help("Configure AI Providers, API Keys & Browser Sign-In")
             }
-            .labelsHidden()
 
-            HStack {
-                Text("Privacy:")
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(t.muted)
+            HStack(spacing: 6) {
+                Picker("Provider", selection: $state.aiProvider) {
+                    ForEach(AiProviderChoice.allCases, id: \.self) { p in
+                        Text(p.shortName).tag(p)
+                    }
+                }
+                .labelsHidden()
+
                 Picker("Privacy", selection: $state.aiPrivacy) {
                     ForEach(AiPrivacyChoice.allCases, id: \.self) { p in
                         Text(p.rawValue).tag(p)
                     }
                 }
                 .labelsHidden()
+            }
+
+            if !configured {
+                HStack(spacing: 8) {
+                    Text(state.aiProvider == .anthropic
+                         ? "Add Anthropic API key to use Claude."
+                         : "Add API key or sign in to use \(state.aiProvider.shortName).")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(t.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 4)
+                    Button("Setup") {
+                        state.showAiSettingsModal = true
+                    }
+                    .buttonStyle(NeutralOutlineButtonStyle(theme: t))
+                }
+                .padding(8)
+                .background(t.canvas)
+                .overlay(RoundedRectangle(cornerRadius: 5).stroke(t.border, lineWidth: 1))
+                .cornerRadius(5)
             }
 
             if state.aiPrivacy == .ask {
@@ -1513,38 +1557,138 @@ struct WorkspaceView: View {
                     .foregroundStyle(t.muted)
             }
 
-            TextField("Ask for SQL (e.g. count users by role)", text: $state.aiPrompt, axis: .vertical)
+            HStack(spacing: 5) {
+                Button("Fix SQL") {
+                    state.aiPrompt = "Fix any syntax or logic issues in my current query and return corrected SQL."
+                    Task { await state.generateAssistantResponseAsync(includeCurrentSQL: true) }
+                }
+                .buttonStyle(NeutralOutlineButtonStyle(theme: t))
+                .disabled(state.aiIsLoading || state.sqlText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+                Button("Explain") {
+                    state.aiPrompt = "Explain what my current query does and suggest any index or performance improvements."
+                    Task { await state.generateAssistantResponseAsync(includeCurrentSQL: true) }
+                }
+                .buttonStyle(NeutralOutlineButtonStyle(theme: t))
+                .disabled(state.aiIsLoading || state.sqlText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+                Button("Optimize") {
+                    state.aiPrompt = "Optimize my current query for this database schema."
+                    Task { await state.generateAssistantResponseAsync(includeCurrentSQL: true) }
+                }
+                .buttonStyle(NeutralOutlineButtonStyle(theme: t))
+                .disabled(state.aiIsLoading || state.sqlText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+
+            TextField("Ask for SQL (e.g. top customers by revenue)", text: $state.aiPrompt, axis: .vertical)
                 .textFieldStyle(.plain)
                 .font(.system(size: 11.5))
-                .padding(6)
-                .frame(minHeight: 54, alignment: .topLeading)
+                .padding(7)
+                .frame(minHeight: 56, alignment: .topLeading)
                 .background(t.canvas)
                 .overlay(RoundedRectangle(cornerRadius: 5).stroke(t.border, lineWidth: 1))
                 .cornerRadius(5)
 
-            Button("Generate SQL") {
-                state.generateAssistantResponse()
-            }
-            .buttonStyle(NeutralOutlineButtonStyle(theme: t))
-            .disabled(state.aiPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            HStack(spacing: 8) {
+                Button {
+                    Task {
+                        await state.generateAssistantResponseAsync(includeCurrentSQL: state.activeIsSqlTab)
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        if state.aiIsLoading {
+                            ProgressView().controlSize(.mini)
+                        } else {
+                            Image(systemName: "sparkles")
+                                .font(.system(size: 11))
+                        }
+                        Text(state.aiIsLoading ? "Thinking…" : "Ask \(state.aiProvider.shortName)")
+                    }
+                }
+                .buttonStyle(NeutralOutlineButtonStyle(theme: t))
+                .disabled(state.aiIsLoading || state.aiPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
-            if !state.aiResponse.isEmpty {
+                Spacer()
+
+                if !state.aiResponse.isEmpty || !state.aiErrorMessage.isEmpty {
+                    Button {
+                        state.aiResponse = ""
+                        state.aiExtractedSQL = ""
+                        state.aiErrorMessage = ""
+                        state.aiUsageSummary = ""
+                        state.aiResponseIsSQL = false
+                    } label: {
+                        Text("Clear")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(t.muted)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            if !state.aiErrorMessage.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(state.aiErrorMessage)
+                        .font(.system(size: 11))
+                        .foregroundStyle(Color(hex: 0xE5484D))
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button("Open AI Settings…") {
+                        state.showAiSettingsModal = true
+                    }
+                    .buttonStyle(NeutralOutlineButtonStyle(theme: t))
+                }
+                .padding(8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(t.canvas)
+                .overlay(RoundedRectangle(cornerRadius: 5).stroke(Color(hex: 0xE5484D).opacity(0.45), lineWidth: 1))
+                .cornerRadius(5)
+            }
+
+            if !state.aiExtractedSQL.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(state.aiExtractedSQL)
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(t.text)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(8)
+                        .background(t.canvas)
+                        .overlay(RoundedRectangle(cornerRadius: 5).stroke(t.border, lineWidth: 1))
+                        .cornerRadius(5)
+
+                    HStack(spacing: 6) {
+                        Button("Open in SQL Editor") {
+                            state.openSqlTab(withSQL: state.aiExtractedSQL)
+                        }
+                        .buttonStyle(NeutralOutlineButtonStyle(theme: t))
+
+                        Button("Copy") {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(state.aiExtractedSQL, forType: .string)
+                            state.setStatus("Copied SQL to clipboard")
+                        }
+                        .buttonStyle(NeutralOutlineButtonStyle(theme: t))
+                    }
+                }
+            }
+
+            if !state.aiResponse.isEmpty && state.aiResponse != state.aiExtractedSQL {
                 Text(state.aiResponse)
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(t.text)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(t.text.opacity(0.92))
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(8)
                     .background(t.canvas)
                     .overlay(RoundedRectangle(cornerRadius: 5).stroke(t.border, lineWidth: 1))
                     .cornerRadius(5)
+            }
 
-                if state.aiResponseIsSQL {
-                    Button("Open in SQL Editor") {
-                        state.openSqlTab(withSQL: state.aiResponse)
-                    }
-                    .buttonStyle(NeutralOutlineButtonStyle(theme: t))
-                }
+            if !state.aiUsageSummary.isEmpty {
+                Text(state.aiUsageSummary)
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(t.muted)
             }
         }
         .padding(10)

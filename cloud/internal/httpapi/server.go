@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"mime"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -28,6 +29,7 @@ import (
 	"github.com/pixelhaven/qrybase/cloud/internal/shares"
 	qbsync "github.com/pixelhaven/qrybase/cloud/internal/sync"
 	"github.com/pixelhaven/qrybase/cloud/internal/teams"
+	"github.com/pixelhaven/qrybase/cloud/internal/updates"
 	"github.com/pixelhaven/qrybase/cloud/internal/version"
 )
 
@@ -46,6 +48,7 @@ type Server struct {
 	teams        *teams.Service
 	sync         *qbsync.Service
 	shares       *shares.Service
+	updates      *updates.Service
 	limiter      *RateLimiter
 }
 
@@ -77,6 +80,7 @@ func NewServer(cfg config.Config, pool *pgxpool.Pool, logger *slog.Logger) (*Ser
 	teamSvc := teams.New(pool, cfg, auditLog)
 	syncSvc := qbsync.New(pool, cfg, auditLog)
 	shareSvc := shares.New(pool, cfg, auditLog)
+	updateSvc := updates.New(cfg)
 
 	return &Server{
 		cfg:          cfg,
@@ -92,6 +96,7 @@ func NewServer(cfg config.Config, pool *pgxpool.Pool, logger *slog.Logger) (*Ser
 		teams:        teamSvc,
 		sync:         syncSvc,
 		shares:       shareSvc,
+		updates:      updateSvc,
 		limiter:      NewRateLimiter(cfg.RateLimitPerMinute, time.Minute),
 	}, nil
 }
@@ -128,6 +133,9 @@ func (s *Server) Handler() http.Handler {
 	if s.cfg.Profile == config.ProfileSelfhosted {
 		mux.HandleFunc("POST /bootstrap/redeem", s.handleBootstrapRedeem)
 	}
+
+	// Signed OTA software update manifest feed dispatched directly from this QryBase server.
+	mux.HandleFunc("GET /v2/updates/latest", s.handleGetLatestUpdate)
 
 	// Emit RFC 9457 Problem Details JSON for unmatched routes instead of Go's plain-text 404.
 	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
@@ -581,6 +589,35 @@ func (s *Server) IssueDeviceEntitlement(w http.ResponseWriter, r *http.Request, 
 func (s *Server) GetEntitlementKeys(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Cache-Control", "public, max-age=300")
 	WriteJSON(w, http.StatusOK, s.entitlements.JWKS())
+}
+
+func (s *Server) handleGetLatestUpdate(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	platform := strings.TrimSpace(q.Get("platform"))
+	if platform == "" {
+		platform = "macos"
+	}
+	arch := strings.TrimSpace(q.Get("arch"))
+	if arch == "" {
+		arch = "arm64"
+	}
+	channel := strings.TrimSpace(q.Get("channel"))
+	currentVersion := strings.TrimSpace(q.Get("current"))
+	currentBuild := 0
+	if rawBuild := strings.TrimSpace(q.Get("build")); rawBuild != "" {
+		if parsed, err := strconv.Atoi(rawBuild); err == nil && parsed > 0 {
+			currentBuild = parsed
+		}
+	}
+
+	resp, err := s.updates.Latest(r.Context(), platform, arch, channel, currentVersion, currentBuild)
+	if err != nil {
+		s.logger.Warn("failed to resolve OTA update manifest", "error", err)
+		WriteProblem(w, http.StatusBadGateway, "update_feed_unavailable", "Bad Gateway", "release manifest feed is temporarily unavailable")
+		return
+	}
+	w.Header().Set("Cache-Control", "public, max-age=60")
+	WriteJSON(w, http.StatusOK, resp)
 }
 
 // =============================================================================

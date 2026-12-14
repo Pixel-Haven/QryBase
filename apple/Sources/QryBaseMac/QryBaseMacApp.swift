@@ -4,6 +4,8 @@ import SwiftUI
 
 private enum MacSheetRoute: String, Identifiable {
     case selfHost
+    case aiSettings
+    case updates
     case enginePicker
     case newGroup
     case createConnection
@@ -414,6 +416,8 @@ private struct QryBaseWindowRoot: View {
                 if state.showNewGroupModal { return .newGroup }
                 if state.showEnginePickerModal { return .enginePicker }
                 if state.showCreateConnectionModal { return .createConnection }
+                if state.showAiSettingsModal { return .aiSettings }
+                if state.showUpdateModal { return .updates }
                 if state.showSelfHostModal { return .selfHost }
                 return nil
             },
@@ -445,6 +449,15 @@ private struct QryBaseWindowRoot: View {
             QryBaseAppDelegate.shared?.registerOpenWindow(openWindow)
             QryBaseAppDelegate.shared?.registerState(state)
             onFirstAppear()
+            let args = CommandLine.arguments
+            if state.autoCheckUpdates,
+               !args.contains("--render-snapshots"),
+               !args.contains("--verify-lifecycle") {
+                Task {
+                    try? await Task.sleep(for: .seconds(3))
+                    await state.checkForUpdatesAsync(silent: true)
+                }
+            }
         }
         .onDisappear {
             state.closeActiveSession()
@@ -455,6 +468,10 @@ private struct QryBaseWindowRoot: View {
             switch route {
             case .selfHost:
                 SelfHostServerSheet(state: state)
+            case .aiSettings:
+                AiSettingsSheet(state: state)
+            case .updates:
+                UpdateSheet(state: state)
             case .enginePicker:
                 ChooseConnectionEngineSheet(state: state)
             case .newGroup:
@@ -594,6 +611,15 @@ private struct QryBaseCommands: Commands {
             .keyboardShortcut("l", modifiers: [.shift, .command])
             .disabled(state == nil)
             Divider()
+            Button("AI Assistant Settings…") { state?.showAiSettingsModal = true }
+                .disabled(state == nil)
+            Button("Check for Updates…") {
+                state?.showUpdateModal = true
+                if let st = state {
+                    Task { await st.checkForUpdatesAsync(silent: false) }
+                }
+            }
+            .disabled(state == nil)
             Button("Import from TablePlus / URL…") { state?.showImportModal = true }
                 .disabled(state == nil)
             Button("QryBase Cloud / Self-Host Server…") { state?.showSelfHostModal = true }
@@ -851,6 +877,39 @@ struct QryBaseMacApp: App {
             ChooseConnectionEngineSheet(state: welcomeState).preferredColorScheme(.dark),
             size: CGSize(width: 580, height: 500),
             to: outDir.appendingPathComponent("macos_engine_picker_dark.png")
+        )
+        renderSwiftUIView(
+            AiSettingsSheet(state: welcomeState).preferredColorScheme(.dark),
+            size: CGSize(width: 740, height: 550),
+            to: outDir.appendingPathComponent("macos_ai_settings_dark.png")
+        )
+        let updateState = QryBaseAppState(persistToDisk: false)
+        updateState.updateStatus = .available(
+            OtaUpdateCheckResponse(
+                channel: "stable",
+                current_version: "0.1.0",
+                latest_version: "0.2.0",
+                build_number: 3,
+                commit: "live999",
+                built_at: "2026-12-14T10:00:00Z",
+                release_notes: "Multi-provider AI Assistant (OpenAI, Gemini, Claude, Ollama) + signed OTA updates.",
+                update_available: true,
+                artifact: OtaUpdateArtifact(
+                    filename: "QryBase-0.2.0-macos-arm64.zip",
+                    download_url: "https://qrybase.dev/downloads/QryBase-0.2.0-macos-arm64.zip",
+                    sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+                    size_bytes: 7900000,
+                    size_human: "7.5 MB",
+                    platform: "macos",
+                    arch: "arm64"
+                )
+            ),
+            signatureVerified: true
+        )
+        renderSwiftUIView(
+            UpdateSheet(state: updateState).preferredColorScheme(.dark),
+            size: CGSize(width: 500, height: 270),
+            to: outDir.appendingPathComponent("macos_updates_dark.png")
         )
 
         emptyState.closeActiveSession()

@@ -1,7 +1,9 @@
 {
   "version": "0.1.0",
-  "commit": "44c66c6",
-  "built_at": "2026-12-13T09:32:54Z",
+  "build_number": 2,
+  "commit": "318c19f",
+  "built_at": "2026-12-14T08:49:18Z",
+  "release_notes": "Multi-provider AI Assistant (OpenAI API/ChatGPT OAuth, Google Gemini, Claude API key, Ollama) and signed OTA updates dispatched from QryBase Cloud.",
   "checksums_url": "downloads/SHA256SUMS.txt",
   "artifacts": [
     {
@@ -33,9 +35,9 @@
       "arch": "arm64",
       "kind": "desktop",
       "label": "macOS 14+ Apple Silicon Installer (.dmg)",
-      "size_bytes": 8536010,
-      "size_human": "8.1 MB",
-      "sha256": "72f869241822fce44d83714a8a276ae6b20fb1071bce92cef79d06602921ca39"
+      "size_bytes": 10338308,
+      "size_human": "9.9 MB",
+      "sha256": "2c6e37b4719fb272cd7d5590d4e2ae46d00a8e47104a2ad94b4eb47cf0a57746"
     },
     {
       "filename": "QryBase-0.1.0-macos-arm64.zip",
@@ -44,9 +46,9 @@
       "arch": "arm64",
       "kind": "desktop",
       "label": "macOS 14+ Apple Silicon App Archive (.zip)",
-      "size_bytes": 7643239,
-      "size_human": "7.3 MB",
-      "sha256": "ba07139c56122583c95d61c820eaf81305d50fcf54c3232ec825a46bcf3b5a4f"
+      "size_bytes": 9259306,
+      "size_human": "8.8 MB",
+      "sha256": "113e57bf3e0d41f7e42e9932731f014ca6d1d18544335f367f37a5c872269943"
     },
     {
       "filename": "qrybase-cli-0.1.0-linux-amd64.tar.gz",
@@ -77,9 +79,9 @@
       "arch": "arm64",
       "kind": "cli",
       "label": "macOS Apple Silicon CLI & MCP Server (.tar.gz)",
-      "size_bytes": 3537770,
+      "size_bytes": 3537766,
       "size_human": "3.4 MB",
-      "sha256": "3136989914b5afabc5df5a888f32630a39e4aff5e944ba21e52894f764699a71"
+      "sha256": "43d8be9db96b4a98441eeedf5c7578930d8177f7af6dfe802de7d7128e8c4164"
     },
     {
       "filename": "qrybase-cli-0.1.0-windows-x86_64.zip",
@@ -99,9 +101,9 @@
       "arch": "amd64",
       "kind": "cloud",
       "label": "Self-Hosted qrybase-cloud Server Linux x86_64 (.tar.gz)",
-      "size_bytes": 4292771,
+      "size_bytes": 4306266,
       "size_human": "4.1 MB",
-      "sha256": "6d82e3e8e2609e442ba7e975a79d745fdf1696ea06206106c14d1e626330478d"
+      "sha256": "f2515a6130557f35760aedc9df17c2bd9d5ac700e5fb129ff68fd3bd3ae6ada2"
     },
     {
       "filename": "qrybase-cloud-0.1.0-linux-arm64.tar.gz",
@@ -110,9 +112,9 @@
       "arch": "arm64",
       "kind": "cloud",
       "label": "Self-Hosted qrybase-cloud Server Linux ARM64 (.tar.gz)",
-      "size_bytes": 3856475,
+      "size_bytes": 3869621,
       "size_human": "3.7 MB",
-      "sha256": "f5349abeeac3f0842662785aef5f1243d2732f6a668e6f009e39d16f1c052020"
+      "sha256": "10c3421f0ff09ab88761f2bf9bff47b4e9caab39fc6e5343e35f34ad01a57e0d"
     }
   ]
 }

@@ -2782,3 +2782,1002 @@ struct PasswordPromptSheet: View {
         Task { await state.openConnectionAsync(conn, password: pw) }
     }
 }
+
+/// Pure-neutral 2-pane AI Assistant Settings modal supporting:
+/// - OpenAI (API Key OR official "Sign in with ChatGPT" OAuth 2.0 PKCE)
+/// - Google Gemini (AI Studio API Key OR official Google OAuth 2.0 PKCE)
+/// - Claude / Anthropic (API Key ONLY — OAuth strictly blocked to protect user accounts)
+/// - Ollama (Local, zero key) & OpenAI-Compatible custom gateways
+/// - Offline Local Schema Helper
+struct AiSettingsSheet: View {
+    @ObservedObject var state: QryBaseAppState
+
+    @State private var selectedProvider: AiProviderChoice = .openAI
+    @State private var model: String = ""
+    @State private var baseURL: String = ""
+    @State private var authMode: AiAuthModeChoice = .apiKey
+    @State private var apiKey: String = ""
+    @State private var showApiKey: Bool = false
+    @State private var oauthClientID: String = ""
+    @State private var oauthClientSecret: String = ""
+    @State private var showOAuthSecret: Bool = false
+    @State private var googleProjectID: String = ""
+    @State private var oauthEmail: String? = nil
+
+    @State private var isTesting: Bool = false
+    @State private var isOAuthPending: Bool = false
+    @State private var activeOAuthFlowID: UInt64 = 0
+    @State private var feedback: String = ""
+    @State private var feedbackIsError: Bool = false
+    @State private var didLoadInitial: Bool = false
+
+    private var t: QryBaseTheme { state.theme }
+
+    private func loadFields(for provider: AiProviderChoice) {
+        let cfg = state.aiSettings(for: provider)
+        model = cfg.model.isEmpty ? provider.defaultModel : cfg.model
+        baseURL = cfg.baseURL.isEmpty ? provider.defaultBaseURL : cfg.baseURL
+        authMode = provider.supportsOAuth ? cfg.authMode : .apiKey
+        apiKey = state.loadAiApiKey(for: provider)
+        showApiKey = false
+        oauthClientID = cfg.oauthClientID
+        oauthClientSecret = state.loadAiOAuthClientSecret(for: provider)
+        showOAuthSecret = false
+        googleProjectID = cfg.googleProjectID
+        oauthEmail = cfg.oauthEmail
+        feedback = ""
+        feedbackIsError = false
+    }
+
+    private func draftSettings() -> AiProviderSettings {
+        let existing = state.aiSettings(for: selectedProvider)
+        return AiProviderSettings(
+            model: model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? selectedProvider.defaultModel
+                : model.trimmingCharacters(in: .whitespacesAndNewlines),
+            baseURL: baseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? selectedProvider.defaultBaseURL
+                : baseURL.trimmingCharacters(in: .whitespacesAndNewlines),
+            authMode: selectedProvider.supportsOAuth ? authMode : .apiKey,
+            oauthClientID: oauthClientID.trimmingCharacters(in: .whitespacesAndNewlines),
+            googleProjectID: googleProjectID.trimmingCharacters(in: .whitespacesAndNewlines),
+            oauthEmail: oauthEmail,
+            oauthExpiresAtUnix: existing.oauthExpiresAtUnix
+        )
+    }
+
+    private func persistCurrentDraft(activate: Bool) {
+        state.saveAiProviderConfig(
+            provider: selectedProvider,
+            settings: draftSettings(),
+            apiKey: apiKey,
+            oauthClientSecret: selectedProvider.supportsOAuth ? oauthClientSecret : nil,
+            activate: activate
+        )
+    }
+
+    private func cancelPendingOAuth() {
+        if activeOAuthFlowID != 0 {
+            state.cancelAiOAuthFlow(activeOAuthFlowID)
+            activeOAuthFlowID = 0
+        }
+        isOAuthPending = false
+    }
+
+    private func startOAuthSignIn() {
+        guard selectedProvider.supportsOAuth else { return }
+        let cid = oauthClientID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cid.isEmpty else {
+            feedback = selectedProvider == .openAI
+                ? "Enter your OpenAI OAuth App Client ID (oaiapp_…) before signing in."
+                : "Enter your Google Cloud OAuth Desktop Client ID before signing in."
+            feedbackIsError = true
+            return
+        }
+        let secret = oauthClientSecret.trimmingCharacters(in: .whitespacesAndNewlines)
+        let provider = selectedProvider
+        persistCurrentDraft(activate: false)
+        cancelPendingOAuth()
+        isOAuthPending = true
+        feedback = "Opening browser for \(provider == .openAI ? "ChatGPT" : "Google") sign-in…"
+        feedbackIsError = false
+
+        Task {
+            do {
+                let start = try await state.startAiOAuthFlowAsync(
+                    provider: provider,
+                    clientID: cid,
+                    clientSecret: secret
+                )
+                activeOAuthFlowID = start.flow_id
+                if let url = URL(string: start.authorize_url) {
+                    NSWorkspace.shared.open(url)
+                }
+                feedback = "Waiting for browser callback on \(start.redirect_uri)…"
+                let tok = try await state.completeAiOAuthFlowAsync(
+                    provider: provider,
+                    flowID: start.flow_id,
+                    clientID: cid,
+                    clientSecret: secret
+                )
+                activeOAuthFlowID = 0
+                isOAuthPending = false
+                oauthEmail = tok.email
+                authMode = .oauth
+                feedback = tok.email.map { "Signed in as \($0) (saved securely in macOS Keychain)." }
+                    ?? "Signed in successfully (saved securely in macOS Keychain)."
+                feedbackIsError = false
+            } catch {
+                activeOAuthFlowID = 0
+                isOAuthPending = false
+                feedback = error.localizedDescription
+                feedbackIsError = true
+            }
+        }
+    }
+
+    private func runConnectionTest() {
+        guard !isTesting else { return }
+        let provider = selectedProvider
+        let draft = draftSettings()
+        let keyOverride = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        isTesting = true
+        feedback = "Testing \(provider.shortName)…"
+        feedbackIsError = false
+
+        Task {
+            let result = await state.testAiProviderAsync(
+                provider: provider,
+                settings: draft,
+                apiKeyOverride: (provider == .openAI || provider == .gemini) && draft.authMode == .oauth
+                    ? nil
+                    : keyOverride
+            )
+            isTesting = false
+            switch result {
+            case .success(let msg):
+                feedback = msg
+                feedbackIsError = false
+            case .failure(let err):
+                feedback = err.localizedDescription
+                feedbackIsError = true
+            }
+        }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(alignment: .top, spacing: 16) {
+                providerSidebar
+                providerDetailPane
+            }
+            .padding(.horizontal, 14)
+            .padding(.top, 14)
+            .padding(.bottom, 12)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(t.canvas)
+
+            if isTesting || isOAuthPending || !feedback.isEmpty {
+                Rectangle().fill(t.border).frame(height: 1)
+                HStack(spacing: 8) {
+                    if isTesting || isOAuthPending {
+                        ProgressView().controlSize(.mini)
+                    } else {
+                        Image(systemName: feedbackIsError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                            .font(.system(size: 12))
+                            .foregroundStyle(feedbackIsError ? Color(hex: 0xE5484D) : t.emerald)
+                    }
+                    Text(feedback)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(feedbackIsError ? Color(hex: 0xE5484D) : t.text)
+                        .lineLimit(2)
+                        .textSelection(.enabled)
+                    Spacer()
+                    if isOAuthPending {
+                        Button("Cancel Login") {
+                            cancelPendingOAuth()
+                            feedback = "Browser sign-in cancelled."
+                            feedbackIsError = false
+                        }
+                        .buttonStyle(NeutralOutlineButtonStyle(theme: t))
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+                .background(t.toolbar)
+            }
+
+            Rectangle().fill(t.border).frame(height: 1)
+
+            HStack(spacing: 10) {
+                Button {
+                    runConnectionTest()
+                } label: {
+                    HStack(spacing: 6) {
+                        if isTesting {
+                            ProgressView().controlSize(.mini)
+                        } else {
+                            Image(systemName: "antenna.radiowaves.left.and.right")
+                                .font(.system(size: 11.5))
+                        }
+                        Text(isTesting ? "Testing…" : "Test Connection")
+                    }
+                }
+                .buttonStyle(NeutralOutlineButtonStyle(theme: t))
+                .disabled(isTesting || isOAuthPending)
+
+                Spacer()
+
+                Button("Cancel") {
+                    cancelPendingOAuth()
+                    state.showAiSettingsModal = false
+                }
+                .buttonStyle(NeutralOutlineButtonStyle(theme: t))
+
+                Button("Save & Use \(selectedProvider.shortName)") {
+                    cancelPendingOAuth()
+                    persistCurrentDraft(activate: true)
+                    state.setStatus("AI Assistant set to \(selectedProvider.rawValue) (\(draftSettings().model))")
+                    state.showAiSettingsModal = false
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(QryBasePalette.brandEmerald)
+                .disabled(isOAuthPending)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            .background(t.panel)
+        }
+        .frame(width: 740, height: 550)
+        .background(t.canvas)
+        .onAppear {
+            guard !didLoadInitial else { return }
+            didLoadInitial = true
+            selectedProvider = state.aiProvider == .localOffline ? .openAI : state.aiProvider
+            loadFields(for: selectedProvider)
+        }
+        .onDisappear {
+            cancelPendingOAuth()
+        }
+    }
+
+    private var providerSidebar: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text("AI PROVIDERS")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(t.muted)
+                .padding(.horizontal, 10)
+                .padding(.top, 4)
+                .padding(.bottom, 4)
+
+            ForEach(AiProviderChoice.allCases, id: \.self) { provider in
+                let isSelected = (selectedProvider == provider)
+                let isConfigured = state.isAiProviderConfigured(provider)
+                let isActive = (state.aiProvider == provider)
+                Button {
+                    if selectedProvider != provider {
+                        persistCurrentDraft(activate: false)
+                        cancelPendingOAuth()
+                        selectedProvider = provider
+                        loadFields(for: provider)
+                    }
+                } label: {
+                    HStack(spacing: 9) {
+                        Image(systemName: provider.iconName)
+                            .font(.system(size: 13, weight: isSelected ? .semibold : .regular))
+                            .foregroundStyle(isSelected ? QryBasePalette.brandEmerald : t.text.opacity(0.85))
+                            .frame(width: 18, alignment: .center)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(provider.rawValue)
+                                .font(.system(size: 12.5, weight: isSelected ? .semibold : .regular))
+                                .foregroundStyle(isSelected ? QryBasePalette.brandEmerald : t.text)
+                                .lineLimit(1)
+                            Text(providerSubtitle(provider))
+                                .font(.system(size: 10))
+                                .foregroundStyle(t.muted)
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: 4)
+                        if isActive {
+                            Text("ON")
+                                .font(.system(size: 9, weight: .bold, design: .monospaced))
+                                .foregroundStyle(QryBasePalette.brandEmerald)
+                        } else if isConfigured && provider != .localOffline {
+                            Circle()
+                                .fill(t.emerald)
+                                .frame(width: 6, height: 6)
+                        }
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7)
+                    .background(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .fill(isSelected ? QryBasePalette.brandEmerald.opacity(t.isDark ? 0.16 : 0.12) : Color.clear)
+                    )
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+
+            Spacer()
+
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 5) {
+                    Image(systemName: "lock.shield")
+                        .font(.system(size: 11))
+                        .foregroundStyle(t.emerald)
+                    Text("Keychain Vault")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(t.text)
+                }
+                Text("Keys & OAuth tokens stay strictly in macOS Keychain. Schema only — row data is never sent.")
+                    .font(.system(size: 10))
+                    .foregroundStyle(t.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(9)
+            .background(t.canvas)
+            .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).stroke(t.border, lineWidth: 1))
+            .cornerRadius(7)
+        }
+        .padding(8)
+        .frame(width: 232)
+        .frame(maxHeight: .infinity)
+        .background(t.rail)
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(t.border, lineWidth: 1))
+        .cornerRadius(10)
+    }
+
+    private func providerSubtitle(_ provider: AiProviderChoice) -> String {
+        switch provider {
+        case .openAI: return "API Key · ChatGPT Login"
+        case .gemini: return "AI Studio · Google OAuth"
+        case .anthropic: return "API Key Only"
+        case .ollama: return "Free Local Models"
+        case .openAICompatible: return "OpenRouter · Groq · Custom"
+        case .localOffline: return "Zero Network Fallback"
+        }
+    }
+
+    private var providerDetailPane: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .firstTextBaseline) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(selectedProvider.rawValue)
+                        .font(.system(size: 15, weight: .bold))
+                        .foregroundStyle(t.text)
+                    Text(providerDescription(selectedProvider))
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(t.muted)
+                }
+                Spacer()
+            }
+            .padding(.top, 2)
+            .padding(.bottom, 12)
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    if selectedProvider == .localOffline {
+                        aiCard {
+                            HStack(alignment: .top, spacing: 10) {
+                                Image(systemName: "bolt.horizontal.circle.fill")
+                                    .font(.system(size: 18))
+                                    .foregroundStyle(t.emerald)
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text("Built-In Offline Schema Helper")
+                                        .font(.system(size: 13, weight: .semibold))
+                                        .foregroundStyle(t.text)
+                                    Text("Generates basic SELECT, COUNT/GROUP BY, and NULL-check queries directly from your introspected table schema with zero network calls and zero API keys.")
+                                        .font(.system(size: 11.5))
+                                        .foregroundStyle(t.muted)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                            }
+                            .padding(12)
+                        }
+                    } else {
+                        authSectionCard
+                        modelAndEndpointCard
+                    }
+                    privacySectionCard
+                }
+                .padding(.bottom, 10)
+                .padding(.trailing, 4)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private func providerDescription(_ provider: AiProviderChoice) -> String {
+        switch provider {
+        case .openAI: return "GPT-4.1, GPT-5 & o4-mini via API key or official Sign in with ChatGPT"
+        case .gemini: return "Gemini 2.5 Flash/Pro via free AI Studio key or Google Cloud OAuth"
+        case .anthropic: return "Claude Sonnet 4.6, Opus 4.6 & Haiku 4.5 via official API key"
+        case .ollama: return "Run local open-weight SQL models on your Mac with zero cost"
+        case .openAICompatible: return "Any OpenAI-compatible gateway (OpenRouter, Groq, DeepSeek, LM Studio)"
+        case .localOffline: return "Deterministic local SQL templates from active table metadata"
+        }
+    }
+
+    @ViewBuilder
+    private var authSectionCard: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("AUTHENTICATION")
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(t.muted)
+
+            aiCard {
+                VStack(alignment: .leading, spacing: 0) {
+                    if selectedProvider.supportsOAuth {
+                        aiRow("Sign-In Method") {
+                            Picker("", selection: $authMode) {
+                                Text(selectedProvider == .gemini ? "API Key (Free Tier)" : "API Key")
+                                    .tag(AiAuthModeChoice.apiKey)
+                                Text(selectedProvider == .openAI ? "Sign in with ChatGPT" : "Sign in with Google")
+                                    .tag(AiAuthModeChoice.oauth)
+                            }
+                            .pickerStyle(.segmented)
+                            .labelsHidden()
+                            .frame(width: 280)
+                        }
+                        Rectangle().fill(t.border).frame(height: 1)
+                    }
+
+                    if selectedProvider == .ollama {
+                        aiRow("Credentials") {
+                            Text("Not required (local loopback)")
+                                .font(.system(size: 12))
+                                .foregroundStyle(t.muted)
+                        }
+                    } else if selectedProvider.supportsOAuth && authMode == .oauth {
+                        oauthFieldsBody
+                    } else {
+                        apiKeyFieldsBody
+                    }
+                }
+            }
+
+            if selectedProvider == .anthropic {
+                infoNoticeBanner(
+                    icon: "shield.lefthalf.filled",
+                    tint: Color(hex: 0xD97706),
+                    text: "API Key Only — Anthropic prohibits third-party OAuth or Claude Pro/Max subscription login and may ban accounts that use it. QryBase strictly uses official Anthropic API keys."
+                )
+            } else if selectedProvider == .openAI && authMode == .oauth {
+                infoNoticeBanner(
+                    icon: "checkmark.seal",
+                    tint: t.emerald,
+                    text: "Official OpenAI OAuth 2.0 PKCE (`auth.openai.com`) lets ChatGPT Plus/Pro/Team users consume their subscription quota directly. Register a desktop OAuth Client ID (`oaiapp_…`) in OpenAI Platform."
+                )
+            } else if selectedProvider == .gemini && authMode == .oauth {
+                infoNoticeBanner(
+                    icon: "info.circle",
+                    tint: t.muted,
+                    text: "Google does not offer a sanctioned consumer Gemini Advanced subscription login for third-party apps. Google OAuth uses your Google Cloud / AI Studio project; for free personal use, switch to an AI Studio API key."
+                )
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var apiKeyFieldsBody: some View {
+        aiRow(selectedProvider == .openAICompatible ? "API Key (Optional)" : "API Key") {
+            HStack(spacing: 8) {
+                Group {
+                    if showApiKey {
+                        TextField(apiKeyPlaceholder, text: $apiKey)
+                    } else {
+                        SecureField(apiKeyPlaceholder, text: $apiKey)
+                    }
+                }
+                .textFieldStyle(.plain)
+                .multilineTextAlignment(.trailing)
+                .font(.system(size: 12.5, design: .monospaced))
+                .foregroundStyle(t.text)
+
+                Button {
+                    showApiKey.toggle()
+                } label: {
+                    Image(systemName: showApiKey ? "eye.slash" : "eye")
+                        .font(.system(size: 12))
+                        .foregroundStyle(t.muted)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+
+        if let portal = selectedProvider.apiKeyPortalURL, let url = URL(string: portal) {
+            Rectangle().fill(t.border).frame(height: 1)
+            aiRow("Key Console") {
+                Button {
+                    NSWorkspace.shared.open(url)
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(selectedProvider == .gemini ? "Get Free AI Studio Key" : "Open API Key Console")
+                            .font(.system(size: 12, weight: .medium))
+                        Image(systemName: "arrow.up.right.square")
+                            .font(.system(size: 11))
+                    }
+                    .foregroundStyle(QryBasePalette.brandEmerald)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var oauthFieldsBody: some View {
+        let hasToken = !state.loadAiOAuthAccessToken(for: selectedProvider).isEmpty
+        aiRow("Account Status") {
+            if hasToken {
+                HStack(spacing: 8) {
+                    Circle().fill(t.emerald).frame(width: 7, height: 7)
+                    Text(oauthEmail ?? "Signed in via OAuth")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(t.text)
+                        .lineLimit(1)
+                    Button("Sign Out") {
+                        state.signOutAiOAuth(for: selectedProvider)
+                        oauthEmail = nil
+                        feedback = "Signed out and removed OAuth tokens from Keychain."
+                        feedbackIsError = false
+                    }
+                    .buttonStyle(NeutralOutlineButtonStyle(theme: t))
+                }
+            } else {
+                Text("Not signed in")
+                    .font(.system(size: 12))
+                    .foregroundStyle(t.muted)
+            }
+        }
+
+        Rectangle().fill(t.border).frame(height: 1)
+
+        aiRow("OAuth Client ID") {
+            TextField(
+                selectedProvider == .openAI ? "oaiapp_…" : "123456-….apps.googleusercontent.com",
+                text: $oauthClientID
+            )
+            .textFieldStyle(.plain)
+            .multilineTextAlignment(.trailing)
+            .font(.system(size: 12, design: .monospaced))
+            .foregroundStyle(t.text)
+        }
+
+        if selectedProvider == .gemini {
+            Rectangle().fill(t.border).frame(height: 1)
+            aiRow("Client Secret (Optional)") {
+                HStack(spacing: 8) {
+                    Group {
+                        if showOAuthSecret {
+                            TextField("GOCSPX-… (if desktop client requires it)", text: $oauthClientSecret)
+                        } else {
+                            SecureField("GOCSPX-… (optional)", text: $oauthClientSecret)
+                        }
+                    }
+                    .textFieldStyle(.plain)
+                    .multilineTextAlignment(.trailing)
+                    .font(.system(size: 12, design: .monospaced))
+                    .foregroundStyle(t.text)
+
+                    Button {
+                        showOAuthSecret.toggle()
+                    } label: {
+                        Image(systemName: showOAuthSecret ? "eye.slash" : "eye")
+                            .font(.system(size: 12))
+                            .foregroundStyle(t.muted)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            Rectangle().fill(t.border).frame(height: 1)
+            aiRow("GCP Project ID (Optional)") {
+                TextField("my-gcp-project-id", text: $googleProjectID)
+                    .textFieldStyle(.plain)
+                    .multilineTextAlignment(.trailing)
+                    .font(.system(size: 12, design: .monospaced))
+                    .foregroundStyle(t.text)
+            }
+        }
+
+        Rectangle().fill(t.border).frame(height: 1)
+
+        HStack(spacing: 10) {
+            if let console = selectedProvider.oauthConsoleURL, let url = URL(string: console) {
+                Button {
+                    NSWorkspace.shared.open(url)
+                } label: {
+                    HStack(spacing: 4) {
+                        Text("OAuth Console")
+                            .font(.system(size: 11.5))
+                        Image(systemName: "arrow.up.right.square")
+                            .font(.system(size: 10.5))
+                    }
+                    .foregroundStyle(t.muted)
+                }
+                .buttonStyle(.plain)
+            }
+            Spacer()
+            Button {
+                startOAuthSignIn()
+            } label: {
+                HStack(spacing: 6) {
+                    if isOAuthPending {
+                        ProgressView().controlSize(.mini)
+                    } else {
+                        Image(systemName: "person.badge.key.fill")
+                            .font(.system(size: 11.5))
+                    }
+                    Text(selectedProvider == .openAI ? "Sign in with ChatGPT" : "Sign in with Google")
+                        .font(.system(size: 12, weight: .semibold))
+                }
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(QryBasePalette.brandEmerald)
+            .disabled(isOAuthPending)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+    }
+
+    private var modelAndEndpointCard: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("MODEL & ENDPOINT")
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(t.muted)
+
+            aiCard {
+                VStack(alignment: .leading, spacing: 0) {
+                    aiRow("Model") {
+                        HStack(spacing: 8) {
+                            TextField(selectedProvider.defaultModel, text: $model)
+                                .textFieldStyle(.plain)
+                                .multilineTextAlignment(.trailing)
+                                .font(.system(size: 12.5, design: .monospaced))
+                                .foregroundStyle(t.text)
+                            Menu {
+                                ForEach(selectedProvider.presetModels, id: \.self) { preset in
+                                    Button {
+                                        model = preset
+                                    } label: {
+                                        HStack {
+                                            Text(preset)
+                                            if model == preset { Image(systemName: "checkmark") }
+                                        }
+                                    }
+                                }
+                            } label: {
+                                Text("Presets")
+                                    .font(.system(size: 11.5, weight: .medium))
+                                    .foregroundStyle(t.text)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3)
+                                    .background(t.hover)
+                                    .overlay(RoundedRectangle(cornerRadius: 5).stroke(t.border, lineWidth: 1))
+                                    .cornerRadius(5)
+                            }
+                            .menuStyle(.borderlessButton)
+                            .menuIndicator(.hidden)
+                            .fixedSize()
+                        }
+                    }
+
+                    Rectangle().fill(t.border).frame(height: 1)
+
+                    aiRow("Base URL") {
+                        TextField(selectedProvider.defaultBaseURL, text: $baseURL)
+                            .textFieldStyle(.plain)
+                            .multilineTextAlignment(.trailing)
+                            .font(.system(size: 12, design: .monospaced))
+                            .foregroundStyle(t.text)
+                    }
+                }
+            }
+        }
+    }
+
+    private var privacySectionCard: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("PRIVACY BOUNDARY")
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(t.muted)
+
+            aiCard {
+                aiRow("Schema Sharing") {
+                    Picker("", selection: $state.aiPrivacy) {
+                        ForEach(AiPrivacyChoice.allCases, id: \.self) { p in
+                            Text(p.rawValue).tag(p)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(width: 260)
+                }
+            }
+        }
+    }
+
+    private var apiKeyPlaceholder: String {
+        switch selectedProvider {
+        case .anthropic: return "sk-ant-api03-…"
+        case .openAI: return "sk-proj-…"
+        case .gemini: return "AIzaSy…"
+        case .openAICompatible: return "sk-or-v1-… (optional for local)"
+        default: return ""
+        }
+    }
+
+    @ViewBuilder
+    private func aiCard<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            content()
+        }
+        .background(t.panel)
+        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(t.border, lineWidth: 1))
+        .cornerRadius(8)
+    }
+
+    @ViewBuilder
+    private func aiRow<Content: View>(_ label: String, @ViewBuilder trailing: () -> Content) -> some View {
+        HStack(spacing: 12) {
+            Text(label)
+                .font(.system(size: 12.5))
+                .foregroundStyle(t.text)
+                .fixedSize()
+            Spacer(minLength: 10)
+            trailing()
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+    }
+
+    private func infoNoticeBanner(icon: String, tint: Color, text: String) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: icon)
+                .font(.system(size: 12))
+                .foregroundStyle(tint)
+                .padding(.top, 1)
+            Text(text)
+                .font(.system(size: 11))
+                .foregroundStyle(t.muted)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(t.rail)
+        .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).stroke(t.border, lineWidth: 1))
+        .cornerRadius(7)
+    }
+}
+
+/// Pure-neutral Software Update (OTA) modal dispatched directly from `state.cloudOrigin/v2/updates/latest`.
+struct UpdateSheet: View {
+    @ObservedObject var state: QryBaseAppState
+
+    private var t: QryBaseTheme { state.theme }
+
+    private var currentVersionLabel: String {
+        "v\(QryBaseUpdater.currentAppVersion) (build \(QryBaseUpdater.currentAppBuild))"
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 12) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(t.rail)
+                        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(t.border, lineWidth: 1))
+                        .frame(width: 44, height: 44)
+                    Image(systemName: "arrow.down.circle.fill")
+                        .font(.system(size: 22))
+                        .foregroundStyle(QryBasePalette.brandEmerald)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Software Updates")
+                        .font(.system(size: 16, weight: .bold))
+                        .foregroundStyle(t.text)
+                    Text("Installed \(currentVersionLabel) · Feed: \(state.cloudOrigin)")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(t.muted)
+                        .lineLimit(1)
+                }
+                Spacer()
+            }
+
+            statusCard
+
+            Toggle("Check for updates automatically on launch", isOn: $state.autoCheckUpdates)
+                .toggleStyle(.checkbox)
+                .font(.system(size: 12))
+                .foregroundStyle(t.muted)
+
+            HStack(spacing: 10) {
+                Button("Check Now") {
+                    Task { await state.checkForUpdatesAsync(silent: false) }
+                }
+                .buttonStyle(NeutralOutlineButtonStyle(theme: t))
+                .disabled(isBusyState)
+
+                Spacer()
+
+                Button("Close") {
+                    state.showUpdateModal = false
+                }
+                .buttonStyle(NeutralOutlineButtonStyle(theme: t))
+
+                if case .available = state.updateStatus {
+                    Button("Download & Verify") {
+                        Task { await state.downloadAndStageUpdateAsync() }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(QryBasePalette.brandEmerald)
+                } else if case .readyToInstall = state.updateStatus {
+                    Button("Install & Relaunch") {
+                        state.installStagedUpdateAndQuit {
+                            QryBaseAppDelegate.shared?.quitApplication()
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(QryBasePalette.brandEmerald)
+                }
+            }
+        }
+        .padding(20)
+        .frame(width: 500)
+        .background(t.canvas)
+        .onAppear {
+            if case .idle = state.updateStatus {
+                Task { await state.checkForUpdatesAsync(silent: false) }
+            }
+        }
+    }
+
+    private var isBusyState: Bool {
+        switch state.updateStatus {
+        case .checking, .downloading, .verifying:
+            return true
+        default:
+            return false
+        }
+    }
+
+    @ViewBuilder
+    private var statusCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            switch state.updateStatus {
+            case .idle, .checking:
+                HStack(spacing: 10) {
+                    ProgressView().controlSize(.small)
+                    Text("Checking \(state.cloudOrigin)/v2/updates/latest…")
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(t.text)
+                }
+
+            case .upToDate(let version, let build):
+                HStack(spacing: 8) {
+                    Image(systemName: "checkmark.seal.fill")
+                        .font(.system(size: 16))
+                        .foregroundStyle(t.emerald)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("QryBase is up to date")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(t.text)
+                        Text("You are running the latest release: v\(version) (build \(build)).")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(t.muted)
+                    }
+                }
+
+            case .disabled(let msg):
+                HStack(spacing: 8) {
+                    Image(systemName: "lock.shield")
+                        .font(.system(size: 15))
+                        .foregroundStyle(t.muted)
+                    Text(msg)
+                        .font(.system(size: 12))
+                        .foregroundStyle(t.muted)
+                }
+
+            case .available(let resp, let sigVerified):
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 8) {
+                        Text("QryBase v\(resp.latest_version) (build \(resp.build_number))")
+                            .font(.system(size: 13.5, weight: .bold))
+                            .foregroundStyle(t.text)
+                        Spacer()
+                        if let art = resp.artifact {
+                            Text(art.size_human)
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundStyle(t.muted)
+                        }
+                    }
+
+                    Text(resp.release_notes)
+                        .font(.system(size: 12))
+                        .foregroundStyle(t.text.opacity(0.9))
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    HStack(spacing: 10) {
+                        if sigVerified {
+                            Label("Ed25519 Signed", systemImage: "checkmark.shield.fill")
+                                .font(.system(size: 10.5, weight: .medium))
+                                .foregroundStyle(t.emerald)
+                        }
+                        if let art = resp.artifact {
+                            Label("SHA-256: \(art.sha256.prefix(12))…", systemImage: "number")
+                                .font(.system(size: 10.5, design: .monospaced))
+                                .foregroundStyle(t.muted)
+                        }
+                    }
+                }
+
+            case .downloading(let progress, let received, let total):
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("Downloading signed release…")
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(t.text)
+                        Spacer()
+                        Text("\(Int(progress * 100))%")
+                            .font(.system(size: 11.5, design: .monospaced))
+                            .foregroundStyle(t.muted)
+                    }
+                    ProgressView(value: progress, total: 1.0)
+                        .tint(QryBasePalette.brandEmerald)
+                    if total > 0 {
+                        Text("\(formatBytes(received)) of \(formatBytes(total))")
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(t.muted)
+                    }
+                }
+
+            case .verifying(let stage):
+                HStack(spacing: 10) {
+                    ProgressView().controlSize(.small)
+                    Text(stage)
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(t.text)
+                }
+
+            case .readyToInstall(_, let version, let build):
+                HStack(spacing: 8) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 16))
+                        .foregroundStyle(t.emerald)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("QryBase v\(version) (build \(build)) verified and ready")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(t.text)
+                        Text("SHA-256 digest and macOS code signature passed. Click Install & Relaunch to swap atomically.")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(t.muted)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+
+            case .failed(let err):
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 14))
+                        .foregroundStyle(Color(hex: 0xE5484D))
+                        .padding(.top, 1)
+                    Text(err)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(Color(hex: 0xE5484D))
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(t.panel)
+        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(t.border, lineWidth: 1))
+        .cornerRadius(8)
+    }
+
+    private func formatBytes(_ n: Int64) -> String {
+        let mb = Double(n) / (1024.0 * 1024.0)
+        return String(format: "%.1f MB", mb)
+    }
+}

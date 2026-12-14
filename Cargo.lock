@@ -1224,8 +1224,15 @@ dependencies = [
 name = "qb-ai"
 version = "0.1.0"
 dependencies = [
+ "aws-lc-rs",
+ "base64 0.22.1",
  "qb-core",
+ "reqwest",
+ "rustls",
  "serde",
+ "serde_json",
+ "tokio",
+ "zeroize",
 ]
 
 [[package]]
@@ -1335,6 +1342,7 @@ dependencies = [
 name = "qb-ffi"
 version = "0.1.0"
 dependencies = [
+ "qb-ai",
  "qb-compare",
  "qb-core",
  "qb-driver-mysql",

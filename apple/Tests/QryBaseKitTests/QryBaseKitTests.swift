@@ -1,4 +1,5 @@
 import QryBaseKit
+import CryptoKit
 import XCTest
 
 final class QryBaseKitTests: XCTestCase {
@@ -730,5 +731,140 @@ final class QryBaseKitTests: XCTestCase {
 
         state.closeActiveSession()
         XCTAssertFalse(state.isBusy)
+    }
+
+    @MainActor
+    func testMultiProviderAiSettingsOAuthGuardsAndFFI() async throws {
+        // 1. Sanctioned OAuth policy: OpenAI + Google Gemini allowed, Claude strictly API-key-only
+        XCTAssertTrue(AiProviderChoice.openAI.supportsOAuth)
+        XCTAssertTrue(AiProviderChoice.gemini.supportsOAuth)
+        XCTAssertFalse(AiProviderChoice.anthropic.supportsOAuth)
+        XCTAssertFalse(AiProviderChoice.ollama.supportsOAuth)
+
+        // 2. Rust FFI rejects Claude OAuth on both completion and loopback OAuth start
+        let blockedClaudeReq = CoreAiCompleteRequest(
+            provider: "anthropic",
+            authMode: "oauth_bearer",
+            model: "claude-sonnet-4-6",
+            baseURL: nil,
+            credential: "tok",
+            privacyPolicy: "always",
+            userApprovedSession: true,
+            dialect: "postgres",
+            schema: nil,
+            currentSQL: nil,
+            question: "SELECT 1"
+        )
+        XCTAssertThrowsError(try QryBaseCore.aiComplete(blockedClaudeReq)) { err in
+            let coreErr = err as? CoreError
+            XCTAssertEqual(coreErr?.code, "permission_denied")
+        }
+
+        XCTAssertThrowsError(try QryBaseCore.aiOAuthStart(provider: "anthropic", clientID: "test_cid")) { err in
+            let coreErr = err as? CoreError
+            XCTAssertEqual(coreErr?.code, "permission_denied")
+        }
+
+        // 3. Official OpenAI & Google OAuth 2.0 PKCE loopback start & cancel
+        let oaiStart = try QryBaseCore.aiOAuthStart(provider: "openai", clientID: "oaiapp_unit_test")
+        XCTAssertNotEqual(oaiStart.flow_id, 0)
+        XCTAssertTrue(oaiStart.authorize_url.hasPrefix("https://auth.openai.com/api/accounts/authorize?"))
+        XCTAssertTrue(oaiStart.authorize_url.contains("chatgpt.tokens.use.direct"))
+        QryBaseCore.aiOAuthCancel(flowID: oaiStart.flow_id)
+
+        let gemStart = try QryBaseCore.aiOAuthStart(provider: "gemini", clientID: "12345.apps.googleusercontent.com")
+        XCTAssertNotEqual(gemStart.flow_id, 0)
+        XCTAssertTrue(gemStart.authorize_url.hasPrefix("https://accounts.google.com/o/oauth2/v2/auth?"))
+        QryBaseCore.aiOAuthCancel(flowID: gemStart.flow_id)
+
+        // 4. AppState enforces API-key-only on Claude, stores secrets cleanly, and surfaces actionable errors
+        let state = QryBaseAppState(persistToDisk: false)
+        XCTAssertFalse(state.isAiProviderConfigured(.anthropic))
+        var badClaudeCfg = AiProviderSettings.defaults(for: .anthropic)
+        badClaudeCfg.authMode = .oauth
+        state.saveAiProviderConfig(provider: .anthropic, settings: badClaudeCfg, apiKey: "sk-ant-test-key", activate: true)
+        XCTAssertEqual(state.aiSettings(for: .anthropic).authMode, .apiKey, "Claude must never allow OAuth mode")
+        XCTAssertTrue(state.isAiProviderConfigured(.anthropic))
+        XCTAssertEqual(state.loadAiApiKey(for: .anthropic), "sk-ant-test-key")
+
+        // Unconfigured OpenAI OAuth surfaces clean sign-in error without crashing or blocking
+        var oaiOAuthCfg = AiProviderSettings.defaults(for: .openAI)
+        oaiOAuthCfg.authMode = .oauth
+        state.saveAiProviderConfig(provider: .openAI, settings: oaiOAuthCfg, apiKey: "", activate: true)
+        XCTAssertFalse(state.isAiProviderConfigured(.openAI))
+        state.aiPrompt = "list top 5 customers"
+        await state.generateAssistantResponseAsync()
+        XCTAssertFalse(state.aiIsLoading)
+        XCTAssertTrue(state.aiErrorMessage.contains("Sign in with ChatGPT"), "Unexpected error: \(state.aiErrorMessage)")
+
+        // Offline fallback still works seamlessly via generateAssistantResponseAsync
+        let localConn = try XCTUnwrap(state.connections.last)
+        await state.openConnectionAsync(localConn)
+        state.aiProvider = .localOffline
+        state.aiPrivacy = .schemaOnly
+        state.aiPrompt = "count users by role"
+        await state.generateAssistantResponseAsync()
+        XCTAssertTrue(state.aiErrorMessage.isEmpty)
+        XCTAssertTrue(state.aiResponseIsSQL)
+        XCTAssertTrue(state.aiExtractedSQL.contains("FROM \"users\""))
+        state.closeActiveSession()
+    }
+
+    func testOtaUpdateEd25519SignatureVerificationMatchesServerContract() throws {
+        let privKey = Curve25519.Signing.PrivateKey()
+        let pubRaw = privKey.publicKey.rawRepresentation
+        let art = OtaUpdateArtifact(
+            filename: "QryBase-0.2.0-macos-arm64.zip",
+            download_url: "https://qrybase.dev/downloads/QryBase-0.2.0-macos-arm64.zip",
+            sha256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            size_bytes: 7_500_000,
+            size_human: "7.2 MB",
+            platform: "macos",
+            arch: "arm64"
+        )
+        let payload = QryBaseUpdater.canonicalSigningPayload(version: "0.2.0", buildNumber: 3, artifact: art)
+        let sigRaw = try privKey.signature(for: Data(payload.utf8))
+        let sigB64Url = sigRaw.base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+
+        let validResp = OtaUpdateCheckResponse(
+            channel: "stable",
+            current_version: "0.1.0",
+            latest_version: "0.2.0",
+            build_number: 3,
+            commit: "abc1234",
+            built_at: "2026-12-14T10:00:00Z",
+            release_notes: "Signed OTA test",
+            update_available: true,
+            artifact: art,
+            signature: OtaUpdateSignature(alg: "Ed25519", kid: "test-kid", sig_b64: sigB64Url)
+        )
+        XCTAssertTrue(try QryBaseUpdater.verifyEd25519Signature(response: validResp, publicKeyRaw: pubRaw))
+
+        // Tampered download URL MUST fail signature verification
+        let tamperedArt = OtaUpdateArtifact(
+            filename: art.filename,
+            download_url: "https://evil.example/QryBase.zip",
+            sha256: art.sha256,
+            size_bytes: art.size_bytes,
+            size_human: art.size_human,
+            platform: art.platform,
+            arch: art.arch
+        )
+        let tamperedResp = OtaUpdateCheckResponse(
+            channel: "stable",
+            current_version: "0.1.0",
+            latest_version: "0.2.0",
+            build_number: 3,
+            commit: "abc1234",
+            built_at: "2026-12-14T10:00:00Z",
+            release_notes: "Tampered",
+            update_available: true,
+            artifact: tamperedArt,
+            signature: validResp.signature
+        )
+        XCTAssertFalse(try QryBaseUpdater.verifyEd25519Signature(response: tamperedResp, publicKeyRaw: pubRaw))
     }
 }

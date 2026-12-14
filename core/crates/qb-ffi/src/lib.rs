@@ -1,6 +1,10 @@
 //! Clean-room C ABI (`window_abi`) bridging `qrybase-core` directly to native
 //! Swift/AppKit (`apple/`) and C#/WinUI 3 (`windows/`) shells with zero duplicated logic.
 
+use qb_ai::{
+    AiCompleteRequest, AiOAuthLoopbackFlow, AiProviderKind, complete_prompt, refresh_oauth_token,
+    start_oauth_loopback,
+};
 use qb_compare::diff_schemas;
 use qb_core::{
     CellValue, ColumnInfo, ColumnMeta, ColumnType, ColumnarResultSet, DatabaseInfo, SafeModeLevel,
@@ -171,6 +175,43 @@ struct StoredResult {
 static RUNTIME: OnceLock<Result<Runtime, String>> = OnceLock::new();
 static SESSIONS: OnceLock<Mutex<HashMap<u64, Arc<Mutex<SessionState>>>>> = OnceLock::new();
 static RESULTS: OnceLock<Mutex<HashMap<u64, StoredResult>>> = OnceLock::new();
+static OAUTH_FLOWS: OnceLock<Mutex<HashMap<u64, AiOAuthLoopbackFlow>>> = OnceLock::new();
+
+fn oauth_flows() -> &'static Mutex<HashMap<u64, AiOAuthLoopbackFlow>> {
+    OAUTH_FLOWS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn parse_ai_provider(raw: &str) -> Result<AiProviderKind, String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "anthropic" | "claude" => Ok(AiProviderKind::Anthropic),
+        "openai" | "open_ai" => Ok(AiProviderKind::OpenAi),
+        "gemini" | "google" | "google_gemini" => Ok(AiProviderKind::GoogleGemini),
+        "xai" | "x_ai" => Ok(AiProviderKind::XAi),
+        "ollama" => Ok(AiProviderKind::Ollama),
+        "openai_compatible" | "open_ai_compatible" => Ok(AiProviderKind::OpenAiCompatible),
+        other => Err(format!("unsupported AI provider '{other}'")),
+    }
+}
+
+fn qb_error_code_str(code: qb_core::ErrorCode) -> &'static str {
+    match code {
+        qb_core::ErrorCode::InvalidArgument => "invalid_argument",
+        qb_core::ErrorCode::InvalidOrigin => "invalid_origin",
+        qb_core::ErrorCode::UnsupportedFeature => "unsupported_feature",
+        qb_core::ErrorCode::SafeModeBlocked => "safe_mode_blocked",
+        qb_core::ErrorCode::TransportFailed => "transport_failed",
+        qb_core::ErrorCode::TlsVerificationFailed => "tls_verification_failed",
+        qb_core::ErrorCode::AuthenticationFailed => "authentication_failed",
+        qb_core::ErrorCode::PermissionDenied => "permission_denied",
+        qb_core::ErrorCode::NotFound => "not_found",
+        qb_core::ErrorCode::Conflict => "conflict",
+        qb_core::ErrorCode::CursorExpired => "cursor_expired",
+        qb_core::ErrorCode::RateLimited => "rate_limited",
+        qb_core::ErrorCode::CryptoFailed => "crypto_failed",
+        qb_core::ErrorCode::StorageFailed => "storage_failed",
+        qb_core::ErrorCode::Internal => "internal",
+    }
+}
 
 thread_local! {
     static LAST_ERROR: RefCell<String> = const { RefCell::new(String::new()) };
@@ -2328,6 +2369,162 @@ pub unsafe extern "C" fn qb_compare_schemas_json(
     })
 }
 
+/// Execute an AI prompt completion against Claude (API key only), OpenAI (API key or ChatGPT OAuth),
+/// Google Gemini (AI Studio key or Google OAuth), Ollama, or an OpenAI-compatible endpoint.
+///
+/// # Safety
+/// `req_json` must be null or point to a valid NUL-terminated UTF-8 C string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn qb_ai_complete_json(req_json: *const c_char) -> *mut c_char {
+    ffi_guard_ptr(|| {
+        clear_last_error();
+        let Some(rt) = runtime() else {
+            return json_err("internal", "tokio runtime unavailable");
+        };
+        let raw = Zeroizing::new(c_str_to_rust(req_json));
+        let req: AiCompleteRequest = match serde_json::from_str(&raw) {
+            Ok(r) => r,
+            Err(e) => {
+                return json_err("invalid_argument", &format!("invalid AI request JSON: {e}"));
+            }
+        };
+        drop(raw);
+        match rt.block_on(complete_prompt(&req)) {
+            Ok(resp) => json_ok(&resp),
+            Err(e) => json_err(qb_error_code_str(e.code()), e.message()),
+        }
+    })
+}
+
+#[derive(Serialize)]
+struct OAuthStartResponse {
+    flow_id: u64,
+    authorize_url: String,
+    redirect_uri: String,
+}
+
+/// Start a local loopback OAuth 2.0 PKCE (`S256`) browser sign-in flow for OpenAI or Google Gemini.
+/// Explicitly rejects Anthropic/Claude.
+///
+/// # Safety
+/// Every non-null `*const c_char` argument must point to a valid NUL-terminated C string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn qb_ai_oauth_start_json(
+    provider: *const c_char,
+    client_id: *const c_char,
+    client_secret: *const c_char,
+) -> *mut c_char {
+    ffi_guard_ptr(|| {
+        clear_last_error();
+        let Some(rt) = runtime() else {
+            return json_err("internal", "tokio runtime unavailable");
+        };
+        let prov = match parse_ai_provider(&c_str_to_rust(provider)) {
+            Ok(p) => p,
+            Err(e) => return json_err("invalid_argument", &e),
+        };
+        let cid = c_str_to_rust(client_id);
+        let secret_raw = Zeroizing::new(c_str_to_rust(client_secret));
+        let secret_opt = if secret_raw.trim().is_empty() {
+            None
+        } else {
+            Some(secret_raw.as_str())
+        };
+        let flow = match rt.block_on(start_oauth_loopback(prov, &cid, secret_opt, None)) {
+            Ok(f) => f,
+            Err(e) => return json_err(qb_error_code_str(e.code()), e.message()),
+        };
+        drop(secret_raw);
+
+        let authorize_url = flow.authorize_url.clone();
+        let redirect_uri = flow.redirect_uri.clone();
+        let flow_id = NEXT_HANDLE.fetch_add(1, Ordering::Relaxed);
+        if let Ok(mut map) = oauth_flows().lock() {
+            map.insert(flow_id, flow);
+        } else {
+            return json_err("internal", "oauth flow map lock poisoned");
+        }
+        json_ok(&OAuthStartResponse {
+            flow_id,
+            authorize_url,
+            redirect_uri,
+        })
+    })
+}
+
+/// Wait for the local OAuth callback and exchange the PKCE authorization code for tokens.
+#[unsafe(no_mangle)]
+pub extern "C" fn qb_ai_oauth_wait_json(flow_id: u64, timeout_secs: u64) -> *mut c_char {
+    ffi_guard_ptr(|| {
+        clear_last_error();
+        let Some(rt) = runtime() else {
+            return json_err("internal", "tokio runtime unavailable");
+        };
+        let flow = match oauth_flows().lock() {
+            Ok(mut map) => map.remove(&flow_id),
+            Err(_) => return json_err("internal", "oauth flow map lock poisoned"),
+        };
+        let Some(flow) = flow else {
+            return json_err(
+                "not_found",
+                "OAuth sign-in flow was cancelled or already completed",
+            );
+        };
+        match rt.block_on(flow.wait_and_exchange(timeout_secs)) {
+            Ok(tok) => json_ok(&tok),
+            Err(e) => json_err(qb_error_code_str(e.code()), e.message()),
+        }
+    })
+}
+
+/// Cancel an in-progress local loopback OAuth flow and close its listener socket.
+#[unsafe(no_mangle)]
+pub extern "C" fn qb_ai_oauth_cancel(flow_id: u64) {
+    ffi_guard_void(|| {
+        if let Ok(mut map) = oauth_flows().lock() {
+            let _ = map.remove(&flow_id);
+        }
+    });
+}
+
+/// Refresh an expired OAuth access token using the stored refresh token.
+///
+/// # Safety
+/// Every non-null `*const c_char` argument must point to a valid NUL-terminated C string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn qb_ai_oauth_refresh_json(
+    provider: *const c_char,
+    client_id: *const c_char,
+    client_secret: *const c_char,
+    refresh_token: *const c_char,
+) -> *mut c_char {
+    ffi_guard_ptr(|| {
+        clear_last_error();
+        let Some(rt) = runtime() else {
+            return json_err("internal", "tokio runtime unavailable");
+        };
+        let prov = match parse_ai_provider(&c_str_to_rust(provider)) {
+            Ok(p) => p,
+            Err(e) => return json_err("invalid_argument", &e),
+        };
+        let cid = c_str_to_rust(client_id);
+        let secret_raw = Zeroizing::new(c_str_to_rust(client_secret));
+        let rtok_raw = Zeroizing::new(c_str_to_rust(refresh_token));
+        let secret_opt = if secret_raw.trim().is_empty() {
+            None
+        } else {
+            Some(secret_raw.as_str())
+        };
+        let res = rt.block_on(refresh_oauth_token(prov, &cid, secret_opt, &rtok_raw, None));
+        drop(secret_raw);
+        drop(rtok_raw);
+        match res {
+            Ok(tok) => json_ok(&tok),
+            Err(e) => json_err(qb_error_code_str(e.code()), e.message()),
+        }
+    })
+}
+
 fn is_array_sql_type(ty: &str) -> bool {
     let trimmed = ty.trim();
     trimmed.ends_with("[]") || trimmed.starts_with('_') || trimmed.contains("ARRAY")
@@ -2740,5 +2937,49 @@ mod tests {
         let p = to_c_string("{\"ok\":\"a\0b\"}".to_owned());
         assert_eq!(c_str_to_rust(p), "{\"ok\":\"ab\"}");
         unsafe { qb_string_free(p) };
+    }
+
+    #[test]
+    fn ffi_ai_blocks_claude_oauth_and_starts_cancels_openai_loopback()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let blocked_json = CString::new(
+            r#"{"provider":"anthropic","auth_mode":"oauth_bearer","model":"claude-sonnet-4-6","credential":"tok","privacy_policy":"always","user_approved_session":true,"dialect":"postgres","question":"ping"}"#,
+        )?;
+        let resp_p = unsafe { qb_ai_complete_json(blocked_json.as_ptr()) };
+        let resp = c_str_to_rust(resp_p);
+        unsafe { qb_string_free(resp_p) };
+        assert!(
+            resp.contains("permission_denied"),
+            "expected Claude OAuth permission_denied, got {resp}"
+        );
+
+        let claude = CString::new("anthropic")?;
+        let cid = CString::new("oaiapp_test123")?;
+        let empty = CString::new("")?;
+        let claude_oauth =
+            unsafe { qb_ai_oauth_start_json(claude.as_ptr(), cid.as_ptr(), empty.as_ptr()) };
+        let claude_oauth_str = c_str_to_rust(claude_oauth);
+        unsafe { qb_string_free(claude_oauth) };
+        assert!(
+            claude_oauth_str.contains("permission_denied"),
+            "expected Claude OAuth start rejection, got {claude_oauth_str}"
+        );
+
+        let openai = CString::new("openai")?;
+        let oai_start =
+            unsafe { qb_ai_oauth_start_json(openai.as_ptr(), cid.as_ptr(), empty.as_ptr()) };
+        let oai_str = c_str_to_rust(oai_start);
+        unsafe { qb_string_free(oai_start) };
+        let parsed: serde_json::Value = serde_json::from_str(&oai_str)?;
+        let flow_id = parsed["flow_id"].as_u64().unwrap_or(0);
+        assert_ne!(flow_id, 0);
+        assert!(
+            parsed["authorize_url"]
+                .as_str()
+                .unwrap_or("")
+                .starts_with("https://auth.openai.com/api/accounts/authorize?")
+        );
+        qb_ai_oauth_cancel(flow_id);
+        Ok(())
     }
 }

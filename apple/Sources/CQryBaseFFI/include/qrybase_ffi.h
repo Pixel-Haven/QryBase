@@ -137,6 +137,17 @@ char *qb_import_tableplus_plist_json(const char *xml);
 char *qb_import_connection_url_json(const char *url, const char *name);
 char *qb_compare_schemas_json(const char *source_json, const char *target_json, const char *dialect);
 
+char *qb_ai_complete_json(const char *req_json);
+char *qb_ai_oauth_start_json(const char *provider, const char *client_id, const char *client_secret);
+char *qb_ai_oauth_wait_json(uint64_t flow_id, uint64_t timeout_secs);
+void qb_ai_oauth_cancel(uint64_t flow_id);
+char *qb_ai_oauth_refresh_json(
+    const char *provider,
+    const char *client_id,
+    const char *client_secret,
+    const char *refresh_token
+);
+
 #ifdef __cplusplus
 }
 #endif

@@ -61,6 +61,11 @@ type Config struct {
 	OIDCClientSecret  string
 	OIDCAdminGroupIDs []string
 	AllowDevAuth      bool
+
+	// OTA Update feed settings (defaults to https://qrybase.dev/downloads/manifest.json in SaaS mode;
+	// strictly empty/air-gapped by default in selfhosted mode unless operator sets them).
+	UpdateManifestURL  string
+	UpdateManifestFile string
 }
 
 // LoadFromEnv parses and validates runtime configuration from environment variables.
@@ -193,6 +198,22 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 		}
 	}
 
+	defaultManifestURL := ""
+	if profile == ProfileSaas {
+		defaultManifestURL = strings.TrimRight(accountOrigin, "/") + "/downloads/manifest.json"
+	}
+	updateManifestURL := get("UPDATE_MANIFEST_URL", defaultManifestURL)
+	if updateManifestURL != "" {
+		if _, err := normalizeAndValidateOrigin(updateManifestURL, profile == ProfileSaas); err != nil {
+			// Accept full manifest URLs with paths as long as their scheme/host are valid.
+			u, uErr := url.Parse(updateManifestURL)
+			if uErr != nil || u.Host == "" || (u.Scheme != "https" && !(u.Scheme == "http" && isLoopbackHost(u.Hostname()))) {
+				return Config{}, fmt.Errorf("invalid UPDATE_MANIFEST_URL %q", updateManifestURL)
+			}
+		}
+	}
+	updateManifestFile := get("UPDATE_MANIFEST_FILE", "")
+
 	cfg := Config{
 		Profile:             profile,
 		ListenAddr:          get("LISTEN_ADDR", ":8080"),
@@ -218,6 +239,8 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 		OIDCClientSecret:    get("OIDC_CLIENT_SECRET", ""),
 		OIDCAdminGroupIDs:   adminGroups,
 		AllowDevAuth:        allowDevAuth,
+		UpdateManifestURL:   updateManifestURL,
+		UpdateManifestFile:  updateManifestFile,
 	}
 
 	loaded = true

@@ -4,6 +4,8 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 APP_BUNDLE="${ROOT_DIR}/apple/dist/QryBase.app"
 CODESIGN_IDENTITY="${CODESIGN_IDENTITY:--}"
+VERSION="${QRYBASE_VERSION:-0.1.0}"
+BUILD_NUMBER="${QRYBASE_BUILD_NUMBER:-2}"
 
 echo "1/4 Building release Rust libqb_ffi.a..."
 (cd "${ROOT_DIR}" && MACOSX_DEPLOYMENT_TARGET=14.0 cargo build --release -p qb-ffi)
@@ -21,7 +23,7 @@ mkdir -p "${APP_BUNDLE}/Contents/MacOS" "${APP_BUNDLE}/Contents/Resources"
 cp "${ROOT_DIR}/apple/.build/release/QryBaseMac" "${APP_BUNDLE}/Contents/MacOS/QryBase"
 cp "${ROOT_DIR}/brand/icons/generated/QryBase.icns" "${APP_BUNDLE}/Contents/Resources/QryBase.icns"
 
-cat > "${APP_BUNDLE}/Contents/Info.plist" <<'PLIST'
+cat > "${APP_BUNDLE}/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -34,12 +36,12 @@ cat > "${APP_BUNDLE}/Contents/Info.plist" <<'PLIST'
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
   <key>CFBundleName</key><string>QryBase</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>0.1.0</string>
+  <key>CFBundleShortVersionString</key><string>${VERSION}</string>
   <key>CFBundleSupportedPlatforms</key>
   <array>
     <string>MacOSX</string>
   </array>
-  <key>CFBundleVersion</key><string>1</string>
+  <key>CFBundleVersion</key><string>${BUILD_NUMBER}</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>NSHighResolutionCapable</key><true/>

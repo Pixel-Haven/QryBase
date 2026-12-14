@@ -44,6 +44,48 @@ public enum ConnectionKeychain {
     }
 }
 
+/// Keychain storage for AI provider API keys and OAuth tokens (`dev.qrybase.ai`).
+/// Never writes secrets to JSON, UserDefaults, or logs.
+public enum AiKeychain {
+    private static let service = "dev.qrybase.ai"
+
+    public static func save(secret: String, account: String) {
+        delete(account: account)
+        guard !secret.isEmpty, let data = secret.data(using: .utf8) else { return }
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
+            kSecValueData as String: data,
+        ]
+        _ = SecItemAdd(query as CFDictionary, nil)
+    }
+
+    public static func load(account: String) -> String? {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+        ]
+        var result: AnyObject?
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        guard status == errSecSuccess, let data = result as? Data else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    public static func delete(account: String) {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+        ]
+        _ = SecItemDelete(query as CFDictionary)
+    }
+}
+
 public enum EngineDriverFamily: String, Sendable {
     case postgres
     case mysql
@@ -500,18 +542,214 @@ public enum SafeModeChoice: String, CaseIterable, Sendable {
     }
 }
 
-public enum AiProviderChoice: String, CaseIterable, Sendable {
-    case localOffline = "Local Schema Helper"
+public enum AiProviderChoice: String, CaseIterable, Codable, Sendable {
+    case openAI = "OpenAI"
+    case gemini = "Google Gemini"
+    case anthropic = "Claude (Anthropic)"
     case ollama = "Ollama (Local)"
-    case anthropic = "Anthropic (BYOK)"
-    case openAI = "OpenAI (BYOK)"
-    case gemini = "Gemini (BYOK)"
+    case openAICompatible = "OpenAI-Compatible"
+    case localOffline = "Local Schema Helper"
+
+    public var storageKey: String {
+        switch self {
+        case .openAI: return "openai"
+        case .gemini: return "gemini"
+        case .anthropic: return "anthropic"
+        case .ollama: return "ollama"
+        case .openAICompatible: return "openai_compatible"
+        case .localOffline: return "local_offline"
+        }
+    }
+
+    public static func fromStorageKey(_ key: String) -> AiProviderChoice? {
+        allCases.first { $0.storageKey == key }
+    }
+
+    public var rustKind: String? {
+        switch self {
+        case .openAI: return "openai"
+        case .gemini: return "gemini"
+        case .anthropic: return "anthropic"
+        case .ollama: return "ollama"
+        case .openAICompatible: return "openai_compatible"
+        case .localOffline: return nil
+        }
+    }
+
+    public var shortName: String {
+        switch self {
+        case .openAI: return "OpenAI"
+        case .gemini: return "Gemini"
+        case .anthropic: return "Claude"
+        case .ollama: return "Ollama"
+        case .openAICompatible: return "Custom API"
+        case .localOffline: return "Offline"
+        }
+    }
+
+    public var iconName: String {
+        switch self {
+        case .openAI: return "sparkles"
+        case .gemini: return "wand.and.stars"
+        case .anthropic: return "brain.head.profile"
+        case .ollama: return "desktopcomputer"
+        case .openAICompatible: return "network"
+        case .localOffline: return "bolt.horizontal.circle"
+        }
+    }
+
+    /// Anthropic strictly disallows third-party OAuth/subscription login (risk of account ban).
+    /// OpenAI ("Sign in with ChatGPT") and Google Gemini (Google Cloud / AI Studio OAuth) support official PKCE.
+    public var supportsOAuth: Bool {
+        self == .openAI || self == .gemini
+    }
+
+    public var requiresCredential: Bool {
+        self == .openAI || self == .gemini || self == .anthropic
+    }
+
+    public var defaultModel: String {
+        switch self {
+        case .openAI: return "gpt-4.1-mini"
+        case .gemini: return "gemini-2.5-flash"
+        case .anthropic: return "claude-sonnet-4-6"
+        case .ollama: return "qwen2.5-coder:7b"
+        case .openAICompatible: return "openai/gpt-4.1-mini"
+        case .localOffline: return "schema-local"
+        }
+    }
+
+    public var presetModels: [String] {
+        switch self {
+        case .openAI:
+            return ["gpt-4.1-mini", "gpt-4.1", "gpt-5", "gpt-5-mini", "o4-mini"]
+        case .gemini:
+            return ["gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash"]
+        case .anthropic:
+            return ["claude-sonnet-4-6", "claude-opus-4-6", "claude-haiku-4-5"]
+        case .ollama:
+            return ["qwen2.5-coder:7b", "qwen2.5-coder:14b", "llama3.2", "deepseek-r1:8b"]
+        case .openAICompatible:
+            return ["openai/gpt-4.1-mini", "anthropic/claude-sonnet-4-6", "google/gemini-2.5-flash", "deepseek/deepseek-chat"]
+        case .localOffline:
+            return ["schema-local"]
+        }
+    }
+
+    public var defaultBaseURL: String {
+        switch self {
+        case .openAI: return "https://api.openai.com"
+        case .gemini: return "https://generativelanguage.googleapis.com"
+        case .anthropic: return "https://api.anthropic.com"
+        case .ollama: return "http://127.0.0.1:11434"
+        case .openAICompatible: return "https://openrouter.ai/api/v1"
+        case .localOffline: return ""
+        }
+    }
+
+    public var apiKeyPortalURL: String? {
+        switch self {
+        case .openAI: return "https://platform.openai.com/api-keys"
+        case .gemini: return "https://aistudio.google.com/apikey"
+        case .anthropic: return "https://console.anthropic.com/settings/keys"
+        case .openAICompatible: return "https://openrouter.ai/keys"
+        case .ollama, .localOffline: return nil
+        }
+    }
+
+    public var oauthConsoleURL: String? {
+        switch self {
+        case .openAI: return "https://platform.openai.com/settings/organization/oauth"
+        case .gemini: return "https://console.cloud.google.com/apis/credentials"
+        default: return nil
+        }
+    }
+}
+
+public enum AiAuthModeChoice: String, CaseIterable, Codable, Sendable {
+    case apiKey = "API Key"
+    case oauth = "Account Login"
+
+    public var rustValue: String {
+        switch self {
+        case .apiKey: return "api_key"
+        case .oauth: return "oauth_bearer"
+        }
+    }
+}
+
+/// Non-secret AI provider configuration persisted to `ai_settings.json` (mode 0600).
+/// API keys, OAuth access/refresh tokens, and client secrets live strictly in `AiKeychain`.
+public struct AiProviderSettings: Codable, Equatable, Sendable {
+    public var model: String
+    public var baseURL: String
+    public var authMode: AiAuthModeChoice
+    public var oauthClientID: String
+    public var googleProjectID: String
+    public var oauthEmail: String?
+    public var oauthExpiresAtUnix: UInt64?
+
+    public init(
+        model: String,
+        baseURL: String,
+        authMode: AiAuthModeChoice = .apiKey,
+        oauthClientID: String = "",
+        googleProjectID: String = "",
+        oauthEmail: String? = nil,
+        oauthExpiresAtUnix: UInt64? = nil
+    ) {
+        self.model = model
+        self.baseURL = baseURL
+        self.authMode = authMode
+        self.oauthClientID = oauthClientID
+        self.googleProjectID = googleProjectID
+        self.oauthEmail = oauthEmail
+        self.oauthExpiresAtUnix = oauthExpiresAtUnix
+    }
+
+    public static func defaults(for provider: AiProviderChoice) -> AiProviderSettings {
+        AiProviderSettings(
+            model: provider.defaultModel,
+            baseURL: provider.defaultBaseURL,
+            authMode: .apiKey
+        )
+    }
+}
+
+private struct PersistedAiConfig: Codable, Sendable {
+    var activeProvider: String
+    var privacy: String
+    var providers: [String: AiProviderSettings]
 }
 
 public enum AiPrivacyChoice: String, CaseIterable, Sendable {
     case never = "Never"
     case ask = "Ask"
     case schemaOnly = "Schema Only"
+
+    public var rustPolicy: String {
+        switch self {
+        case .never: return "never"
+        case .ask: return "ask"
+        case .schemaOnly: return "always"
+        }
+    }
+
+    public var storageKey: String {
+        switch self {
+        case .never: return "never"
+        case .ask: return "ask"
+        case .schemaOnly: return "schema_only"
+        }
+    }
+
+    public static func fromStorageKey(_ key: String) -> AiPrivacyChoice {
+        switch key {
+        case "never": return .never
+        case "ask": return .ask
+        default: return .schemaOnly
+        }
+    }
 }
 
 public struct WorkspaceTab: Identifiable, Sendable {
@@ -650,15 +888,40 @@ public final class QryBaseAppState: ObservableObject {
     @Published public private(set) var backgroundActivityLabel: String = ""
     public var isBusy: Bool { activeBackgroundOps > 0 }
 
-    // Assistant State
-    @Published public var aiProvider: AiProviderChoice = .localOffline
-    @Published public var aiPrivacy: AiPrivacyChoice = .schemaOnly
+    // Assistant State (live BYOK + OAuth PKCE + offline fallback)
+    @Published public var aiProvider: AiProviderChoice = .localOffline {
+        didSet {
+            if !isLoadingAiConfig { persistAiSettings() }
+        }
+    }
+    @Published public var aiPrivacy: AiPrivacyChoice = .schemaOnly {
+        didSet {
+            if !isLoadingAiConfig { persistAiSettings() }
+        }
+    }
+    @Published public var aiSettingsByProvider: [String: AiProviderSettings] = [:]
     @Published public var aiSessionApproved: Bool = false
     @Published public var aiPrompt: String = ""
     @Published public var aiResponse: String = ""
+    @Published public var aiExtractedSQL: String = ""
     @Published public var aiResponseIsSQL: Bool = false
+    @Published public var aiIsLoading: Bool = false
+    @Published public var aiErrorMessage: String = ""
+    @Published public var aiUsageSummary: String = ""
 
     // Modals & Safe Mode Gates
+    @Published public var showAiSettingsModal: Bool = false
+    @Published public var showUpdateModal: Bool = false
+    @Published public var autoCheckUpdates: Bool = true {
+        didSet {
+            if persistenceEnabled {
+                UserDefaults.standard.set(autoCheckUpdates, forKey: "qrybase.autoCheckUpdates")
+            }
+        }
+    }
+    @Published public var updateStatus: OtaUpdateStatus = .idle
+    @Published public var availableUpdate: OtaUpdateCheckResponse? = nil
+    @Published public var availableUpdateSignatureVerified: Bool = false
     @Published public var showOpenDatabaseModal: Bool = false
     @Published public var showNewDatabaseModal: Bool = false
     @Published public var showOpenAnythingModal: Bool = false
@@ -702,6 +965,8 @@ public final class QryBaseAppState: ObservableObject {
     // Ephemeral in-memory password for active PostgreSQL/Redis session (never written to disk)
     private var activeSessionPassword: String = ""
     private let persistenceEnabled: Bool
+    private var isLoadingAiConfig: Bool = false
+    private var ephemeralAiSecrets: [String: String] = [:]
     private var activeOps: [(id: UUID, label: String)] = []
     private var cachedTableTabs: [String: CachedTableViewport] = [:]
     private var sessionGeneration: UInt64 = 0
@@ -710,6 +975,7 @@ public final class QryBaseAppState: ObservableObject {
     private var sqlRunGeneration: UInt64 = 0
     private var dbListGeneration: UInt64 = 0
     private var schemaRefreshGeneration: UInt64 = 0
+    private var aiRequestGeneration: UInt64 = 0
     nonisolated(unsafe) private var rawSessionHandle: UInt64 = 0
     nonisolated(unsafe) private var rawResultHandle: UInt64 = 0
     nonisolated(unsafe) private var rawSqlResultHandle: UInt64 = 0
@@ -736,6 +1002,31 @@ public final class QryBaseAppState: ObservableObject {
             self.connections = loaded
         } else {
             self.connections = Self.defaultDemoConnections()
+        }
+        var defaults: [String: AiProviderSettings] = [:]
+        for p in AiProviderChoice.allCases {
+            defaults[p.storageKey] = AiProviderSettings.defaults(for: p)
+        }
+        self.aiSettingsByProvider = defaults
+        if persistToDisk {
+            if UserDefaults.standard.object(forKey: "qrybase.autoCheckUpdates") != nil {
+                self.autoCheckUpdates = UserDefaults.standard.bool(forKey: "qrybase.autoCheckUpdates")
+            }
+        }
+        if persistToDisk, let cfg = Self.loadSavedAiConfig() {
+            self.isLoadingAiConfig = true
+            for (k, v) in cfg.providers {
+                var sanitized = v
+                if k == AiProviderChoice.anthropic.storageKey {
+                    sanitized.authMode = .apiKey
+                }
+                self.aiSettingsByProvider[k] = sanitized
+            }
+            if let p = AiProviderChoice.fromStorageKey(cfg.activeProvider) {
+                self.aiProvider = p
+            }
+            self.aiPrivacy = AiPrivacyChoice.fromStorageKey(cfg.privacy)
+            self.isLoadingAiConfig = false
         }
     }
 
@@ -786,6 +1077,59 @@ public final class QryBaseAppState: ObservableObject {
             .first?
             .appendingPathComponent("QryBase", isDirectory: true)
             .appendingPathComponent("connections.json")
+    }
+
+    private static var aiSettingsFileURL: URL? {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)
+            .first?
+            .appendingPathComponent("QryBase", isDirectory: true)
+            .appendingPathComponent("ai_settings.json")
+    }
+
+    private static func loadSavedAiConfig() -> PersistedAiConfig? {
+        guard let url = aiSettingsFileURL,
+              let data = try? Data(contentsOf: url) else { return nil }
+        return try? JSONDecoder().decode(PersistedAiConfig.self, from: data)
+    }
+
+    public func persistAiSettings() {
+        guard persistenceEnabled, let url = Self.aiSettingsFileURL else { return }
+        let payload = PersistedAiConfig(
+            activeProvider: aiProvider.storageKey,
+            privacy: aiPrivacy.storageKey,
+            providers: aiSettingsByProvider
+        )
+        do {
+            let dir = url.deletingLastPathComponent()
+            try FileManager.default.createDirectory(
+                at: dir,
+                withIntermediateDirectories: true,
+                attributes: [.posixPermissions: 0o700]
+            )
+            let data = try JSONEncoder().encode(payload)
+            let tmpURL = dir.appendingPathComponent(".ai_settings.\(UUID().uuidString).tmp")
+            let fd = Darwin.open(tmpURL.path, O_CREAT | O_EXCL | O_WRONLY, mode_t(0o600))
+            guard fd >= 0 else { return }
+            defer { _ = Darwin.close(fd) }
+            try data.withUnsafeBytes { rawBuf in
+                guard let base = rawBuf.baseAddress else { return }
+                var written = 0
+                while written < rawBuf.count {
+                    let n = Darwin.write(fd, base.advanced(by: written), rawBuf.count - written)
+                    if n <= 0 {
+                        _ = Darwin.unlink(tmpURL.path)
+                        throw CoreError(message: "Failed writing AI settings file")
+                    }
+                    written += n
+                }
+            }
+            _ = Darwin.fsync(fd)
+            if Darwin.rename(tmpURL.path, url.path) != 0 {
+                _ = Darwin.unlink(tmpURL.path)
+            }
+        } catch {
+            setError("Failed to save AI settings: \(error.localizedDescription)")
+        }
     }
 
     private static func loadSavedConnections() -> [SavedConnectionItem]? {
@@ -1472,7 +1816,12 @@ public final class QryBaseAppState: ObservableObject {
         activeSchema = "public"
         aiSessionApproved = false
         aiResponse = ""
+        aiExtractedSQL = ""
         aiResponseIsSQL = false
+        aiErrorMessage = ""
+        aiUsageSummary = ""
+        aiIsLoading = false
+        aiRequestGeneration &+= 1
         activeTable = nil
         activeTableSchema = ""
         schema = nil
@@ -1530,6 +1879,8 @@ public final class QryBaseAppState: ObservableObject {
         showCreateConnectionModal = false
         editingConnection = nil
         showSelfHostModal = false
+        showAiSettingsModal = false
+        showUpdateModal = false
     }
 
     // MARK: - Tabs, Table Browsing, Sorting, Filtering & Pagination
@@ -2545,22 +2896,306 @@ public final class QryBaseAppState: ObservableObject {
         )
     }
 
-    // MARK: - Assistant (Local Schema-Aware Helper + Privacy Policy)
+    // MARK: - AI Provider Settings, Keychain Secrets & Live Multi-Provider Assistant
+
+    private func aiSecretKey(_ kind: String, provider: AiProviderChoice) -> String {
+        "\(kind):\(provider.storageKey)"
+    }
+
+    private func saveAiSecret(_ value: String, kind: String, provider: AiProviderChoice) {
+        let key = aiSecretKey(kind, provider: provider)
+        if persistenceEnabled {
+            AiKeychain.save(secret: value, account: key)
+        } else if value.isEmpty {
+            ephemeralAiSecrets.removeValue(forKey: key)
+        } else {
+            ephemeralAiSecrets[key] = value
+        }
+    }
+
+    private func loadAiSecret(kind: String, provider: AiProviderChoice) -> String {
+        let key = aiSecretKey(kind, provider: provider)
+        if persistenceEnabled {
+            return AiKeychain.load(account: key) ?? ""
+        }
+        return ephemeralAiSecrets[key] ?? ""
+    }
+
+    public func aiSettings(for provider: AiProviderChoice) -> AiProviderSettings {
+        var settings = aiSettingsByProvider[provider.storageKey] ?? AiProviderSettings.defaults(for: provider)
+        if !provider.supportsOAuth {
+            settings.authMode = .apiKey
+        }
+        return settings
+    }
+
+    public func loadAiApiKey(for provider: AiProviderChoice) -> String {
+        loadAiSecret(kind: "api_key", provider: provider)
+    }
+
+    public func loadAiOAuthAccessToken(for provider: AiProviderChoice) -> String {
+        loadAiSecret(kind: "oauth_access", provider: provider)
+    }
+
+    public func loadAiOAuthRefreshToken(for provider: AiProviderChoice) -> String {
+        loadAiSecret(kind: "oauth_refresh", provider: provider)
+    }
+
+    public func loadAiOAuthClientSecret(for provider: AiProviderChoice) -> String {
+        loadAiSecret(kind: "oauth_client_secret", provider: provider)
+    }
+
+    public func isAiProviderConfigured(_ provider: AiProviderChoice) -> Bool {
+        let settings = aiSettings(for: provider)
+        switch provider {
+        case .localOffline:
+            return true
+        case .ollama, .openAICompatible:
+            return !settings.baseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        case .anthropic:
+            return !loadAiApiKey(for: .anthropic).isEmpty
+        case .openAI, .gemini:
+            if settings.authMode == .oauth {
+                return !loadAiOAuthAccessToken(for: provider).isEmpty
+            }
+            return !loadAiApiKey(for: provider).isEmpty
+        }
+    }
+
+    public func saveAiProviderConfig(
+        provider: AiProviderChoice,
+        settings: AiProviderSettings,
+        apiKey: String? = nil,
+        oauthClientSecret: String? = nil,
+        activate: Bool = false
+    ) {
+        var clean = settings
+        if !provider.supportsOAuth {
+            clean.authMode = .apiKey
+        }
+        if clean.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            clean.model = provider.defaultModel
+        }
+        if clean.baseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            clean.baseURL = provider.defaultBaseURL
+        }
+        aiSettingsByProvider[provider.storageKey] = clean
+        if let apiKey {
+            saveAiSecret(apiKey.trimmingCharacters(in: .whitespacesAndNewlines), kind: "api_key", provider: provider)
+        }
+        if let oauthClientSecret {
+            saveAiSecret(oauthClientSecret.trimmingCharacters(in: .whitespacesAndNewlines), kind: "oauth_client_secret", provider: provider)
+        }
+        if activate {
+            aiProvider = provider
+        }
+        persistAiSettings()
+    }
+
+    public func signOutAiOAuth(for provider: AiProviderChoice) {
+        saveAiSecret("", kind: "oauth_access", provider: provider)
+        saveAiSecret("", kind: "oauth_refresh", provider: provider)
+        var settings = aiSettings(for: provider)
+        settings.oauthEmail = nil
+        settings.oauthExpiresAtUnix = nil
+        aiSettingsByProvider[provider.storageKey] = settings
+        persistAiSettings()
+    }
+
+    public func startAiOAuthFlowAsync(
+        provider: AiProviderChoice,
+        clientID: String,
+        clientSecret: String = ""
+    ) async throws -> CoreAiOAuthStartResult {
+        guard provider.supportsOAuth, let rustKind = provider.rustKind else {
+            throw CoreError(
+                code: "permission_denied",
+                message: provider == .anthropic
+                    ? "Claude (Anthropic) does not allow OAuth or subscription login in third-party apps. Use an Anthropic API key instead."
+                    : "Browser sign-in is only supported for OpenAI and Google Gemini."
+            )
+        }
+        let cid = clientID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let secret = clientSecret.trimmingCharacters(in: .whitespacesAndNewlines)
+        return try await Task.detached(priority: .userInitiated) {
+            try QryBaseCore.aiOAuthStart(provider: rustKind, clientID: cid, clientSecret: secret)
+        }.value
+    }
+
+    public func completeAiOAuthFlowAsync(
+        provider: AiProviderChoice,
+        flowID: UInt64,
+        clientID: String,
+        clientSecret: String = "",
+        timeoutSecs: UInt64 = 180
+    ) async throws -> CoreAiOAuthTokenResult {
+        let result = try await Task.detached(priority: .userInitiated) {
+            try QryBaseCore.aiOAuthWait(flowID: flowID, timeoutSecs: timeoutSecs)
+        }.value
+        saveAiSecret(result.access_token, kind: "oauth_access", provider: provider)
+        if let refresh = result.refresh_token, !refresh.isEmpty {
+            saveAiSecret(refresh, kind: "oauth_refresh", provider: provider)
+        }
+        let cleanSecret = clientSecret.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanSecret.isEmpty {
+            saveAiSecret(cleanSecret, kind: "oauth_client_secret", provider: provider)
+        }
+        var settings = aiSettings(for: provider)
+        settings.authMode = .oauth
+        settings.oauthClientID = clientID.trimmingCharacters(in: .whitespacesAndNewlines)
+        settings.oauthEmail = result.email
+        settings.oauthExpiresAtUnix = result.expires_at_unix
+        aiSettingsByProvider[provider.storageKey] = settings
+        persistAiSettings()
+        return result
+    }
+
+    public func cancelAiOAuthFlow(_ flowID: UInt64) {
+        Task.detached(priority: .utility) {
+            QryBaseCore.aiOAuthCancel(flowID: flowID)
+        }
+    }
+
+    /// Resolve a fresh credential for the given provider, transparently refreshing expired OAuth tokens off the UI thread.
+    private func resolveFreshAiCredentialAsync(
+        provider: AiProviderChoice,
+        settings: AiProviderSettings,
+        apiKeyOverride: String? = nil
+    ) async throws -> (authMode: String, credential: String) {
+        switch provider {
+        case .ollama:
+            return ("none", "")
+        case .openAICompatible:
+            let key = (apiKeyOverride ?? loadAiApiKey(for: provider)).trimmingCharacters(in: .whitespacesAndNewlines)
+            return (key.isEmpty ? "none" : "api_key", key)
+        case .anthropic:
+            let key = (apiKeyOverride ?? loadAiApiKey(for: .anthropic)).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !key.isEmpty else {
+                throw CoreError(code: "authentication_failed", message: "Add your Anthropic API key in AI Settings first.")
+            }
+            return ("api_key", key)
+        case .openAI, .gemini:
+            if settings.authMode == .oauth {
+                var accessToken = loadAiOAuthAccessToken(for: provider)
+                let refreshToken = loadAiOAuthRefreshToken(for: provider)
+                let nowUnix = UInt64(Date().timeIntervalSince1970)
+                let needsRefresh = accessToken.isEmpty
+                    || (settings.oauthExpiresAtUnix != nil && nowUnix + 60 >= (settings.oauthExpiresAtUnix ?? 0))
+                if needsRefresh, !refreshToken.isEmpty, let rustKind = provider.rustKind, !settings.oauthClientID.isEmpty {
+                    let cid = settings.oauthClientID
+                    let csec = loadAiOAuthClientSecret(for: provider)
+                    let refreshed = try await Task.detached(priority: .userInitiated) {
+                        try QryBaseCore.aiOAuthRefresh(
+                            provider: rustKind,
+                            clientID: cid,
+                            clientSecret: csec,
+                            refreshToken: refreshToken
+                        )
+                    }.value
+                    accessToken = refreshed.access_token
+                    saveAiSecret(refreshed.access_token, kind: "oauth_access", provider: provider)
+                    if let newRefresh = refreshed.refresh_token, !newRefresh.isEmpty {
+                        saveAiSecret(newRefresh, kind: "oauth_refresh", provider: provider)
+                    }
+                    var updated = aiSettings(for: provider)
+                    if let email = refreshed.email, !email.isEmpty {
+                        updated.oauthEmail = email
+                    }
+                    updated.oauthExpiresAtUnix = refreshed.expires_at_unix
+                    aiSettingsByProvider[provider.storageKey] = updated
+                    persistAiSettings()
+                }
+                guard !accessToken.isEmpty else {
+                    let loginLabel = provider == .openAI ? "Sign in with ChatGPT" : "Sign in with Google"
+                    throw CoreError(
+                        code: "authentication_failed",
+                        message: "Not signed in to \(provider.rawValue). Open AI Settings to click \"\(loginLabel)\" or switch to an API key."
+                    )
+                }
+                return ("oauth_bearer", accessToken)
+            } else {
+                let key = (apiKeyOverride ?? loadAiApiKey(for: provider)).trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !key.isEmpty else {
+                    throw CoreError(code: "authentication_failed", message: "Add your \(provider.rawValue) API key in AI Settings first.")
+                }
+                return ("api_key", key)
+            }
+        case .localOffline:
+            return ("none", "")
+        }
+    }
+
+    public func testAiProviderAsync(
+        provider: AiProviderChoice,
+        settings: AiProviderSettings,
+        apiKeyOverride: String? = nil
+    ) async -> Result<String, Error> {
+        guard provider != .localOffline, let rustKind = provider.rustKind else {
+            return .success("Offline Local Schema Helper is always ready (zero network calls).")
+        }
+        let opID = beginBackgroundOp("Testing \(provider.shortName)…")
+        defer { endBackgroundOp(opID) }
+        do {
+            let (authMode, cred) = try await resolveFreshAiCredentialAsync(
+                provider: provider,
+                settings: settings,
+                apiKeyOverride: apiKeyOverride
+            )
+            let trimmedBase = settings.baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+            let trimmedProj = settings.googleProjectID.trimmingCharacters(in: .whitespacesAndNewlines)
+            let modelName = settings.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? provider.defaultModel
+                : settings.model.trimmingCharacters(in: .whitespacesAndNewlines)
+            let req = CoreAiCompleteRequest(
+                provider: rustKind,
+                authMode: authMode,
+                model: modelName,
+                baseURL: trimmedBase.isEmpty ? nil : trimmedBase,
+                credential: cred,
+                googleProjectID: trimmedProj.isEmpty ? nil : trimmedProj,
+                privacyPolicy: "always",
+                userApprovedSession: true,
+                dialect: "postgres",
+                schema: nil,
+                currentSQL: nil,
+                question: "Reply only with ```sql\nSELECT 1;\n```"
+            )
+            let resp = try await Task.detached(priority: .userInitiated) {
+                try QryBaseCore.aiComplete(req)
+            }.value
+            let tokenNote: String = {
+                if let i = resp.input_tokens, let o = resp.output_tokens {
+                    return " (\(i) in / \(o) out tokens)"
+                }
+                return ""
+            }()
+            return .success("Connected to \(provider.shortName) (\(resp.model))\(tokenNote).")
+        } catch {
+            return .failure(error)
+        }
+    }
+
+    // MARK: - Assistant (Live Multi-Provider + Offline Fallback + Strict Privacy Policy)
     public func generateAssistantResponse() {
         let q = aiPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else { return }
+        aiErrorMessage = ""
+        aiUsageSummary = ""
         if activeConnection?.allowAiSchema == false {
             aiResponse = "Blocked by Connection AI Policy (`Allow Schema Metadata for AI` is disabled in Connection Settings)."
+            aiExtractedSQL = ""
             aiResponseIsSQL = false
             return
         }
         if aiPrivacy == .never {
             aiResponse = "Blocked by AI Privacy Policy (`Never`). Switch policy to `Schema Only` to generate schema-aware SQL."
+            aiExtractedSQL = ""
             aiResponseIsSQL = false
             return
         }
         if aiPrivacy == .ask && !aiSessionApproved {
             aiResponse = "Confirmation required (`Ask` policy): approve schema metadata sharing for this session before generating SQL."
+            aiExtractedSQL = ""
             aiResponseIsSQL = false
             return
         }
@@ -2572,6 +3207,7 @@ public final class QryBaseAppState: ObservableObject {
 
         guard let tbl = matchedTable else {
             aiResponse = "SELECT 1;"
+            aiExtractedSQL = "SELECT 1;"
             aiResponseIsSQL = true
             return
         }
@@ -2595,8 +3231,193 @@ public final class QryBaseAppState: ObservableObject {
             let orderCol = quoteIdent(tbl.columns.first(where: \.is_primary_key)?.name ?? cols.first ?? "id")
             generated = "SELECT \(colList)\nFROM \(qTable)\nORDER BY \(orderCol) DESC\nLIMIT 100;"
         }
-        aiResponse = QryBaseCore.beautifySQL(generated, dialect: activeConnection?.dialect ?? "postgres")
+        let formatted = QryBaseCore.beautifySQL(generated, dialect: activeConnection?.dialect ?? "postgres")
+        aiResponse = formatted
+        aiExtractedSQL = formatted
         aiResponseIsSQL = true
+    }
+
+    public func generateAssistantResponseAsync(includeCurrentSQL: Bool = false) async {
+        let q = aiPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return }
+
+        if aiProvider == .localOffline {
+            generateAssistantResponse()
+            return
+        }
+
+        aiErrorMessage = ""
+        aiUsageSummary = ""
+
+        if activeConnection?.allowAiSchema == false {
+            aiResponse = "Blocked by Connection AI Policy (`Allow Schema Metadata for AI` is disabled in Connection Settings)."
+            aiExtractedSQL = ""
+            aiResponseIsSQL = false
+            return
+        }
+        if aiPrivacy == .never {
+            aiResponse = "Blocked by AI Privacy Policy (`Never`). Switch policy to `Schema Only` to generate schema-aware SQL."
+            aiExtractedSQL = ""
+            aiResponseIsSQL = false
+            return
+        }
+        if aiPrivacy == .ask && !aiSessionApproved {
+            aiResponse = "Confirmation required (`Ask` policy): approve schema metadata sharing for this session before calling \(aiProvider.shortName)."
+            aiExtractedSQL = ""
+            aiResponseIsSQL = false
+            return
+        }
+
+        guard let rustKind = aiProvider.rustKind else {
+            generateAssistantResponse()
+            return
+        }
+
+        aiRequestGeneration &+= 1
+        let gen = aiRequestGeneration
+        let provider = aiProvider
+        let settings = aiSettings(for: provider)
+        let dialect = activeConnection?.syntaxDialect ?? "postgres"
+        let currentSchema = schema
+        let currentSQL = includeCurrentSQL ? sqlText : nil
+        let privacyPolicy = aiPrivacy.rustPolicy
+        let approved = aiSessionApproved
+
+        aiIsLoading = true
+        let opID = beginBackgroundOp("Asking \(provider.shortName)…")
+        defer {
+            endBackgroundOp(opID)
+            if aiRequestGeneration == gen {
+                aiIsLoading = false
+            }
+        }
+
+        do {
+            let (authMode, cred) = try await resolveFreshAiCredentialAsync(provider: provider, settings: settings)
+            let trimmedBase = settings.baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+            let trimmedProj = settings.googleProjectID.trimmingCharacters(in: .whitespacesAndNewlines)
+            let modelName = settings.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? provider.defaultModel
+                : settings.model.trimmingCharacters(in: .whitespacesAndNewlines)
+
+            let req = CoreAiCompleteRequest(
+                provider: rustKind,
+                authMode: authMode,
+                model: modelName,
+                baseURL: trimmedBase.isEmpty ? nil : trimmedBase,
+                credential: cred,
+                googleProjectID: trimmedProj.isEmpty ? nil : trimmedProj,
+                privacyPolicy: privacyPolicy,
+                userApprovedSession: approved,
+                dialect: dialect,
+                schema: currentSchema,
+                currentSQL: currentSQL,
+                question: q
+            )
+
+            let resp = try await Task.detached(priority: .userInitiated) {
+                try QryBaseCore.aiComplete(req)
+            }.value
+
+            guard aiRequestGeneration == gen else { return }
+            aiResponse = resp.text
+            if let sql = resp.extracted_sql, !sql.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                aiExtractedSQL = sql
+                aiResponseIsSQL = true
+            } else {
+                aiExtractedSQL = ""
+                aiResponseIsSQL = false
+            }
+            if let inp = resp.input_tokens, let out = resp.output_tokens {
+                aiUsageSummary = "\(provider.shortName) · \(resp.model) · \(inp) in / \(out) out"
+            } else {
+                aiUsageSummary = "\(provider.shortName) · \(resp.model)"
+            }
+        } catch {
+            guard aiRequestGeneration == gen else { return }
+            aiErrorMessage = error.localizedDescription
+            aiResponse = ""
+            aiExtractedSQL = ""
+            aiResponseIsSQL = false
+        }
+    }
+
+    // MARK: - Signed Server-Dispatched OTA Updates
+    /// Checks `<cloudOrigin>/v2/updates/latest` off `@MainActor`.
+    /// Self-hosted deployments strictly query only their configured `cloudOrigin` (zero calls to `*.qrybase.dev`).
+    public func checkForUpdatesAsync(silent: Bool = false) async {
+        let origin = cloudOrigin
+        if !silent {
+            updateStatus = .checking
+        }
+        let opID: UUID? = silent ? nil : beginBackgroundOp("Checking for updates…")
+        defer {
+            if let opID { endBackgroundOp(opID) }
+        }
+        do {
+            let (resp, sigVerified) = try await QryBaseUpdater.checkForUpdates(serverOrigin: origin)
+            if resp.updates_disabled == true {
+                availableUpdate = nil
+                availableUpdateSignatureVerified = false
+                if !silent {
+                    updateStatus = .disabled(resp.message ?? "Updates are disabled on this server.")
+                }
+            } else if resp.update_available, resp.artifact != nil {
+                availableUpdate = resp
+                availableUpdateSignatureVerified = sigVerified
+                updateStatus = .available(resp, signatureVerified: sigVerified)
+            } else {
+                availableUpdate = nil
+                availableUpdateSignatureVerified = sigVerified
+                if !silent {
+                    updateStatus = .upToDate(version: QryBaseUpdater.currentAppVersion, build: QryBaseUpdater.currentAppBuild)
+                }
+            }
+        } catch {
+            if !silent {
+                updateStatus = .failed(error.localizedDescription)
+            }
+        }
+    }
+
+    /// Downloads the signed `.zip` release from the server, verifies SHA-256 + `codesign`, and prepares atomic install.
+    public func downloadAndStageUpdateAsync() async {
+        guard let update = availableUpdate else { return }
+        let opID = beginBackgroundOp("Downloading QryBase \(update.latest_version)…")
+        defer { endBackgroundOp(opID) }
+        updateStatus = .downloading(progress: 0, bytesReceived: 0, totalBytes: update.artifact?.size_bytes ?? 0)
+        do {
+            let stagedURL = try await QryBaseUpdater.downloadAndStageUpdate(
+                response: update,
+                onProgress: { [weak self] frac, recv, total in
+                    Task { @MainActor in
+                        self?.updateStatus = .downloading(progress: frac, bytesReceived: recv, totalBytes: total)
+                    }
+                },
+                onStage: { [weak self] stage in
+                    Task { @MainActor in
+                        self?.updateStatus = .verifying(stage)
+                    }
+                }
+            )
+            updateStatus = .readyToInstall(
+                stagedAppURL: stagedURL,
+                version: update.latest_version,
+                build: update.build_number
+            )
+        } catch {
+            updateStatus = .failed(error.localizedDescription)
+        }
+    }
+
+    public func installStagedUpdateAndQuit(quitHandler: () -> Void) {
+        guard case .readyToInstall(let stagedURL, _, _) = updateStatus else { return }
+        do {
+            try QryBaseUpdater.launchAtomicSwapAndRelaunch(stagedAppURL: stagedURL)
+            quitHandler()
+        } catch {
+            updateStatus = .failed(error.localizedDescription)
+        }
     }
 
     // MARK: - Deep Link Handling (`qrybase://share?token=...`, `qrybase://connect?...`, `dev.qrybase:/oauth/callback`)

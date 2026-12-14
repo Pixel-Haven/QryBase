@@ -2,8 +2,14 @@ import CQryBaseFFI
 import Foundation
 
 public struct CoreError: Error, LocalizedError, Sendable {
+    public let code: String?
     public let message: String
     public var errorDescription: String? { message }
+
+    public init(code: String? = nil, message: String) {
+        self.code = code
+        self.message = message
+    }
 }
 
 public struct CoreSchemaInfo: Codable, Sendable {
@@ -212,6 +218,71 @@ public struct CoreImportedConnection: Codable, Identifiable, Sendable {
     public let read_only: Bool?
 }
 
+public struct CoreAiCompleteRequest: Encodable, Sendable {
+    public let provider: String
+    public let auth_mode: String
+    public let model: String
+    public let base_url: String?
+    public let credential: String
+    public let google_project_id: String?
+    public let privacy_policy: String
+    public let user_approved_session: Bool
+    public let dialect: String
+    public let schema: CoreSchemaInfo?
+    public let current_sql: String?
+    public let question: String
+
+    public init(
+        provider: String,
+        authMode: String,
+        model: String,
+        baseURL: String?,
+        credential: String,
+        googleProjectID: String? = nil,
+        privacyPolicy: String,
+        userApprovedSession: Bool,
+        dialect: String,
+        schema: CoreSchemaInfo?,
+        currentSQL: String?,
+        question: String
+    ) {
+        self.provider = provider
+        self.auth_mode = authMode
+        self.model = model
+        self.base_url = baseURL
+        self.credential = credential
+        self.google_project_id = googleProjectID
+        self.privacy_policy = privacyPolicy
+        self.user_approved_session = userApprovedSession
+        self.dialect = dialect
+        self.schema = schema
+        self.current_sql = currentSQL
+        self.question = question
+    }
+}
+
+public struct CoreAiCompleteResponse: Codable, Sendable {
+    public let provider: String
+    public let model: String
+    public let text: String
+    public let extracted_sql: String?
+    public let input_tokens: UInt64?
+    public let output_tokens: UInt64?
+}
+
+public struct CoreAiOAuthStartResult: Codable, Sendable {
+    public let flow_id: UInt64
+    public let authorize_url: String
+    public let redirect_uri: String
+}
+
+public struct CoreAiOAuthTokenResult: Codable, Sendable {
+    public let access_token: String
+    public let refresh_token: String?
+    public let expires_at_unix: UInt64?
+    public let email: String?
+}
+
 /// Thin Swift bridge directly calling Rust `libqb_ffi` (`qrybase-core`).
 public enum QryBaseCore {
     private static func takeString(_ ptr: UnsafeMutablePointer<CChar>?) -> String {
@@ -227,7 +298,7 @@ public enum QryBaseCore {
         if let errObj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
            let err = errObj["error"] as? [String: Any],
            let msg = err["message"] as? String {
-            throw CoreError(message: msg)
+            throw CoreError(code: err["code"] as? String, message: msg)
         }
         return try JSONDecoder().decode(T.self, from: data)
     }
@@ -725,6 +796,57 @@ public enum QryBaseCore {
         let raw = url.withCString { uPtr in
             name.withCString { nPtr in
                 takeString(qb_import_connection_url_json(uPtr, nPtr))
+            }
+        }
+        return try decodeJSON(raw)
+    }
+
+    public static func aiComplete(_ request: CoreAiCompleteRequest) throws -> CoreAiCompleteResponse {
+        let data = try JSONEncoder().encode(request)
+        guard let json = String(data: data, encoding: .utf8) else {
+            throw CoreError(code: "invalid_argument", message: "Failed to encode AI request")
+        }
+        let raw = json.withCString { takeString(qb_ai_complete_json($0)) }
+        return try decodeJSON(raw)
+    }
+
+    public static func aiOAuthStart(
+        provider: String,
+        clientID: String,
+        clientSecret: String = ""
+    ) throws -> CoreAiOAuthStartResult {
+        let raw = provider.withCString { pPtr in
+            clientID.withCString { cPtr in
+                clientSecret.withCString { sPtr in
+                    takeString(qb_ai_oauth_start_json(pPtr, cPtr, sPtr))
+                }
+            }
+        }
+        return try decodeJSON(raw)
+    }
+
+    public static func aiOAuthWait(flowID: UInt64, timeoutSecs: UInt64 = 180) throws -> CoreAiOAuthTokenResult {
+        let raw = takeString(qb_ai_oauth_wait_json(flowID, timeoutSecs))
+        return try decodeJSON(raw)
+    }
+
+    public static func aiOAuthCancel(flowID: UInt64) {
+        qb_ai_oauth_cancel(flowID)
+    }
+
+    public static func aiOAuthRefresh(
+        provider: String,
+        clientID: String,
+        clientSecret: String = "",
+        refreshToken: String
+    ) throws -> CoreAiOAuthTokenResult {
+        let raw = provider.withCString { pPtr in
+            clientID.withCString { cPtr in
+                clientSecret.withCString { sPtr in
+                    refreshToken.withCString { rPtr in
+                        takeString(qb_ai_oauth_refresh_json(pPtr, cPtr, sPtr, rPtr))
+                    }
+                }
             }
         }
         return try decodeJSON(raw)
