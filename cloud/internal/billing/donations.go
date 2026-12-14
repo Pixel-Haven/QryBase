@@ -280,6 +280,7 @@ func (s *Service) handleDonationWebhookTx(
 		SELECT id, currency, amount::float8, status
 		FROM billing_donations
 		WHERE (swipe_reference IS NOT NULL AND swipe_reference = $1)
+		   OR (swipe_short_code IS NOT NULL AND swipe_short_code = $1)
 		   OR (swipe_payment_id IS NOT NULL AND swipe_payment_id = $2)
 		FOR UPDATE
 	`, evt.Data.TransactionCode, evt.Data.TransactionID).Scan(

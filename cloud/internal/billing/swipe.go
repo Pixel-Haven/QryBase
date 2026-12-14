@@ -367,8 +367,9 @@ func parseSwipeError(raw []byte) string {
 }
 
 // VerifyStandardWebhookSignature verifies Swipe's Standard Webhooks HMAC-SHA256 signature:
-//   signed_content = "<webhook-id>.<webhook-timestamp>.<raw_body>"
-//   signature      = "v1," + base64(HMAC-SHA256(key, signed_content))
+//
+//	signed_content = "<webhook-id>.<webhook-timestamp>.<raw_body>"
+//	signature      = "v1," + base64(HMAC-SHA256(key, signed_content))
 //
 // Supports multiple space-delimited signatures in `webhook-signature` (for secret rotation),
 // strips the Standard Webhooks `whsec_` prefix before base64 decoding, and enforces a +/- 5m
@@ -394,8 +395,8 @@ func VerifyStandardWebhookSignature(secret, webhookID, webhookTimestamp, signatu
 		return ErrWebhookTimestampExpired
 	}
 
-	keyBytes, err := decodeStandardWebhookSecret(secret)
-	if err != nil {
+	candidateKeys := deriveWebhookCandidateKeys(secret)
+	if len(candidateKeys) == 0 {
 		return ErrInvalidWebhookSignature
 	}
 
@@ -406,9 +407,12 @@ func VerifyStandardWebhookSignature(secret, webhookID, webhookTimestamp, signatu
 	signed = append(signed, '.')
 	signed = append(signed, rawBody...)
 
-	mac := hmac.New(sha256.New, keyBytes)
-	_, _ = mac.Write(signed)
-	expectedSig := mac.Sum(nil)
+	var expectedSigs [][]byte
+	for _, keyBytes := range candidateKeys {
+		mac := hmac.New(sha256.New, keyBytes)
+		_, _ = mac.Write(signed)
+		expectedSigs = append(expectedSigs, mac.Sum(nil))
+	}
 
 	for _, part := range strings.Fields(signatureHeader) {
 		version, b64Sig, ok := strings.Cut(part, ",")
@@ -419,28 +423,30 @@ func VerifyStandardWebhookSignature(secret, webhookID, webhookTimestamp, signatu
 		if decErr != nil {
 			continue
 		}
-		if hmac.Equal(candidate, expectedSig) {
-			return nil
+		for _, expected := range expectedSigs {
+			if hmac.Equal(candidate, expected) {
+				return nil
+			}
 		}
 	}
 	return ErrInvalidWebhookSignature
 }
 
-func decodeStandardWebhookSecret(secret string) ([]byte, error) {
-	if trimmed, hadPrefix := strings.CutPrefix(secret, "whsec_"); hadPrefix {
-		b, err := base64.StdEncoding.DecodeString(trimmed)
-		if err != nil {
-			return nil, err
-		}
-		if len(b) == 0 {
-			return nil, errors.New("empty decoded webhook secret")
-		}
-		return b, nil
+// deriveWebhookCandidateKeys returns the candidate HMAC key byte representations for a Swipe
+// webhook secret: both Standard Webhooks base64-decoded bytes (after stripping optional `whsec_`)
+// and raw UTF-8 bytes after stripping `whsec_` (used by BML's swipe-merchants-dev CLI).
+func deriveWebhookCandidateKeys(secret string) [][]byte {
+	trimmed := strings.TrimPrefix(secret, "whsec_")
+	if trimmed == "" {
+		return nil
 	}
-	// Swipe Merchant Portal may issue either a base64 Standard Webhooks key or a raw HMAC key;
-	// attempt strict base64 decoding first (standardwebhooks convention), falling back to raw bytes.
-	if b, err := base64.StdEncoding.DecodeString(secret); err == nil && len(b) >= 16 && base64.StdEncoding.EncodeToString(b) == secret {
-		return b, nil
+	var keys [][]byte
+	if b, err := base64.StdEncoding.DecodeString(trimmed); err == nil && len(b) > 0 {
+		keys = append(keys, b)
 	}
-	return []byte(secret), nil
+	raw := []byte(trimmed)
+	if len(keys) == 0 || !bytes.Equal(keys[0], raw) {
+		keys = append(keys, raw)
+	}
+	return keys
 }

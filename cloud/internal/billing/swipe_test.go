@@ -177,6 +177,28 @@ func TestVerifyStandardWebhookSignature(t *testing.T) {
 	if err := VerifyStandardWebhookSignature(secret, webhookID, ts, validSig, body, staleTime); !errors.Is(err, ErrWebhookTimestampExpired) {
 		t.Fatalf("expected ErrWebhookTimestampExpired, got %v", err)
 	}
+
+	// BML swipe-merchants-dev CLI raw-tail format (`whsec_<32hex>` signed with raw UTF-8 stripped bytes)
+	bmlTail := "67c19f024d8b3e1a90c4f82e7b1135ad"
+	bmlSecret := "whsec_" + bmlTail
+	bmlMac := hmac.New(sha256.New, []byte(bmlTail))
+	_, _ = bmlMac.Write([]byte(webhookID + "." + ts + "." + string(body)))
+	bmlSig := "v1," + base64.StdEncoding.EncodeToString(bmlMac.Sum(nil))
+	if err := VerifyStandardWebhookSignature(bmlSecret, webhookID, ts, bmlSig, body, now); err != nil {
+		t.Fatalf("expected valid BML raw-tail whsec_ signature, got %v", err)
+	}
+
+	// Swipe Merchant Portal raw base64 secret without `whsec_` prefix (both decoded & raw UTF-8 accepted)
+	portalSecret := base64.StdEncoding.EncodeToString(rawKey)
+	if err := VerifyStandardWebhookSignature(portalSecret, webhookID, ts, validSig, body, now); err != nil {
+		t.Fatalf("expected valid portal base64 secret signature, got %v", err)
+	}
+	portalRawMac := hmac.New(sha256.New, []byte(portalSecret))
+	_, _ = portalRawMac.Write([]byte(webhookID + "." + ts + "." + string(body)))
+	portalRawSig := "v1," + base64.StdEncoding.EncodeToString(portalRawMac.Sum(nil))
+	if err := VerifyStandardWebhookSignature(portalSecret, webhookID, ts, portalRawSig, body, now); err != nil {
+		t.Fatalf("expected valid portal raw UTF-8 secret signature, got %v", err)
+	}
 }
 
 func TestValidateDonationInput(t *testing.T) {
