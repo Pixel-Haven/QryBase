@@ -3639,7 +3639,7 @@ struct UpdateSheet: View {
                 } else if case .readyToInstall = state.updateStatus {
                     Button("Install & Relaunch") {
                         state.installStagedUpdateAndQuit {
-                            QryBaseAppDelegate.shared?.quitApplication()
+                            QryBaseAppDelegate.shared?.quitApplication(force: true)
                         }
                     }
                     .buttonStyle(.borderedProminent)

@@ -30,6 +30,8 @@ final class QryBaseAppDelegate: NSObject, NSApplicationDelegate {
     private let trackedStates = NSHashTable<QryBaseAppState>.weakObjects()
     private let windowStateMap = NSMapTable<NSWindow, QryBaseAppState>.weakToWeakObjects()
     private var isTerminating = false
+    private var isConfirmingClose = false
+    private weak var activeCloseAlert: NSAlert?
 
     override init() {
         super.init()
@@ -104,6 +106,9 @@ final class QryBaseAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc func handleSmartClose(_ sender: Any?) {
+        if isConfirmingClose {
+            return
+        }
         guard let keyWin = NSApp.keyWindow ?? NSApp.mainWindow ?? Self.primaryUserWindows(in: NSApp).first(where: \.isVisible) else {
             return
         }
@@ -129,18 +134,105 @@ final class QryBaseAppDelegate: NSObject, NSApplicationDelegate {
             state.closeTab(tabID)
             return
         }
-        keyWin.performClose(sender)
+        // Guard against spamming ⌘W closing the main window accidentally when the last tab closes.
+        confirmCloseWindow(keyWin)
+    }
+
+    @objc func handleCloseButtonClick(_ sender: Any?) {
+        guard let btn = sender as? NSButton, let win = btn.window else { return }
+        confirmCloseWindow(win)
+    }
+
+    func confirmActiveCloseAlertForTest() {
+        if let alert = activeCloseAlert, alert.buttons.count > 1 {
+            alert.buttons[1].performClick(nil)
+        }
+    }
+
+    func confirmCloseWindow(_ window: NSWindow) {
+        guard !isTerminating, !isConfirmingClose, window.attachedSheet == nil else { return }
+        isConfirmingClose = true
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        if let state = stateForWindow(window), let conn = state.activeConnection {
+            alert.messageText = "Close Workspace Window?"
+            let pendingSuffix = state.pendingCount > 0
+                ? " You have \(state.pendingCount) uncommitted staged change(s)."
+                : ""
+            alert.informativeText = "You are connected to \"\(conn.name)\".\(pendingSuffix) Closing this window will disconnect your active session."
+        } else {
+            alert.messageText = "Close QryBase Window?"
+            alert.informativeText = "Are you sure you want to close this window? You can reopen QryBase anytime from the Dock or with ⌘N."
+        }
+        // Keep "Cancel" as the default first button so rapid ⌘W / Return key presses never accidentally close the window.
+        let cancelBtn = alert.addButton(withTitle: "Cancel")
+        cancelBtn.keyEquivalent = "\u{1b}"
+        let closeBtn = alert.addButton(withTitle: "Close Window")
+        closeBtn.hasDestructiveAction = true
+        activeCloseAlert = alert
+        alert.beginSheetModal(for: window) { [weak self, weak window] response in
+            MainActor.assumeIsolated {
+                self?.isConfirmingClose = false
+                self?.activeCloseAlert = nil
+                guard response == .alertSecondButtonReturn, let window else { return }
+                window.close()
+            }
+        }
+    }
+
+    func requestInteractiveQuit() {
+        guard !isTerminating, !isConfirmingClose else { return }
+        let activeSessions = activeSessionCount()
+        let pendingChanges = trackedStates.allObjects.reduce(0) { $0 + $1.pendingCount }
+        let keyWin = NSApp.keyWindow ?? NSApp.mainWindow ?? Self.primaryUserWindows(in: NSApp).first(where: \.isVisible)
+
+        isConfirmingClose = true
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Quit QryBase?"
+        if activeSessions > 0 {
+            let pendingNote = pendingChanges > 0 ? " and \(pendingChanges) uncommitted staged change(s)" : ""
+            alert.informativeText = "You have \(activeSessions) active database connection(s)\(pendingNote). Quitting will close all active sessions."
+        } else {
+            alert.informativeText = "Are you sure you want to quit QryBase?"
+        }
+        let cancelBtn = alert.addButton(withTitle: "Cancel")
+        cancelBtn.keyEquivalent = "\u{1b}"
+        let quitBtn = alert.addButton(withTitle: "Quit QryBase")
+        quitBtn.hasDestructiveAction = true
+
+        if let keyWin, keyWin.attachedSheet == nil {
+            alert.beginSheetModal(for: keyWin) { [weak self] response in
+                MainActor.assumeIsolated {
+                    self?.isConfirmingClose = false
+                    if response == .alertSecondButtonReturn {
+                        self?.quitApplication(force: true)
+                    }
+                }
+            }
+        } else {
+            let response = alert.runModal()
+            isConfirmingClose = false
+            if response == .alertSecondButtonReturn {
+                quitApplication(force: true)
+            }
+        }
     }
 
     @objc private func handleQuitAppleEvent(
         _ event: NSAppleEventDescriptor,
         withReplyEvent replyEvent: NSAppleEventDescriptor
     ) {
-        quitApplication()
+        quitApplication(force: true)
     }
 
-    func quitApplication() {
+    func quitApplication(force: Bool = false) {
+        if !force {
+            requestInteractiveQuit()
+            return
+        }
         isTerminating = true
+        isConfirmingClose = false
         if NSApp.modalWindow != nil {
             NSApp.abortModal()
         }
@@ -373,6 +465,12 @@ private struct WindowCloseObserver: NSViewRepresentable {
                 QryBaseAppDelegate.shared?.registerWindow(window, for: state)
             }
             QryBaseAppDelegate.shared?.installSmartCloseMenuHook()
+            // Route ONLY the red traffic-light close button through confirmation without touching SwiftUI's window.delegate.
+            if let closeButton = window.standardWindowButton(.closeButton),
+               let delegate = QryBaseAppDelegate.shared {
+                closeButton.target = delegate
+                closeButton.action = #selector(QryBaseAppDelegate.handleCloseButtonClick(_:))
+            }
             window.styleMask.insert(.fullSizeContentView)
             window.titleVisibility = .hidden
             window.titlebarAppearsTransparent = true
@@ -523,15 +621,17 @@ private struct QryBaseCommands: Commands {
             }
             .keyboardShortcut("w", modifiers: .command)
             Button("Close Window") {
-                NSApp.keyWindow?.performClose(nil)
+                if let win = NSApp.keyWindow {
+                    QryBaseAppDelegate.shared?.confirmCloseWindow(win)
+                }
             }
             .keyboardShortcut("w", modifiers: [.shift, .command])
         }
 
-        // Replace default ⌘Q so open SwiftUI sheets never block or stall app termination.
+        // Replace default ⌘Q so quitting shows a confirmation dialog (and cleanly dismisses any sheets once confirmed).
         CommandGroup(replacing: .appTermination) {
             Button("Quit QryBase") {
-                QryBaseAppDelegate.shared?.quitApplication()
+                QryBaseAppDelegate.shared?.requestInteractiveQuit()
             }
             .keyboardShortcut("q", modifiers: .command)
         }
@@ -679,12 +779,22 @@ struct QryBaseMacApp: App {
                 exit(2)
             }
 
-            // Open an active in-memory SQLite session with 2 tabs so we verify ⌘W closes tabs BEFORE closing the window!
-            guard let firstState = appDelegate.anyTrackedState(),
-                  let demoConn = firstState.connections.last else {
-                fputs("LIFECYCLE_FAIL: expected tracked state and demo connection\n", stderr)
+            // Open a dedicated in-memory SQLite session (never touching user's saved connections or Keychain)
+            // with 2 tabs so we verify ⌘W closes tabs BEFORE prompting to close the window!
+            guard let firstState = appDelegate.anyTrackedState() else {
+                fputs("LIFECYCLE_FAIL: expected tracked state\n", stderr)
                 exit(2)
             }
+            let demoConn = SavedConnectionItem(
+                name: "Lifecycle Verify Sandbox",
+                engine: .sqlite,
+                environment: .local,
+                subtitle: ":memory:",
+                database: "main",
+                sqlitePath: ":memory:",
+                safeMode: "off",
+                savePasswordInKeychain: false
+            )
             await firstState.openConnectionAsync(demoConn)
             await firstState.openTableTabAsync("users")
             firstState.openSqlTab()
@@ -733,12 +843,27 @@ struct QryBaseMacApp: App {
                 exit(3)
             }
 
-            // 1c. Third ⌘W (0 tabs open!) closes the window and releases DB session!
+            // 1c. Third ⌘W (0 tabs open!) MUST NOT close the window immediately — it opens the confirmation sheet!
             sendCmdW()
-            try? await Task.sleep(for: .milliseconds(400))
+            try? await Task.sleep(for: .milliseconds(300))
+            let afterThirdCmdW = QryBaseAppDelegate.primaryUserWindows(in: NSApp).filter(\.isVisible)
+            guard afterThirdCmdW.count == 1, let confirmWin = afterThirdCmdW.first, confirmWin.attachedSheet != nil else {
+                fputs("LIFECYCLE_FAIL: 3rd ⌘W with 0 tabs should open confirmation sheet and keep window open (win=\(afterThirdCmdW.count), sheet=\(afterThirdCmdW.first?.attachedSheet != nil))\n", stderr)
+                exit(3)
+            }
+            // Spamming a 4th ⌘W while confirmation is open MUST NOT close the window!
+            sendCmdW()
+            try? await Task.sleep(for: .milliseconds(200))
+            guard QryBaseAppDelegate.primaryUserWindows(in: NSApp).filter(\.isVisible).count == 1 else {
+                fputs("LIFECYCLE_FAIL: 4th ⌘W while confirming should not close the window\n", stderr)
+                exit(3)
+            }
+            // Click "Close Window" on the confirmation sheet and verify window closes & releases DB session
+            appDelegate.confirmActiveCloseAlertForTest()
+            try? await Task.sleep(for: .milliseconds(450))
             let afterClose1 = QryBaseAppDelegate.primaryUserWindows(in: NSApp).filter(\.isVisible)
             guard afterClose1.isEmpty else {
-                fputs("LIFECYCLE_FAIL: expected 0 visible windows after 3rd ⌘W close, got \(afterClose1.count)\n", stderr)
+                fputs("LIFECYCLE_FAIL: expected 0 visible windows after confirming close, got \(afterClose1.count)\n", stderr)
                 exit(3)
             }
             guard appDelegate.activeSessionCount() == 0 else {
@@ -755,9 +880,11 @@ struct QryBaseMacApp: App {
                 exit(4)
             }
 
-            // 3. Close #2 and reopen #2 via real LaunchServices `open` AppleEvent (kAEReopenApplication)
+            // 3. Close #2 (via confirmed close) and reopen #2 via real LaunchServices `open` AppleEvent
             for win in afterReopen1 {
-                win.performClose(nil)
+                appDelegate.confirmCloseWindow(win)
+                try? await Task.sleep(for: .milliseconds(250))
+                appDelegate.confirmActiveCloseAlertForTest()
             }
             try? await Task.sleep(for: .milliseconds(400))
             guard QryBaseAppDelegate.primaryUserWindows(in: NSApp).filter(\.isVisible).isEmpty else {
@@ -779,15 +906,14 @@ struct QryBaseMacApp: App {
                 exit(6)
             }
 
-            // 4. Open a modal sheet (`CreateConnectionSheet`) and verify real kAEQuitApplication
-            // (Dock -> Quit / AppleScript quit / ⌘Q) dismisses the sheet and exits cleanly!
+            // 4. Open a modal sheet (`CreateConnectionSheet`) and verify force quit exits cleanly!
             if let reopenedState = appDelegate.anyTrackedState() {
                 reopenedState.showCreateConnectionModal = true
             }
             try? await Task.sleep(for: .milliseconds(350))
-            print("LIFECYCLE_FULL_OK: initial=\(initialWindows.count) close1=0 reopen1=\(afterReopen1.count) close2=0 reopen2=\(afterReopen2.count) terminatingWithSheet=true")
+            print("LIFECYCLE_FULL_OK: initial=\(initialWindows.count) confirmSheet=true close1=0 reopen1=\(afterReopen1.count) close2=0 reopen2=\(afterReopen2.count) terminatingWithSheet=true")
             fflush(stdout)
-            appDelegate.quitApplication()
+            appDelegate.quitApplication(force: true)
         }
     }
 

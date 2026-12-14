@@ -29,7 +29,7 @@ export default {
     // 1. Account & Team Portal (https://account.qrybase.dev)
     if (host === "account.qrybase.dev") {
       if (path === "/" || path === "/portal" || path === "/portal.html" || path === "/callback" || path === "/oauth/callback") {
-        return env.ASSETS.fetch(new Request(new URL("/portal.html", url.origin), request));
+        return env.ASSETS.fetch(new URL("/portal", url.origin));
       }
       if (path === "/docs" || path === "/docs.html") {
         return Response.redirect("https://docs.qrybase.dev/", 302);
@@ -49,7 +49,7 @@ export default {
     // 2. Documentation (https://docs.qrybase.dev)
     if (host === "docs.qrybase.dev") {
       if (path === "/" || path === "/docs" || path === "/docs.html") {
-        return env.ASSETS.fetch(new Request(new URL("/docs.html", url.origin), request));
+        return env.ASSETS.fetch(new URL("/docs", url.origin));
       }
       if (path === "/portal" || path === "/portal.html") {
         return Response.redirect(`https://account.qrybase.dev/${url.search}`, 302);
@@ -69,7 +69,7 @@ export default {
     // 3. Read-Only Share Viewer (https://share.qrybase.dev & https://share.qrybase.dev/s/<token>)
     if (host === "share.qrybase.dev") {
       if (path === "/" || path === "/share" || path === "/share.html" || path.startsWith("/s/")) {
-        return env.ASSETS.fetch(new Request(new URL("/share.html", url.origin), request));
+        return env.ASSETS.fetch(new URL("/share", url.origin));
       }
       if (path === "/portal" || path === "/portal.html") {
         return Response.redirect(`https://account.qrybase.dev/${url.search}`, 302);

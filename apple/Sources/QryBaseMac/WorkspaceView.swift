@@ -655,7 +655,8 @@ struct WorkspaceView: View {
 
             if showTablesSection {
                 ForEach(tables) { tbl in
-                    let isSelected = state.activeTable == tbl.name
+                    let isSelected = !state.activeIsSqlTab
+                        && state.activeTable == tbl.name
                         && (state.activeConnection?.engine.driverFamily != .postgres || state.activeTableSchema == tbl.schema)
                     let isExpanded = state.expandedTables.contains(tbl.name)
 
@@ -692,6 +693,7 @@ struct WorkspaceView: View {
                     .padding(.horizontal, 6)
                     .contentShape(Rectangle())
                     .onTapGesture {
+                        NSApp.keyWindow?.makeFirstResponder(nil)
                         Task { await state.openTableTabAsync(tbl.name, schema: tbl.schema) }
                     }
 
@@ -748,7 +750,8 @@ struct WorkspaceView: View {
 
                 if showViewsSection {
                     ForEach(views) { v in
-                        let isSelected = state.activeTable == v.name
+                        let isSelected = !state.activeIsSqlTab
+                            && state.activeTable == v.name
                             && (state.activeConnection?.engine.driverFamily != .postgres || state.activeTableSchema == v.schema)
                         HStack(spacing: 6) {
                             Image(systemName: "eye")
@@ -767,6 +770,7 @@ struct WorkspaceView: View {
                         .padding(.horizontal, 6)
                         .contentShape(Rectangle())
                         .onTapGesture {
+                            NSApp.keyWindow?.makeFirstResponder(nil)
                             Task { await state.openTableTabAsync(v.name, schema: v.schema) }
                         }
                     }
@@ -791,45 +795,82 @@ struct WorkspaceView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(t.canvas)
             } else {
-                // Rounded Pill Tab Bar (32px) with Close buttons
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        ForEach(state.tabs) { tab in
-                            let active = tab.id == activeTab?.id
-                            HStack(spacing: 6) {
-                                Text(tab.title)
-                                    .font(.system(size: 11.5, weight: active ? .medium : .regular))
-                                    .foregroundStyle(active ? t.text : t.muted)
-                                Button {
-                                    state.closeTab(tab.id)
-                                } label: {
-                                    Image(systemName: "xmark")
-                                        .font(.system(size: 8.5, weight: .semibold))
-                                        .foregroundStyle(t.muted)
+                // Rounded Pill Tab Bar (34px) with unmistakable active-tab selection & auto-scroll
+                ScrollViewReader { proxy in
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(state.tabs) { tab in
+                                let active = tab.id == activeTab?.id
+                                let isSqlTab: Bool = {
+                                    if case .sqlEditor = tab.kind { return true }
+                                    return false
+                                }()
+                                HStack(spacing: 6) {
+                                    Image(systemName: isSqlTab ? "terminal" : "tablecells")
+                                        .font(.system(size: 10, weight: active ? .semibold : .regular))
+                                        .foregroundStyle(active ? env.accent : t.muted.opacity(0.8))
+                                    Text(tab.title)
+                                        .font(.system(size: 11.5, weight: active ? .semibold : .regular))
+                                        .foregroundStyle(active ? (t.isDark ? Color.white : Color.black) : t.muted)
+                                        .lineLimit(1)
+                                    Button {
+                                        state.closeTab(tab.id)
+                                    } label: {
+                                        Image(systemName: "xmark")
+                                            .font(.system(size: 8.5, weight: .semibold))
+                                            .foregroundStyle(active ? t.text.opacity(0.8) : t.muted.opacity(0.75))
+                                    }
+                                    .buttonStyle(.plain)
                                 }
-                                .buttonStyle(.plain)
+                                .padding(.horizontal, 10)
+                                .frame(height: 25)
+                                .background(
+                                    active
+                                        ? (t.isDark ? Color(hex: 0x333333) : Color.white)
+                                        : Color.clear
+                                )
+                                .overlay(alignment: .bottom) {
+                                    if active {
+                                        Rectangle()
+                                            .fill(env.accent)
+                                            .frame(height: 2)
+                                            .padding(.horizontal, 6)
+                                    }
+                                }
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                        .stroke(
+                                            active
+                                                ? (t.isDark ? Color(hex: 0x4C4C4C) : Color(hex: 0xC6C6C6))
+                                                : t.border.opacity(0.45),
+                                            lineWidth: 1
+                                        )
+                                )
+                                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                                .contentShape(Rectangle())
+                                .id(tab.id)
+                                .onTapGesture {
+                                    NSApp.keyWindow?.makeFirstResponder(nil)
+                                    if case .tableData(let sc, let tbl) = tab.kind {
+                                        Task { await state.openTableTabAsync(tbl, schema: sc) }
+                                    } else {
+                                        state.activeTabID = tab.id
+                                    }
+                                }
                             }
-                            .padding(.horizontal, 10)
-                            .frame(height: 24)
-                            .background(active ? t.hover : t.panel)
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                    .stroke(active ? t.border : Color.clear, lineWidth: 1)
-                            )
-                            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-                            .onTapGesture {
-                                if case .tableData(let sc, let tbl) = tab.kind {
-                                    Task { await state.openTableTabAsync(tbl, schema: sc) }
-                                } else {
-                                    state.activeTabID = tab.id
-                                }
+                            Spacer()
+                        }
+                        .padding(.horizontal, 10)
+                    }
+                    .onChange(of: state.activeTabID) { _, newID in
+                        if let newID {
+                            withAnimation(.easeOut(duration: 0.15)) {
+                                proxy.scrollTo(newID, anchor: .trailing)
                             }
                         }
-                        Spacer()
                     }
-                    .padding(.horizontal, 10)
                 }
-                .frame(height: 32)
+                .frame(height: 34)
                 .background(t.toolbar)
 
                 Rectangle().fill(t.border).frame(height: 1)

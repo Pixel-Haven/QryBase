@@ -2029,7 +2029,9 @@ public final class QryBaseAppState: ObservableObject {
                     clearActiveTableState()
                 }
             }
-            if let next = tabs.last {
+            if !tabs.isEmpty {
+                let nextIdx = idx > 0 ? min(idx - 1, tabs.count - 1) : 0
+                let next = tabs[nextIdx]
                 switch next.kind {
                 case .tableData(let sc, let tbl):
                     if activeTable == tbl && activeTableSchema == sc && lastResultHandle != 0 {
