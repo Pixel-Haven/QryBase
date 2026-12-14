@@ -101,9 +101,9 @@
       "arch": "amd64",
       "kind": "cloud",
       "label": "Self-Hosted qrybase-cloud Server Linux x86_64 (.tar.gz)",
-      "size_bytes": 5244972,
+      "size_bytes": 5249395,
       "size_human": "5.0 MB",
-      "sha256": "aa75f859fabdcf3400e47c1003a147ae58d25c50cd7b109198b4486233935d3d"
+      "sha256": "fc19442ebd5da7a6c90d41a06fd0324ffb87c017da559a8d2fc9ffb648ff68da"
     },
     {
       "filename": "qrybase-cloud-0.1.0-linux-arm64.tar.gz",
@@ -112,9 +112,9 @@
       "arch": "arm64",
       "kind": "cloud",
       "label": "Self-Hosted qrybase-cloud Server Linux ARM64 (.tar.gz)",
-      "size_bytes": 4716436,
+      "size_bytes": 4719644,
       "size_human": "4.5 MB",
-      "sha256": "5ba3aa76e8e2dab8591472d84125a884a98e4e8869e9c9539ed47ea32dbd5f09"
+      "sha256": "1a21af20283a6cea4426c0d71aec4f77611e36dd97ab4eab339fbdc30eca0d30"
     }
   ]
 }

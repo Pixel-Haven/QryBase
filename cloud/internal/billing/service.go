@@ -450,7 +450,7 @@ func (s *Service) HandleSwipeWebhook(
 		&orderID, &accountID, &planID, &billingInterval, &seats, &currency, &expectedAmount, &currentStatus,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
-		// Not a subscription checkout — check if it matches a one-time Swipe donation.
+		// Not a direct subscription match — check one-time donations next.
 		matched, completed, donationID, donErr := s.handleDonationWebhookTx(ctx, tx, webhookID, evt)
 		if donErr != nil {
 			return false, donErr
@@ -458,23 +458,33 @@ func (s *Service) HandleSwipeWebhook(
 		if err := tx.Commit(ctx); err != nil {
 			return false, err
 		}
-		if matched && completed && s.audit != nil {
-			_ = s.audit.Record(ctx, audit.Event{
-				Action:     "billing.donation.completed",
-				TargetType: "billing_donation",
-				TargetID:   donationID.String(),
-				Metadata: map[string]any{
-					"provider":         "swipe",
-					"via":              "webhook",
-					"webhook_id":       webhookID,
-					"transaction_code": evt.Data.TransactionCode,
-					"amount":           evt.Data.Amount,
-					"currency":         evt.Data.Currency,
-				},
-				IP: ip,
-			})
+		if matched {
+			if completed && s.audit != nil {
+				_ = s.audit.Record(ctx, audit.Event{
+					Action:     "billing.donation.completed",
+					TargetType: "billing_donation",
+					TargetID:   donationID.String(),
+					Metadata: map[string]any{
+						"provider":         "swipe",
+						"via":              "webhook",
+						"webhook_id":       webhookID,
+						"transaction_code": evt.Data.TransactionCode,
+						"amount":           evt.Data.Amount,
+						"currency":         evt.Data.Currency,
+					},
+					IP: ip,
+				})
+			}
+			return completed, nil
 		}
-		return completed, nil
+
+		// Swipe leaves `reference` empty on POST /api/v1/payments until payment completes, so
+		// when a COMPLETED webhook arrives for an unmatched transaction_code, reconcile recent
+		// PENDING orders/donations of matching currency & amount directly against GET /api/v1/payments/{id}.
+		if normalizeSwipeStatus(evt.Data.Status) == "COMPLETED" && s.swipe.Config().Enabled() {
+			return s.reconcilePendingOrdersFromWebhook(ctx, webhookID, evt, ip)
+		}
+		return false, nil
 	}
 	if err != nil {
 		return false, err
@@ -532,6 +542,129 @@ func (s *Service) HandleSwipeWebhook(
 
 	if err := tx.Commit(ctx); err != nil {
 		return false, err
+	}
+	return false, nil
+}
+
+func (s *Service) reconcilePendingOrdersFromWebhook(
+	ctx context.Context,
+	webhookID string,
+	evt SwipeWebhookEvent,
+	ip *netip.Addr,
+) (bool, error) {
+	// 1. Check recent PENDING subscription checkouts matching currency & amount.
+	rows, err := s.pool.Query(ctx, `
+		SELECT id, swipe_payment_id
+		FROM billing_payments
+		WHERE status = 'PENDING'
+		  AND swipe_payment_id IS NOT NULL
+		  AND UPPER(currency) = UPPER($1)
+		  AND ABS(amount::float8 - $2) <= 0.015
+		  AND created_at > NOW() - INTERVAL '48 hours'
+		ORDER BY created_at DESC
+		LIMIT 10
+	`, evt.Data.Currency, evt.Data.Amount)
+	if err == nil {
+		type candidate struct {
+			id      uuid.UUID
+			swipeID string
+		}
+		var pending []candidate
+		for rows.Next() {
+			var c candidate
+			if rows.Scan(&c.id, &c.swipeID) == nil {
+				pending = append(pending, c)
+			}
+		}
+		rows.Close()
+		for _, c := range pending {
+			live, liveErr := s.swipe.GetPaymentStatus(ctx, c.swipeID)
+			if liveErr != nil || normalizeSwipeStatus(live.Status) != "COMPLETED" {
+				continue
+			}
+			if live.Reference != "" && evt.Data.TransactionCode != "" && !strings.EqualFold(live.Reference, evt.Data.TransactionCode) {
+				continue
+			}
+			_, _ = s.pool.Exec(ctx, `
+				UPDATE billing_payments
+				SET swipe_reference = COALESCE(NULLIF($2, ''), swipe_reference), updated_at = NOW()
+				WHERE id = $1
+			`, c.id, evt.Data.TransactionCode)
+			return s.completePaymentByID(
+				ctx, c.id, evt.Data.TransactionID, evt.Data.SenderVPA,
+				&evt.Data.NetAmount, &evt.Data.FeeAmount, &evt.Data.GrossAmount, ip,
+			)
+		}
+	}
+
+	// 2. Check recent PENDING one-time donations matching currency & amount.
+	dRows, err := s.pool.Query(ctx, `
+		SELECT id, swipe_payment_id
+		FROM billing_donations
+		WHERE status = 'PENDING'
+		  AND swipe_payment_id IS NOT NULL
+		  AND UPPER(currency) = UPPER($1)
+		  AND ABS(amount::float8 - $2) <= 0.015
+		  AND created_at > NOW() - INTERVAL '48 hours'
+		ORDER BY created_at DESC
+		LIMIT 10
+	`, evt.Data.Currency, evt.Data.Amount)
+	if err == nil {
+		type candidate struct {
+			id      uuid.UUID
+			swipeID string
+		}
+		var pending []candidate
+		for dRows.Next() {
+			var c candidate
+			if dRows.Scan(&c.id, &c.swipeID) == nil {
+				pending = append(pending, c)
+			}
+		}
+		dRows.Close()
+		for _, c := range pending {
+			live, liveErr := s.swipe.GetPaymentStatus(ctx, c.swipeID)
+			if liveErr != nil || normalizeSwipeStatus(live.Status) != "COMPLETED" {
+				continue
+			}
+			if live.Reference != "" && evt.Data.TransactionCode != "" && !strings.EqualFold(live.Reference, evt.Data.TransactionCode) {
+				continue
+			}
+			now := s.nowFunc().UTC()
+			tag, upErr := s.pool.Exec(ctx, `
+				UPDATE billing_donations
+				SET status = 'COMPLETED',
+				    completed_at = $2,
+				    updated_at = $2,
+				    swipe_reference = COALESCE(NULLIF($3, ''), swipe_reference),
+				    swipe_transaction_id = COALESCE(NULLIF($4, ''), swipe_transaction_id),
+				    sender_vpa = COALESCE(NULLIF($5, ''), sender_vpa),
+				    net_amount = $6,
+				    fee_amount = $7,
+				    gross_amount = $8
+				WHERE id = $1 AND status <> 'COMPLETED'
+			`, c.id, now, evt.Data.TransactionCode, evt.Data.TransactionID, evt.Data.SenderVPA,
+				evt.Data.NetAmount, evt.Data.FeeAmount, evt.Data.GrossAmount)
+			if upErr == nil && tag.RowsAffected() > 0 {
+				if s.audit != nil {
+					_ = s.audit.Record(ctx, audit.Event{
+						Action:     "billing.donation.completed",
+						TargetType: "billing_donation",
+						TargetID:   c.id.String(),
+						Metadata: map[string]any{
+							"provider":         "swipe",
+							"via":              "webhook_reconcile",
+							"webhook_id":       webhookID,
+							"transaction_code": evt.Data.TransactionCode,
+							"amount":           evt.Data.Amount,
+							"currency":         evt.Data.Currency,
+						},
+						IP: ip,
+					})
+				}
+				return true, nil
+			}
+		}
 	}
 	return false, nil
 }
