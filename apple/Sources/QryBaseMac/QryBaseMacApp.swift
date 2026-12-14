@@ -66,9 +66,9 @@ final class QryBaseAppDelegate: NSObject, NSApplicationDelegate {
         return nil
     }
 
-    func closeAllActiveSessions() {
+    func closeAllActiveSessions(waitForScripts: Bool = false) {
         for state in trackedStates.allObjects {
-            state.closeActiveSession()
+            state.closeActiveSession(waitForScripts: waitForScripts)
         }
     }
 
@@ -238,7 +238,7 @@ final class QryBaseAppDelegate: NSObject, NSApplicationDelegate {
         }
         for state in trackedStates.allObjects {
             state.dismissAllModals()
-            state.closeActiveSession()
+            state.closeActiveSession(waitForScripts: true)
         }
         for window in NSApp.windows {
             for sheet in window.sheets {
@@ -378,13 +378,13 @@ final class QryBaseAppDelegate: NSObject, NSApplicationDelegate {
                 sheet.orderOut(nil)
             }
         }
-        closeAllActiveSessions()
+        closeAllActiveSessions(waitForScripts: true)
         return .terminateNow
     }
 
     func applicationWillTerminate(_ notification: Notification) {
         isTerminating = true
-        closeAllActiveSessions()
+        closeAllActiveSessions(waitForScripts: true)
     }
 
     func anyTrackedState() -> QryBaseAppState? {

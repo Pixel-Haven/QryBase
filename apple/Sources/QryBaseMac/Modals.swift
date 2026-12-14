@@ -1370,7 +1370,7 @@ private enum ConnectionSettingsSection: String, CaseIterable, Identifiable {
     case appearance = "Appearance"
     case safeMode = "Safe Mode"
     case aiMcp = "AI & MCP"
-    case startup = "Startup"
+    case startup = "Startup & Scripts"
     case advanced = "Advanced"
 
     var id: String { rawValue }
@@ -1437,6 +1437,9 @@ struct CreateConnectionSheet: View {
     @State private var allowAiSchema: Bool = true
     @State private var allowMcpReadOnly: Bool = true
     @State private var startupSql: String = ""
+    @State private var preConnectScript: String = ""
+    @State private var postDisconnectScript: String = ""
+    @State private var preConnectTimeoutSeconds: Int = 30
     @State private var connectTimeoutSeconds: Int = 10
 
     // Test status
@@ -1517,6 +1520,9 @@ struct CreateConnectionSheet: View {
             allowAiSchema = existing.allowAiSchema
             allowMcpReadOnly = existing.allowMcpReadOnly
             startupSql = existing.startupSql
+            preConnectScript = existing.preConnectScript
+            postDisconnectScript = existing.postDisconnectScript
+            preConnectTimeoutSeconds = existing.preConnectTimeoutSeconds
             connectTimeoutSeconds = existing.connectTimeoutSeconds
         } else {
             let chosen = state.pendingNewConnectionEngine
@@ -1605,6 +1611,9 @@ struct CreateConnectionSheet: View {
             promptPasswordOnConnect: promptPasswordOnConnect,
             readOnly: readOnly,
             startupSql: startupSql,
+            preConnectScript: preConnectScript,
+            postDisconnectScript: postDisconnectScript,
+            preConnectTimeoutSeconds: preConnectTimeoutSeconds,
             allowAiSchema: allowAiSchema,
             allowMcpReadOnly: allowMcpReadOnly,
             connectTimeoutSeconds: connectTimeoutSeconds,
@@ -1789,6 +1798,10 @@ struct CreateConnectionSheet: View {
                             Text("RO")
                                 .font(.system(size: 9, weight: .bold, design: .monospaced))
                                 .foregroundStyle(env.accent)
+                        } else if section == .startup && (!preConnectScript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !postDisconnectScript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) {
+                            Circle()
+                                .fill(t.emerald)
+                                .frame(width: 6, height: 6)
                         }
                     }
                     .padding(.horizontal, 10)
@@ -2459,7 +2472,7 @@ struct CreateConnectionSheet: View {
                     fontSize: 12,
                     backgroundHex: t.isDark ? 0x222222 : 0xFFFFFF
                 )
-                .frame(height: 110)
+                .frame(height: 82)
             }
             .background(t.panel)
             .overlay(
@@ -2471,6 +2484,67 @@ struct CreateConnectionSheet: View {
                 "Executed once immediately after opening the session (e.g. SET search_path TO public;)."
             )
         }
+
+        settingsSectionHeader("Before Connect Shell Script (Optional)")
+        VStack(alignment: .leading, spacing: 0) {
+            TextEditor(text: $preConnectScript)
+                .font(.system(size: 11.5, design: .monospaced))
+                .foregroundStyle(t.text)
+                .scrollContentBackground(.hidden)
+                .padding(8)
+                .frame(height: 84)
+        }
+        .background(t.panel)
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .stroke(t.border, lineWidth: 1)
+        )
+        .cornerRadius(10)
+        settingsFootnote(
+            "Runs via /bin/zsh -l BEFORE opening the database socket (ideal for starting cloudflared, kubectl port-forward, aws ssm, or custom tunnels)."
+        )
+
+        settingsSectionHeader("After Disconnect Shell Script (Optional)")
+        VStack(alignment: .leading, spacing: 0) {
+            TextEditor(text: $postDisconnectScript)
+                .font(.system(size: 11.5, design: .monospaced))
+                .foregroundStyle(t.text)
+                .scrollContentBackground(.hidden)
+                .padding(8)
+                .frame(height: 84)
+        }
+        .background(t.panel)
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .stroke(t.border, lineWidth: 1)
+        )
+        .cornerRadius(10)
+        settingsFootnote(
+            "Guaranteed cleanup: runs on disconnect, window close, quit, AND Force Quit (via detached watchdog). Available vars: $QRYBASE_HOST, $QRYBASE_PORT, $QRYBASE_DATABASE, $QRYBASE_ENGINE, $QRYBASE_PHASE."
+        )
+
+        settingsCard {
+            settingsRow("Before-Script Timeout") {
+                Menu {
+                    ForEach([10, 15, 30, 60, 120, 300], id: \.self) { secs in
+                        Button {
+                            preConnectTimeoutSeconds = secs
+                        } label: {
+                            HStack {
+                                Text("\(secs) seconds")
+                                if preConnectTimeoutSeconds == secs { Image(systemName: "checkmark") }
+                            }
+                        }
+                    }
+                } label: {
+                    inlineMenuLabel("\(preConnectTimeoutSeconds) seconds")
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+            }
+        }
+        .padding(.top, 8)
     }
 
     // MARK: - Tab 8: Advanced

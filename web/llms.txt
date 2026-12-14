@@ -5,7 +5,10 @@
 ## Docs & Machine-Readable References
 - [Full Technical Spec (llms-full.txt)](https://qrybase.dev/llms-full.txt): Complete CLI reference, MCP server setup, Safe Mode rules, `/v2` REST API, Suite `qb1` E2EE cryptography, Docker Compose, and Kubernetes Helm deployment guide.
 - [For AI Agents Page](https://qrybase.dev/agents): Copy-paste MCP config, CLI commands, and binary links.
-- [Human Getting Started Docs](https://qrybase.dev/docs): Simple installation, TablePlus import, and keyboard shortcuts.
+- [Human Getting Started Docs](https://docs.qrybase.dev/): Installation, TablePlus import, shortcuts, Before/After connection scripts (with Force-Quit watchdog), AI providers (OpenAI, Gemini, Claude, Cloudflare Workers AI, Ollama), and signed OTA updates.
+- [Pricing & Plans](https://qrybase.dev/pricing): Local / Free ($0), QryBase Pro, QryBase Team, and Self-Hosted ($0 Apache-2.0) comparison.
+- [Account & Team Portal](https://account.qrybase.dev/): Manage synced devices, teams, and share links.
+- [Read-Only Share Viewer](https://share.qrybase.dev/): Open shared query snapshots.
 - [Release Manifest JSON](https://qrybase.dev/downloads/manifest.json): Machine-readable URLs, sizes, and SHA-256 checksums for all 10 release binaries.
 - [SHA-256 Checksums](https://qrybase.dev/downloads/SHA256SUMS.txt): Direct checksum verification file.
 
@@ -41,3 +44,4 @@ Configure in Claude Code, Cursor, Codex, or Antigravity:
 - OIDC Discovery: https://api.qrybase.dev/.well-known/openid-configuration
 - Ed25519 Entitlement JWKS: https://api.qrybase.dev/v2/entitlement-keys
 - Pricing Catalog: https://api.qrybase.dev/v2/pricing
+- Signed OTA Updates: https://api.qrybase.dev/v2/updates/latest?platform=macos&arch=arm64&current=0.1.0&build=1

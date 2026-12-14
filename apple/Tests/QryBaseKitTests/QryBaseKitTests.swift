@@ -893,4 +893,73 @@ final class QryBaseKitTests: XCTestCase {
         )
         XCTAssertFalse(try QryBaseUpdater.verifyEd25519Signature(response: tamperedResp, publicKeyRaw: pubRaw))
     }
+
+    @MainActor
+    func testConnectionBeforeAfterScriptsAndForceQuitWatchdog() async throws {
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("qb-script-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let beforeLog = tmpDir.appendingPathComponent("before.txt")
+        let afterLog = tmpDir.appendingPathComponent("after.txt")
+
+        // 1. Normal connect + disconnect runs Before then After with exact QRYBASE_* env vars
+        let conn = SavedConnectionItem(
+            name: "Tunnel Sandbox",
+            engine: .sqlite,
+            environment: .local,
+            subtitle: ":memory:",
+            host: "tunnel.internal",
+            port: 15432,
+            database: "main",
+            sqlitePath: ":memory:",
+            safeMode: "off",
+            savePasswordInKeychain: false,
+            preConnectScript: "echo \"$QRYBASE_PHASE|$QRYBASE_HOST|$QRYBASE_PORT\" > '\(beforeLog.path)'",
+            postDisconnectScript: "echo \"$QRYBASE_PHASE|$QRYBASE_HOST|$QRYBASE_PORT\" > '\(afterLog.path)'",
+            preConnectTimeoutSeconds: 15
+        )
+        let state = QryBaseAppState(persistToDisk: false)
+        await state.openConnectionAsync(conn)
+        XCTAssertNotEqual(state.sessionHandle, 0, state.statusMessage)
+        let beforeText = try String(contentsOf: beforeLog, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
+        XCTAssertEqual(beforeText, "pre_connect|tunnel.internal|15432")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: afterLog.path), "After script must NOT run until disconnect")
+
+        state.closeActiveSession(waitForScripts: true)
+        let afterText = try String(contentsOf: afterLog, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
+        XCTAssertEqual(afterText, "post_disconnect|tunnel.internal|15432")
+
+        // 2. Force Quit (SIGKILL) guarantee: arm watchdog watching a dummy child PID, SIGKILL it,
+        //    and assert the detached watchdog fires the After script with post_disconnect_force_quit!
+        let forceQuitLog = tmpDir.appendingPathComponent("force_quit.txt")
+        let dummyProc = Process()
+        dummyProc.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        dummyProc.arguments = ["60"]
+        try dummyProc.run()
+        let dummyPID = dummyProc.processIdentifier
+
+        let ctx = ConnectionScriptContext(from: conn)
+        let hook = ConnectionScriptRunner.armPostDisconnectScript(
+            "echo \"$QRYBASE_PHASE|$QRYBASE_HOST\" > '\(forceQuitLog.path)'",
+            context: ctx,
+            watchedPID: dummyPID
+        )
+        XCTAssertNotNil(hook)
+
+        // Simulate macOS Force Quit (SIGKILL) on the watched process
+        _ = Darwin.kill(dummyPID, SIGKILL)
+        dummyProc.waitUntilExit()
+
+        var forceQuitText = ""
+        for _ in 0..<20 {
+            if let content = try? String(contentsOf: forceQuitLog, encoding: .utf8) {
+                forceQuitText = content.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !forceQuitText.isEmpty { break }
+            }
+            try await Task.sleep(for: .milliseconds(200))
+        }
+        XCTAssertEqual(forceQuitText, "post_disconnect_force_quit|tunnel.internal")
+    }
 }

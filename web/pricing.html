@@ -1,0 +1,295 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Pricing — QryBase</title>
+  <meta name="description" content="QryBase is free and open source for local use and self-hosting. Upgrade to Pro or Team for managed end-to-end encrypted cloud sync, team libraries, and hosted share links.">
+  <link rel="stylesheet" href="/styles.css?v=11">
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="index.html">
+      <svg width="24" height="24" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+        <path d="M32 8L54 20.5L32 33L10 20.5Z" stroke="currentColor" stroke-width="4.5" stroke-linejoin="round"/>
+        <path d="M10 31.5L32 44L44.5 36.8" stroke="currentColor" stroke-width="4.5" stroke-linecap="round"/>
+        <path d="M10 42.5L32 55L40.5 50.2" stroke="currentColor" stroke-width="4.5" stroke-linecap="round"/>
+        <path d="M38 39L55 51" stroke="#22C55E" stroke-width="5.2" stroke-linecap="round"/>
+      </svg>
+      <span>QryBase</span>
+    </a>
+    <button class="nav-toggle" type="button" aria-label="Toggle navigation menu" aria-expanded="false" aria-controls="primary-nav">
+      <svg class="icon-menu" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+        <line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="17" x2="20" y2="17"/>
+      </svg>
+      <svg class="icon-close" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+        <line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/>
+      </svg>
+    </button>
+    <nav id="primary-nav" class="nav">
+      <a href="index.html#downloads">Download</a>
+      <a href="pricing.html" class="active">Pricing</a>
+      <a href="docs.html">Docs</a>
+      <a href="agents.html">For AI Agents</a>
+      <button id="theme-toggle" class="btn btn-sm" type="button">Light Mode</button>
+      <a class="btn btn-sm btn-primary" href="portal.html">Sign In</a>
+    </nav>
+  </header>
+
+  <main class="container">
+    <section class="hero" style="padding-bottom:24px;">
+      <div class="hero-top">
+        <span class="badge">Open Source Client · Managed Cloud or Self-Hosted</span>
+        <h1>Simple, honest pricing.</h1>
+        <p class="hero-sub">
+          The native QryBase desktop app is free and open source forever — no trial timers, no forced sign-in.
+          Upgrade only if you want PixelHaven to host encrypted sync, team libraries, and share links, or self-host the server yourself for free.
+        </p>
+
+        <div class="pricing-toggle-wrap">
+          <div class="seg-group" role="tablist" aria-label="Billing Interval">
+            <button id="bill-monthly" class="seg-btn" type="button" data-billing="monthly">Monthly</button>
+            <button id="bill-annual" class="seg-btn active" type="button" data-billing="annual">Annual <span class="save-tag">Save 20%</span></button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 4 PLAN CARDS -->
+    <section class="pricing-grid" aria-label="Pricing Plans">
+      <!-- Free -->
+      <div class="pricing-card">
+        <div class="pricing-head">
+          <div class="pricing-tier">Local / Free</div>
+          <div class="pricing-price">
+            <span class="amount">$0</span>
+            <span class="period">forever</span>
+          </div>
+          <p class="pricing-desc">Full native database workbench on your machine with zero account required.</p>
+        </div>
+        <a class="btn" href="index.html#downloads" style="width:100%;">Download Free</a>
+        <ul class="pricing-list">
+          <li>Unlimited connections &amp; databases</li>
+          <li>PostgreSQL, MySQL, SQLite, Redis &amp; more</li>
+          <li>Staged inline edits (<code>⌘S</code>) &amp; Safe Mode</li>
+          <li>Before / After connection tunnel scripts</li>
+          <li>Multi-provider AI Assistant (BYOK, ChatGPT OAuth, Cloudflare AI, Ollama)</li>
+          <li>Local MCP server &amp; CLI included</li>
+        </ul>
+      </div>
+
+      <!-- Pro -->
+      <div class="pricing-card featured">
+        <div class="pricing-head">
+          <div class="pricing-tier-row">
+            <span class="pricing-tier">QryBase Pro</span>
+            <span class="badge">Most Popular</span>
+          </div>
+          <div class="pricing-price">
+            <span class="amount" data-monthly="$9" data-annual="$7">$7</span>
+            <span class="period" data-monthly="/ month" data-annual="/ mo · billed annually">/ mo · billed annually</span>
+          </div>
+          <p class="pricing-desc">Managed end-to-end encrypted sync and advanced power tools across up to 3 devices.</p>
+        </div>
+        <a class="btn btn-primary" href="https://account.qrybase.dev/" style="width:100%;">Get Started with Pro</a>
+        <ul class="pricing-list">
+          <li><strong>Everything in Local / Free</strong></li>
+          <li>End-to-End Encrypted Cloud Sync (up to 3 devices)</li>
+          <li>Schema &amp; Data Compare + Sync</li>
+          <li>Data Rewind, Query Insights &amp; Native Charts</li>
+          <li>Encrypted Export, Linked Folders &amp; Env-Var Refs</li>
+          <li>Hosted read-only Share Links (<code>share.qrybase.dev</code>)</li>
+        </ul>
+      </div>
+
+      <!-- Team -->
+      <div class="pricing-card">
+        <div class="pricing-head">
+          <div class="pricing-tier">QryBase Team</div>
+          <div class="pricing-price">
+            <span class="amount" data-monthly="$19" data-annual="$15">$15</span>
+            <span class="period" data-monthly="/ seat / month" data-annual="/ seat / mo · billed annually">/ seat / mo · billed annually</span>
+          </div>
+          <p class="pricing-desc">Zero-knowledge shared connections, queries, and seat controls for engineering teams.</p>
+        </div>
+        <a class="btn" href="https://account.qrybase.dev/" style="width:100%;">Create a Team</a>
+        <ul class="pricing-list">
+          <li><strong>Everything in QryBase Pro</strong></li>
+          <li>Shared E2EE Team Library (connections, folders &amp; SQL)</li>
+          <li>Git / shared-drive Team Catalog publishing</li>
+          <li>Role-based access control &amp; seat management</li>
+          <li>Zero-knowledge key rotation &amp; audit events</li>
+          <li>Priority support from PixelHaven</li>
+        </ul>
+      </div>
+
+      <!-- Self-Hosted -->
+      <div class="pricing-card">
+        <div class="pricing-head">
+          <div class="pricing-tier">Self-Hosted</div>
+          <div class="pricing-price">
+            <span class="amount">$0</span>
+            <span class="period">Apache-2.0</span>
+          </div>
+          <p class="pricing-desc">Run <code>qrybase-cloud</code> on your own server or VPC with every feature unlocked.</p>
+        </div>
+        <a class="btn" href="docs.html#self-hosting" style="width:100%;">Self-Host Guide</a>
+        <ul class="pricing-list">
+          <li>All 12 Pro &amp; Team features unlocked</li>
+          <li>Unlimited devices &amp; team seats</li>
+          <li>Single Go + PostgreSQL 18 Docker container</li>
+          <li>100% air-gapped — zero calls to <code>*.qrybase.dev</code></li>
+          <li>Built-in accounts or your own OIDC / SAML IdP</li>
+          <li>Host your own signed OTA update feed</li>
+        </ul>
+      </div>
+    </section>
+
+    <!-- FEATURE COMPARISON MATRIX -->
+    <section class="section">
+      <div class="section-head">
+        <h2>Compare plans</h2>
+        <p class="sub">Every plan uses the exact same native client. Subscriptions only control managed cloud sync and team services.</p>
+      </div>
+
+      <div class="data-table-wrap">
+        <table class="qb-grid pricing-table">
+          <thead>
+            <tr>
+              <th>Feature</th>
+              <th>Local / Free</th>
+              <th>Pro</th>
+              <th>Team</th>
+              <th>Self-Hosted</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>Native macOS, Linux &amp; Windows apps</td>
+              <td class="ok">Included</td>
+              <td class="ok">Included</td>
+              <td class="ok">Included</td>
+              <td class="ok">Included</td>
+            </tr>
+            <tr>
+              <td>Unlimited local connections &amp; SQL tabs</td>
+              <td class="ok">Included</td>
+              <td class="ok">Included</td>
+              <td class="ok">Included</td>
+              <td class="ok">Included</td>
+            </tr>
+            <tr>
+              <td>Safe Mode, Staged Edits &amp; Before/After Scripts</td>
+              <td class="ok">Included</td>
+              <td class="ok">Included</td>
+              <td class="ok">Included</td>
+              <td class="ok">Included</td>
+            </tr>
+            <tr>
+              <td>AI Assistant (OpenAI, Gemini, Claude, Cloudflare AI, Ollama)</td>
+              <td class="ok">Included</td>
+              <td class="ok">Included</td>
+              <td class="ok">Included</td>
+              <td class="ok">Included</td>
+            </tr>
+            <tr>
+              <td>Local MCP Server &amp; CLI</td>
+              <td class="ok">Included</td>
+              <td class="ok">Included</td>
+              <td class="ok">Included</td>
+              <td class="ok">Included</td>
+            </tr>
+            <tr>
+              <td>End-to-End Encrypted Cloud Sync</td>
+              <td class="muted">—</td>
+              <td class="ok">Up to 3 devices</td>
+              <td class="ok">3 devices / seat</td>
+              <td class="ok">Unlimited</td>
+            </tr>
+            <tr>
+              <td>Schema &amp; Data Compare, Data Rewind, Charts &amp; Insights</td>
+              <td class="muted">—</td>
+              <td class="ok">Included</td>
+              <td class="ok">Included</td>
+              <td class="ok">Included</td>
+            </tr>
+            <tr>
+              <td>Hosted Read-Only Share Links</td>
+              <td class="muted">—</td>
+              <td class="ok">Included</td>
+              <td class="ok">Included</td>
+              <td class="ok">Your domain</td>
+            </tr>
+            <tr>
+              <td>Shared E2EE Team Library, Catalog &amp; RBAC</td>
+              <td class="muted">—</td>
+              <td class="muted">—</td>
+              <td class="ok">Included</td>
+              <td class="ok">Included</td>
+            </tr>
+            <tr>
+              <td>Custom OIDC / Air-Gapped Deployment</td>
+              <td class="muted">—</td>
+              <td class="muted">—</td>
+              <td class="muted">—</td>
+              <td class="ok">Included</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- FAQ -->
+    <section class="section">
+      <div class="section-head">
+        <h2>Common questions</h2>
+      </div>
+      <div class="features-grid">
+        <div class="card">
+          <h3>Do I need an account to use QryBase?</h3>
+          <p>No. Download the app and connect to your databases immediately. An account is only needed if you turn on encrypted sync, team sharing, or hosted share links.</p>
+        </div>
+        <div class="card">
+          <h3>Can PixelHaven read my database passwords?</h3>
+          <p>Never. When sync is enabled, passwords, SSH keys, and query history are encrypted on your device with AES-256-GCM + X25519 before leaving your Mac.</p>
+        </div>
+        <div class="card">
+          <h3>Why is Self-Hosted completely free?</h3>
+          <p>QryBase is open source under Apache-2.0. Paying for Pro or Team on QryBase Cloud supports ongoing development and saves you from running and backing up your own sync server.</p>
+        </div>
+        <div class="card">
+          <h3>Can I switch between Cloud and Self-Hosted later?</h3>
+          <p>Yes. Point the app at any self-hosted <code>qrybase-cloud</code> URL right inside the Welcome screen — no separate binary or reinstall required.</p>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="footer-inner">
+      <div><strong>QryBase</strong> by PixelHaven · Apache-2.0 Open Source</div>
+      <div class="footer-links">
+        <a href="index.html">Home</a>
+        <a href="docs.html">Docs</a>
+        <a href="agents.html">For AI Agents</a>
+        <a href="portal.html">Sign In</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="/site.js?v=11"></script>
+  <script>
+    (function () {
+      const buttons = document.querySelectorAll("[data-billing]");
+      const amounts = document.querySelectorAll(".pricing-price .amount[data-monthly]");
+      const periods = document.querySelectorAll(".pricing-price .period[data-monthly]");
+      function setCadence(mode) {
+        buttons.forEach((b) => b.classList.toggle("active", b.dataset.billing === mode));
+        amounts.forEach((el) => { el.textContent = el.dataset[mode]; });
+        periods.forEach((el) => { el.textContent = el.dataset[mode]; });
+      }
+      buttons.forEach((b) => b.addEventListener("click", () => setCadence(b.dataset.billing)));
+    })();
+  </script>
+</body>
+</html>

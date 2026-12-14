@@ -338,6 +338,9 @@ public struct SavedConnectionItem: Identifiable, Hashable, Codable, Sendable {
     public var promptPasswordOnConnect: Bool
     public var readOnly: Bool
     public var startupSql: String
+    public var preConnectScript: String
+    public var postDisconnectScript: String
+    public var preConnectTimeoutSeconds: Int
     public var allowAiSchema: Bool
     public var allowMcpReadOnly: Bool
     public var connectTimeoutSeconds: Int
@@ -381,6 +384,9 @@ public struct SavedConnectionItem: Identifiable, Hashable, Codable, Sendable {
         promptPasswordOnConnect: Bool = false,
         readOnly: Bool = false,
         startupSql: String = "",
+        preConnectScript: String = "",
+        postDisconnectScript: String = "",
+        preConnectTimeoutSeconds: Int = 30,
         allowAiSchema: Bool = true,
         allowMcpReadOnly: Bool = true,
         connectTimeoutSeconds: Int = 10,
@@ -411,6 +417,9 @@ public struct SavedConnectionItem: Identifiable, Hashable, Codable, Sendable {
         self.promptPasswordOnConnect = promptPasswordOnConnect
         self.readOnly = readOnly
         self.startupSql = startupSql
+        self.preConnectScript = preConnectScript
+        self.postDisconnectScript = postDisconnectScript
+        self.preConnectTimeoutSeconds = max(1, min(preConnectTimeoutSeconds, 300))
         self.allowAiSchema = allowAiSchema
         self.allowMcpReadOnly = allowMcpReadOnly
         self.connectTimeoutSeconds = connectTimeoutSeconds
@@ -425,7 +434,7 @@ public struct SavedConnectionItem: Identifiable, Hashable, Codable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case id, name, engine, engineBadge, engineColorHex, dialect, environment, subtitle
         case host, port, username, database, sqlitePath, safeMode, tlsMode, tlsCaPath
-        case savePasswordInKeychain, promptPasswordOnConnect, readOnly, startupSql, allowAiSchema, allowMcpReadOnly
+        case savePasswordInKeychain, promptPasswordOnConnect, readOnly, startupSql, preConnectScript, postDisconnectScript, preConnectTimeoutSeconds, allowAiSchema, allowMcpReadOnly
         case connectTimeoutSeconds, sshEnabled, sshHost, sshPort, sshUser, sshKeyPath, groupName
     }
 
@@ -451,6 +460,9 @@ public struct SavedConnectionItem: Identifiable, Hashable, Codable, Sendable {
         self.promptPasswordOnConnect = try c.decodeIfPresent(Bool.self, forKey: .promptPasswordOnConnect) ?? false
         self.readOnly = try c.decodeIfPresent(Bool.self, forKey: .readOnly) ?? false
         self.startupSql = try c.decodeIfPresent(String.self, forKey: .startupSql) ?? ""
+        self.preConnectScript = try c.decodeIfPresent(String.self, forKey: .preConnectScript) ?? ""
+        self.postDisconnectScript = try c.decodeIfPresent(String.self, forKey: .postDisconnectScript) ?? ""
+        self.preConnectTimeoutSeconds = max(1, min(try c.decodeIfPresent(Int.self, forKey: .preConnectTimeoutSeconds) ?? 30, 300))
         self.allowAiSchema = try c.decodeIfPresent(Bool.self, forKey: .allowAiSchema) ?? true
         self.allowMcpReadOnly = try c.decodeIfPresent(Bool.self, forKey: .allowMcpReadOnly) ?? true
         self.connectTimeoutSeconds = try c.decodeIfPresent(Int.self, forKey: .connectTimeoutSeconds) ?? 10
@@ -1017,6 +1029,10 @@ public final class QryBaseAppState: ObservableObject {
     nonisolated(unsafe) private var rawResultHandle: UInt64 = 0
     nonisolated(unsafe) private var rawSqlResultHandle: UInt64 = 0
     nonisolated(unsafe) private var rawCachedResultHandles: [UInt64] = []
+    private var activePostDisconnectHook: PostDisconnectHookHandle? = nil {
+        didSet { rawPostDisconnectHookDir = activePostDisconnectHook?.hookDir }
+    }
+    nonisolated(unsafe) private var rawPostDisconnectHookDir: URL? = nil
 
     deinit {
         for handle in rawCachedResultHandles where handle != 0 {
@@ -1031,6 +1047,11 @@ public final class QryBaseAppState: ObservableObject {
         if rawSessionHandle != 0 {
             QryBaseCore.closeSession(rawSessionHandle)
         }
+        ConnectionScriptRunner.triggerPostDisconnect(
+            hookDir: rawPostDisconnectHookDir,
+            phase: "post_disconnect",
+            waitTimeoutSeconds: 0
+        )
     }
 
     public init(persistToDisk: Bool = true) {
@@ -1421,7 +1442,25 @@ public final class QryBaseAppState: ObservableObject {
 
     // MARK: - Connection Lifecycle
     public nonisolated static func performConnectionTest(_ item: SavedConnectionItem, password: String = "") -> Result<String, Error> {
+        let scriptCtx = ConnectionScriptContext(from: item)
+        var armedHook: PostDisconnectHookHandle? = nil
+        defer {
+            ConnectionScriptRunner.triggerPostDisconnect(
+                hookDir: armedHook?.hookDir,
+                phase: "post_disconnect_test",
+                waitTimeoutSeconds: 5
+            )
+        }
         do {
+            try ConnectionScriptRunner.runPreConnectScript(
+                item.preConnectScript,
+                context: scriptCtx,
+                timeoutSeconds: item.preConnectTimeoutSeconds
+            )
+            armedHook = ConnectionScriptRunner.armPostDisconnectScript(
+                item.postDisconnectScript,
+                context: scriptCtx
+            )
             let handle: UInt64
             switch item.engine.driverFamily {
             case .sqlite:
@@ -1815,11 +1854,11 @@ public final class QryBaseAppState: ObservableObject {
         }
     }
 
-    public func closeActiveSession() {
-        closeActiveSessionInternal(bumpConnectAttempt: true)
+    public func closeActiveSession(waitForScripts: Bool = false) {
+        closeActiveSessionInternal(bumpConnectAttempt: true, waitForScripts: waitForScripts)
     }
 
-    private func closeActiveSessionInternal(bumpConnectAttempt: Bool) {
+    private func closeActiveSessionInternal(bumpConnectAttempt: Bool, waitForScripts: Bool = false) {
         sessionGeneration &+= 1
         if bumpConnectAttempt {
             connectAttemptGeneration &+= 1
@@ -1840,6 +1879,25 @@ public final class QryBaseAppState: ObservableObject {
         if sessionHandle != 0 {
             QryBaseCore.closeSession(sessionHandle)
             sessionHandle = 0
+        }
+        let hookToRun = activePostDisconnectHook?.hookDir
+        activePostDisconnectHook = nil
+        if let hookToRun {
+            if waitForScripts {
+                ConnectionScriptRunner.triggerPostDisconnect(
+                    hookDir: hookToRun,
+                    phase: "post_disconnect",
+                    waitTimeoutSeconds: 4
+                )
+            } else {
+                Task.detached(priority: .utility) {
+                    ConnectionScriptRunner.triggerPostDisconnect(
+                        hookDir: hookToRun,
+                        phase: "post_disconnect",
+                        waitTimeoutSeconds: 0
+                    )
+                }
+            }
         }
         activeConnection = nil
         activeSessionPassword = ""
@@ -3654,6 +3712,7 @@ public final class QryBaseAppState: ObservableObject {
         let activeSchema: String
         let schema: CoreSchemaInfo
         let startupWarning: String?
+        let armedPostDisconnectHook: PostDisconnectHookHandle?
     }
 
     private struct AsyncQueryResult: Sendable {
@@ -3724,14 +3783,26 @@ public final class QryBaseAppState: ObservableObject {
 
         connectAttemptGeneration &+= 1
         let attemptGen = connectAttemptGeneration
-        let opID = beginBackgroundOp("Connecting to \(item.name)…")
+        let scriptCtx = ConnectionScriptContext(from: item)
+        let hasBeforeScript = !item.preConnectScript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let opID = beginBackgroundOp(hasBeforeScript ? "Running pre-connect script for \(item.name)…" : "Connecting to \(item.name)…")
         defer { endBackgroundOp(opID) }
 
         let result: Result<AsyncConnectionResult, Error> = await Task.detached(priority: .userInitiated) {
             var openedHandle: UInt64 = 0
             var resolvedRedisDB: String? = nil
             var startupWarning: String? = nil
+            var armedHook: PostDisconnectHookHandle? = nil
             do {
+                try ConnectionScriptRunner.runPreConnectScript(
+                    item.preConnectScript,
+                    context: scriptCtx,
+                    timeoutSeconds: item.preConnectTimeoutSeconds
+                )
+                armedHook = ConnectionScriptRunner.armPostDisconnectScript(
+                    item.postDisconnectScript,
+                    context: scriptCtx
+                )
                 switch item.engine.driverFamily {
                 case .sqlite:
                     let path = item.sqlitePath ?? ":memory:"
@@ -3841,12 +3912,18 @@ public final class QryBaseAppState: ObservableObject {
                     schemas: schemaList,
                     activeSchema: resolvedSchema,
                     schema: introspected,
-                    startupWarning: startupWarning
+                    startupWarning: startupWarning,
+                    armedPostDisconnectHook: armedHook
                 ))
             } catch {
                 if openedHandle != 0 {
                     QryBaseCore.closeSession(openedHandle)
                 }
+                ConnectionScriptRunner.triggerPostDisconnect(
+                    hookDir: armedHook?.hookDir,
+                    phase: "post_disconnect_connect_failed",
+                    waitTimeoutSeconds: 3
+                )
                 return .failure(error)
             }
         }.value
@@ -3855,10 +3932,19 @@ public final class QryBaseAppState: ObservableObject {
         case .success(let payload):
             guard attemptGen == connectAttemptGeneration else {
                 let staleHandle = payload.handle
-                Task.detached(priority: .utility) { QryBaseCore.closeSession(staleHandle) }
+                let staleHook = payload.armedPostDisconnectHook?.hookDir
+                Task.detached(priority: .utility) {
+                    QryBaseCore.closeSession(staleHandle)
+                    ConnectionScriptRunner.triggerPostDisconnect(
+                        hookDir: staleHook,
+                        phase: "post_disconnect_cancelled",
+                        waitTimeoutSeconds: 3
+                    )
+                }
                 return
             }
             closeActiveSessionInternal(bumpConnectAttempt: false)
+            self.activePostDisconnectHook = payload.armedPostDisconnectHook
             self.sessionHandle = payload.handle
             self.activeConnection = item
             self.activeSessionPassword = effectivePassword

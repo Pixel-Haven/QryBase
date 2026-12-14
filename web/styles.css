@@ -1531,3 +1531,122 @@ body.portal-page:not(.portal-authed) .portal-main {
   .auth-card { padding: 22px 18px; }
   .share-gate { margin-top: 20px; }
 }
+
+/* ================= Pricing Page ================= */
+.pricing-toggle-wrap {
+  margin-top: 22px;
+  display: flex;
+  justify-content: flex-start;
+}
+
+.save-tag {
+  margin-left: 5px;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--qb-emerald);
+}
+
+.pricing-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px;
+  margin-top: 8px;
+}
+
+.pricing-card {
+  background: var(--qb-panel);
+  border: 1px solid var(--qb-border);
+  border-radius: 12px;
+  padding: 22px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.pricing-card.featured {
+  border-color: var(--qb-emerald);
+  box-shadow: 0 0 0 1px rgba(34, 197, 94, 0.25), var(--qb-shadow);
+}
+
+.pricing-tier-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.pricing-tier {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--qb-text-strong);
+}
+
+.pricing-price {
+  margin-top: 8px;
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.pricing-price .amount {
+  font-size: 32px;
+  font-weight: 800;
+  letter-spacing: -0.03em;
+  color: var(--qb-text-strong);
+  line-height: 1;
+}
+
+.pricing-price .period {
+  font-size: 12px;
+  color: var(--qb-muted);
+}
+
+.pricing-desc {
+  margin: 10px 0 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--qb-muted);
+}
+
+.pricing-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--qb-text);
+  line-height: 1.45;
+}
+
+.pricing-list li {
+  position: relative;
+  padding-left: 18px;
+}
+
+.pricing-list li::before {
+  content: "✓";
+  position: absolute;
+  left: 0;
+  color: var(--qb-emerald);
+  font-weight: 700;
+}
+
+.pricing-table td.ok {
+  color: var(--qb-emerald);
+  font-weight: 600;
+}
+
+.pricing-table td.muted {
+  color: var(--qb-muted);
+}
+
+@media (max-width: 1040px) {
+  .pricing-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@media (max-width: 640px) {
+  .pricing-grid { grid-template-columns: 1fr; }
+}
