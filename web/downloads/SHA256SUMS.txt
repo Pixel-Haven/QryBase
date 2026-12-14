@@ -1,10 +1,10 @@
 b1541fd78f4b8513af3cdc6cd69decdb4580ceae7d19a5a7653e294ac3beba91  QryBase-0.1.0-linux-amd64.tar.gz
 9e3d401e034ea8c0a031a9b65cf7dcb79e129fce5ccfaf39710bbe3b6c297b12  QryBase-0.1.0-linux-arm64.tar.gz
-a7b902b02df8b05c43ebe51db18b0915213661cbbc7e3b941767ccfb23556124  QryBase-0.1.0-macos-arm64.dmg
-43f24ea55bde675579532f82f1c4c8320ec29fff801fdab4c4328a1886165a2c  QryBase-0.1.0-macos-arm64.zip
+1c497a668ae87c80c33741c8e15c4c0b42530890c201555f36b15a90124954d4  QryBase-0.1.0-macos-arm64.dmg
+6aef8eaf335b61ce3b6421dcfb6dcd1ac0bf46a31ed859caf000d07edb427df2  QryBase-0.1.0-macos-arm64.zip
 108f48e4f46c8ce58a05e1a340216f7dc8570a205392b31259490c065635aab6  qrybase-cli-0.1.0-linux-amd64.tar.gz
 97d3ed0c17dfa1face80d2be635842f1e01309e6cd5ce9c05e6b6bd6690ed6c4  qrybase-cli-0.1.0-linux-arm64.tar.gz
-52734609678db9129e8937c876307966a34cb5db8b7fd814bdb7a6854348e82d  qrybase-cli-0.1.0-macos-arm64.tar.gz
+7ca3439cc5f3ef40bac2e4bd2c413720628a0c4a650a415e13c7594d207042e1  qrybase-cli-0.1.0-macos-arm64.tar.gz
 e8c741d25e61cbbad3eb85f4780e38ca6c5c4393cd254161fe87bbe6315c4bbd  qrybase-cli-0.1.0-windows-x86_64.zip
-d371b4b025103f4b0e7a96988efdf31cf3d0305654fcc122750972dab7871ddc  qrybase-cloud-0.1.0-linux-amd64.tar.gz
-865550643fb32304ba1e0da5898e56445fe2e8e21dacc7604fcae66df94de9e3  qrybase-cloud-0.1.0-linux-arm64.tar.gz
+c4857634bbe149da432973d4863b3c504581eb71228f741486fec42b15a18c28  qrybase-cloud-0.1.0-linux-amd64.tar.gz
+cabaaee19047b34b7fdd805e0d7703199a6626cd1a6a146a02698af7472b4b00  qrybase-cloud-0.1.0-linux-arm64.tar.gz

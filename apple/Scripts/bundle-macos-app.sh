@@ -3,9 +3,49 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 APP_BUNDLE="${ROOT_DIR}/apple/dist/QryBase.app"
-CODESIGN_IDENTITY="${CODESIGN_IDENTITY:--}"
+CODESIGN_IDENTITY="${CODESIGN_IDENTITY:-auto}"
+REQUIRE_DEVELOPER_ID="${REQUIRE_DEVELOPER_ID:-0}"
 VERSION="${QRYBASE_VERSION:-0.1.0}"
 BUILD_NUMBER="${QRYBASE_BUILD_NUMBER:-2}"
+
+resolve_codesign_identity() {
+  if [[ "${CODESIGN_IDENTITY}" != "auto" ]]; then
+    echo "${CODESIGN_IDENTITY}"
+    return
+  fi
+  local dev_id
+  dev_id="$(security find-identity -v -p codesigning 2>/dev/null | sed -n 's/^[[:space:]]*[0-9]*)[[:space:]]*\([0-9A-F]\{40\}\)[[:space:]]*"Developer ID Application:.*$/\1/p' | head -n 1 || true)"
+  if [[ -n "${dev_id}" ]]; then
+    echo "${dev_id}"
+    return
+  fi
+  if [[ "${REQUIRE_DEVELOPER_ID}" == "1" ]]; then
+    echo "ERROR: REQUIRE_DEVELOPER_ID=1 set, but no valid 'Developer ID Application' certificate was found in Keychain." >&2
+    echo "Create one in Xcode -> Settings -> Accounts -> Manage Certificates -> '+' -> Developer ID Application." >&2
+    exit 1
+  fi
+  local apple_dev
+  apple_dev="$(security find-identity -v -p codesigning 2>/dev/null | sed -n 's/^[[:space:]]*[0-9]*)[[:space:]]*\([0-9A-F]\{40\}\)[[:space:]]*"Apple Development:.*$/\1/p' | head -n 1 || true)"
+  if [[ -n "${apple_dev}" ]]; then
+    echo "${apple_dev}"
+    return
+  fi
+  echo "-"
+}
+
+extract_team_ou() {
+  local ident="$1"
+  local label
+  label="$(security find-identity -v -p codesigning 2>/dev/null | awk -v id="${ident}" '$0 ~ id { sub(/^[^"]*"/, ""); sub(/".*$/, ""); print; exit }' || true)"
+  if [[ -z "${label}" ]]; then
+    label="${ident}"
+  fi
+  security find-certificate -c "${label}" -p 2>/dev/null \
+    | /usr/bin/openssl x509 -noout -subject -nameopt RFC2253 2>/dev/null \
+    | sed -n 's/.*OU=\([^,\/]*\).*/\1/p' | head -n 1 || true
+}
+
+RESOLVED_IDENTITY="$(resolve_codesign_identity)"
 
 echo "1/4 Building release Rust libqb_ffi.a..."
 (cd "${ROOT_DIR}" && MACOSX_DEPLOYMENT_TARGET=14.0 cargo build --release -p qb-ffi)
@@ -62,8 +102,27 @@ cat > "${APP_BUNDLE}/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
-echo "4/4 Code-signing and verifying ${APP_BUNDLE} (identity: ${CODESIGN_IDENTITY})..."
-codesign --force --deep --sign "${CODESIGN_IDENTITY}" --identifier dev.qrybase.app "${APP_BUNDLE}"
+echo "4/4 Code-signing and verifying ${APP_BUNDLE} (identity: ${RESOLVED_IDENTITY})..."
+if [[ "${RESOLVED_IDENTITY}" == "-" ]]; then
+  codesign --force --deep --sign "-" --identifier dev.qrybase.app "${APP_BUNDLE}"
+else
+  TEAM_OU="$(extract_team_ou "${RESOLVED_IDENTITY}")"
+  if [[ -n "${TEAM_OU}" ]]; then
+    # Pin designated requirement to bundle ID + Apple CA + Team OU so macOS Keychain
+    # "Always Allow" persists across every OTA build and across Apple Development -> Developer ID transitions.
+    DESIGNATED_REQ="designated => identifier \"dev.qrybase.app\" and anchor apple generic and certificate leaf[subject.OU] = \"${TEAM_OU}\""
+    codesign --force --deep --options runtime --timestamp \
+      --sign "${RESOLVED_IDENTITY}" \
+      --identifier dev.qrybase.app \
+      --requirements "=${DESIGNATED_REQ}" \
+      "${APP_BUNDLE}"
+  else
+    codesign --force --deep --options runtime --timestamp \
+      --sign "${RESOLVED_IDENTITY}" \
+      --identifier dev.qrybase.app \
+      "${APP_BUNDLE}"
+  fi
+fi
 codesign --verify --deep --strict --verbose=2 "${APP_BUNDLE}"
 
 echo "Built and verified native macOS app bundle: ${APP_BUNDLE}"

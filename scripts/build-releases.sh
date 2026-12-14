@@ -27,26 +27,61 @@ if [[ "$(uname -s)" == "Darwin" ]]; then
   "${ROOT_DIR}/apple/Scripts/bundle-macos-app.sh"
   (cd "${ROOT_DIR}" && MACOSX_DEPLOYMENT_TARGET=14.0 cargo build --release -p qb-cli)
 
+  DEV_ID_HASH="$(security find-identity -v -p codesigning 2>/dev/null | sed -n 's/^[[:space:]]*[0-9]*)[[:space:]]*\([0-9A-F]\{40\}\)[[:space:]]*"Developer ID Application:.*$/\1/p' | head -n 1 || true)"
+  NOTARY_PROFILE="${QRYBASE_NOTARY_PROFILE:-}"
+  if [[ -z "${NOTARY_PROFILE}" && -n "${DEV_ID_HASH}" ]]; then
+    if xcrun notarytool history --keychain-profile "qrybase-notary" >/dev/null 2>&1; then
+      NOTARY_PROFILE="qrybase-notary"
+    fi
+  fi
+
   # .zip via ditto (preserves resource forks, symlinks, and code signature)
+  ZIP_PATH="${OUT_DIR}/QryBase-${VERSION}-macos-arm64.zip"
+  rm -f "${ZIP_PATH}"
   ditto -c -k --sequesterRsrc --keepParent \
     "${ROOT_DIR}/apple/dist/QryBase.app" \
-    "${OUT_DIR}/QryBase-${VERSION}-macos-arm64.zip"
+    "${ZIP_PATH}"
+
+  if [[ -n "${DEV_ID_HASH}" && -n "${NOTARY_PROFILE}" ]]; then
+    echo "  -> Submitting QryBase.app (.zip) to Apple notarization (profile: ${NOTARY_PROFILE})..."
+    xcrun notarytool submit "${ZIP_PATH}" --keychain-profile "${NOTARY_PROFILE}" --wait
+    xcrun stapler staple "${ROOT_DIR}/apple/dist/QryBase.app"
+    # Re-zip the stapled .app so OTA downloads carry the stapled notarization ticket
+    rm -f "${ZIP_PATH}"
+    ditto -c -k --sequesterRsrc --keepParent \
+      "${ROOT_DIR}/apple/dist/QryBase.app" \
+      "${ZIP_PATH}"
+    spctl --assess --type execute --verbose=2 "${ROOT_DIR}/apple/dist/QryBase.app"
+  fi
 
   # .dmg via hdiutil with /Applications drag-install symlink
+  DMG_PATH="${OUT_DIR}/QryBase-${VERSION}-macos-arm64.dmg"
   DMG_STAGE="${STAGE_DIR}/macos-dmg"
   mkdir -p "${DMG_STAGE}"
   ditto "${ROOT_DIR}/apple/dist/QryBase.app" "${DMG_STAGE}/QryBase.app"
   ln -s /Applications "${DMG_STAGE}/Applications"
-  rm -f "${OUT_DIR}/QryBase-${VERSION}-macos-arm64.dmg"
+  rm -f "${DMG_PATH}"
   hdiutil create -volname "QryBase ${VERSION}" \
     -srcfolder "${DMG_STAGE}" \
     -ov -format UDZO \
-    "${OUT_DIR}/QryBase-${VERSION}-macos-arm64.dmg" >/dev/null
+    "${DMG_PATH}" >/dev/null
+
+  if [[ -n "${DEV_ID_HASH}" ]]; then
+    codesign --force --timestamp --sign "${DEV_ID_HASH}" "${DMG_PATH}"
+    if [[ -n "${NOTARY_PROFILE}" ]]; then
+      echo "  -> Submitting QryBase .dmg to Apple notarization (profile: ${NOTARY_PROFILE})..."
+      xcrun notarytool submit "${DMG_PATH}" --keychain-profile "${NOTARY_PROFILE}" --wait
+      xcrun stapler staple "${DMG_PATH}"
+    fi
+  fi
 
   # Standalone macOS CLI + MCP archive
   CLI_MAC_STAGE="${STAGE_DIR}/qrybase-cli-${VERSION}-macos-arm64"
   mkdir -p "${CLI_MAC_STAGE}"
   cp "${ROOT_DIR}/target/release/qrybase" "${CLI_MAC_STAGE}/qrybase"
+  if [[ -n "${DEV_ID_HASH}" ]]; then
+    codesign --force --options runtime --timestamp --sign "${DEV_ID_HASH}" --identifier dev.qrybase.cli "${CLI_MAC_STAGE}/qrybase"
+  fi
   cp "${ROOT_DIR}/LICENSE" "${CLI_MAC_STAGE}/LICENSE"
   chmod +x "${CLI_MAC_STAGE}/qrybase"
   tar -C "${STAGE_DIR}" -czf "${OUT_DIR}/qrybase-cli-${VERSION}-macos-arm64.tar.gz" \

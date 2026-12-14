@@ -3,8 +3,33 @@ import Foundation
 import Security
 import SwiftUI
 
+private final class LockedStringCache: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage: [String: String] = [:]
+
+    func get(_ key: String) -> String? {
+        lock.lock()
+        defer { lock.unlock() }
+        return storage[key]
+    }
+
+    func set(_ value: String, forKey key: String) {
+        lock.lock()
+        storage[key] = value
+        lock.unlock()
+    }
+
+    func remove(_ key: String) {
+        lock.lock()
+        storage.removeValue(forKey: key)
+        lock.unlock()
+    }
+}
+
 public enum ConnectionKeychain {
     private static let service = "dev.qrybase.connections"
+    // In-memory-only process cache so Keychain is not queried repeatedly during the same session.
+    private static let sessionCache = LockedStringCache()
 
     public static func save(password: String, connectionID: String) {
         let account = connectionID
@@ -17,10 +42,16 @@ public enum ConnectionKeychain {
             kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
             kSecValueData as String: data,
         ]
-        _ = SecItemAdd(query as CFDictionary, nil)
+        if SecItemAdd(query as CFDictionary, nil) == errSecSuccess {
+            sessionCache.set(password, forKey: connectionID)
+        }
     }
 
     public static func load(connectionID: String) -> String? {
+        if let cached = sessionCache.get(connectionID) {
+            return cached
+        }
+
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -30,11 +61,15 @@ public enum ConnectionKeychain {
         ]
         var result: AnyObject?
         let status = SecItemCopyMatching(query as CFDictionary, &result)
-        guard status == errSecSuccess, let data = result as? Data else { return nil }
-        return String(data: data, encoding: .utf8)
+        guard status == errSecSuccess, let data = result as? Data,
+              let pw = String(data: data, encoding: .utf8) else { return nil }
+        sessionCache.set(pw, forKey: connectionID)
+        return pw
     }
 
     public static func delete(connectionID: String) {
+        sessionCache.remove(connectionID)
+
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -48,6 +83,7 @@ public enum ConnectionKeychain {
 /// Never writes secrets to JSON, UserDefaults, or logs.
 public enum AiKeychain {
     private static let service = "dev.qrybase.ai"
+    private static let sessionCache = LockedStringCache()
 
     public static func save(secret: String, account: String) {
         delete(account: account)
@@ -59,10 +95,16 @@ public enum AiKeychain {
             kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
             kSecValueData as String: data,
         ]
-        _ = SecItemAdd(query as CFDictionary, nil)
+        if SecItemAdd(query as CFDictionary, nil) == errSecSuccess {
+            sessionCache.set(secret, forKey: account)
+        }
     }
 
     public static func load(account: String) -> String? {
+        if let cached = sessionCache.get(account) {
+            return cached
+        }
+
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -72,11 +114,15 @@ public enum AiKeychain {
         ]
         var result: AnyObject?
         let status = SecItemCopyMatching(query as CFDictionary, &result)
-        guard status == errSecSuccess, let data = result as? Data else { return nil }
-        return String(data: data, encoding: .utf8)
+        guard status == errSecSuccess, let data = result as? Data,
+              let secret = String(data: data, encoding: .utf8) else { return nil }
+        sessionCache.set(secret, forKey: account)
+        return secret
     }
 
     public static func delete(account: String) {
+        sessionCache.remove(account)
+
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
