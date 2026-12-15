@@ -30,7 +30,7 @@ edition = "2024"
 rust-version = "1.89"
 license = "Apache-2.0"
 authors = ["PixelHaven <engineering@qrybase.dev>"]
-repository = "https://github.com/PixelHaven/QryBase"
+repository = "https://github.com/Pixel-Haven/QryBase"
 homepage = "https://qrybase.dev"
 
 [workspace.dependencies]

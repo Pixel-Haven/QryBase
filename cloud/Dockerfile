@@ -22,7 +22,7 @@ FROM gcr.io/distroless/static-debian12:nonroot
 
 LABEL org.opencontainers.image.title="qrybase-cloud" \
       org.opencontainers.image.description="QryBase open-source zero-knowledge sync & account server" \
-      org.opencontainers.image.source="https://github.com/PixelHaven/QryBase" \
+      org.opencontainers.image.source="https://github.com/Pixel-Haven/QryBase" \
       org.opencontainers.image.licenses="Apache-2.0"
 
 COPY --from=builder /out/qrybase-cloud /qrybase-cloud

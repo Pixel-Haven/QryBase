@@ -3,6 +3,7 @@
 > QryBase (by PixelHaven, https://qrybase.dev) is an open-source (Apache-2.0), native multi-engine database client for macOS, Linux, Windows, and iOS, backed by a shared Rust core (`qrybase-core`) and an optional self-hostable Go + PostgreSQL 18 zero-knowledge sync server (`qrybase-cloud`).
 
 ## Docs & Machine-Readable References
+- [Source Repository (GitHub)](https://github.com/Pixel-Haven/QryBase): Apache-2.0 open-source monorepo for QryBase (`core/`, `cloud/`, `apple/`, `linux/`, `windows/`, `web/`).
 - [Full Technical Spec (llms-full.txt)](https://qrybase.dev/llms-full.txt): Complete CLI reference, MCP server setup, Safe Mode rules, `/v2` REST API, Suite `qb1` E2EE cryptography, Docker Compose, and Kubernetes Helm deployment guide.
 - [For AI Agents Page](https://qrybase.dev/agents): Copy-paste MCP config, CLI commands, and binary links.
 - [Human Getting Started Docs](https://docs.qrybase.dev/): Installation, TablePlus import, shortcuts, Before/After connection scripts (with Force-Quit watchdog), AI providers (OpenAI, Gemini, Claude, Cloudflare Workers AI, Ollama), and signed OTA updates.
