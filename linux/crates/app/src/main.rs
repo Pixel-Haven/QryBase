@@ -1193,7 +1193,7 @@ fn build_workspace_window(app: &adw::Application, open_dialogs: Rc<Cell<u32>>) {
             };
             let version = env!("CARGO_PKG_VERSION");
             let url = format!(
-                "{origin}/v2/updates/latest?platform=linux&arch={arch}&current_version={version}&current_build=8"
+                "{origin}/v2/updates/latest?platform=linux&arch={arch}&current_version={version}&current_build=9"
             );
 
             let (tx, rx) = std::sync::mpsc::channel::<Result<String, String>>();

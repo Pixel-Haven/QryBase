@@ -26,7 +26,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.89"
 license = "Apache-2.0"
@@ -35,24 +35,24 @@ repository = "https://github.com/Pixel-Haven/QryBase"
 homepage = "https://qrybase.dev"
 
 [workspace.dependencies]
-qb-core = { version = "0.1.0", path = "core/crates/qb-core" }
-qb-sql = { version = "0.1.0", path = "core/crates/qb-sql" }
-qb-keys = { version = "0.1.0", path = "core/crates/qb-keys" }
-qb-records = { version = "0.1.0", path = "core/crates/qb-records" }
-qb-storage = { version = "0.1.0", path = "core/crates/qb-storage" }
-qb-foreign-import = { version = "0.1.0", path = "core/crates/qb-foreign-import" }
-qb-export = { version = "0.1.0", path = "core/crates/qb-export" }
-qb-compare = { version = "0.1.0", path = "core/crates/qb-compare" }
-qb-session = { version = "0.1.0", path = "core/crates/qb-session" }
-qb-cloud-api = { version = "0.1.0", path = "core/crates/qb-cloud-api" }
-qb-account = { version = "0.1.0", path = "core/crates/qb-account" }
-qb-ai = { version = "0.1.0", path = "core/crates/qb-ai" }
-qb-mcp = { version = "0.1.0", path = "core/crates/qb-mcp" }
-qb-driver-sqlite = { version = "0.1.0", path = "core/crates/drivers/sqlite" }
-qb-driver-postgres = { version = "0.1.0", path = "core/crates/drivers/postgres" }
-qb-driver-mysql = { version = "0.1.0", path = "core/crates/drivers/mysql" }
-qb-driver-redis = { version = "0.1.0", path = "core/crates/drivers/redis" }
-qb-driver-kafka = { version = "0.1.0", path = "core/crates/drivers/kafka" }
+qb-core = { version = "0.2.0", path = "core/crates/qb-core" }
+qb-sql = { version = "0.2.0", path = "core/crates/qb-sql" }
+qb-keys = { version = "0.2.0", path = "core/crates/qb-keys" }
+qb-records = { version = "0.2.0", path = "core/crates/qb-records" }
+qb-storage = { version = "0.2.0", path = "core/crates/qb-storage" }
+qb-foreign-import = { version = "0.2.0", path = "core/crates/qb-foreign-import" }
+qb-export = { version = "0.2.0", path = "core/crates/qb-export" }
+qb-compare = { version = "0.2.0", path = "core/crates/qb-compare" }
+qb-session = { version = "0.2.0", path = "core/crates/qb-session" }
+qb-cloud-api = { version = "0.2.0", path = "core/crates/qb-cloud-api" }
+qb-account = { version = "0.2.0", path = "core/crates/qb-account" }
+qb-ai = { version = "0.2.0", path = "core/crates/qb-ai" }
+qb-mcp = { version = "0.2.0", path = "core/crates/qb-mcp" }
+qb-driver-sqlite = { version = "0.2.0", path = "core/crates/drivers/sqlite" }
+qb-driver-postgres = { version = "0.2.0", path = "core/crates/drivers/postgres" }
+qb-driver-mysql = { version = "0.2.0", path = "core/crates/drivers/mysql" }
+qb-driver-redis = { version = "0.2.0", path = "core/crates/drivers/redis" }
+qb-driver-kafka = { version = "0.2.0", path = "core/crates/drivers/kafka" }
 mysql_async = { version = "0.37", default-features = false, features = ["minimal-rust", "rustls-tls", "tls12", "aws-lc-rs", "client_ed25519"] }
 aws-lc-rs = "1.13"
 base64 = "0.22"

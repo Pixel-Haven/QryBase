@@ -1197,7 +1197,7 @@ dependencies = [
 
 [[package]]
 name = "qb-account"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aws-lc-rs",
  "base64 0.22.1",
@@ -1209,7 +1209,7 @@ dependencies = [
 
 [[package]]
 name = "qb-ai"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aws-lc-rs",
  "base64 0.22.1",
@@ -1224,7 +1224,7 @@ dependencies = [
 
 [[package]]
 name = "qb-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "qb-core",
  "qb-driver-kafka",
@@ -1241,7 +1241,7 @@ dependencies = [
 
 [[package]]
 name = "qb-cloud-api"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "qb-core",
  "qb-keys",
@@ -1253,7 +1253,7 @@ dependencies = [
 
 [[package]]
 name = "qb-compare"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "qb-core",
  "qb-sql",
@@ -1262,7 +1262,7 @@ dependencies = [
 
 [[package]]
 name = "qb-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1271,7 +1271,7 @@ dependencies = [
 
 [[package]]
 name = "qb-driver-kafka"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aws-lc-rs",
  "base64 0.22.1",
@@ -1289,7 +1289,7 @@ dependencies = [
 
 [[package]]
 name = "qb-driver-mysql"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "mysql_async",
  "qb-core",
@@ -1298,7 +1298,7 @@ dependencies = [
 
 [[package]]
 name = "qb-driver-postgres"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aws-lc-rs",
  "futures-util",
@@ -1316,7 +1316,7 @@ dependencies = [
 
 [[package]]
 name = "qb-driver-redis"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "qb-core",
  "rustls",
@@ -1328,7 +1328,7 @@ dependencies = [
 
 [[package]]
 name = "qb-driver-sqlite"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "qb-core",
  "rusqlite",
@@ -1336,7 +1336,7 @@ dependencies = [
 
 [[package]]
 name = "qb-export"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "qb-core",
  "qb-sql",
@@ -1346,7 +1346,7 @@ dependencies = [
 
 [[package]]
 name = "qb-ffi"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "qb-ai",
  "qb-compare",
@@ -1368,7 +1368,7 @@ dependencies = [
 
 [[package]]
 name = "qb-foreign-import"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "qb-core",
  "uuid",
@@ -1376,7 +1376,7 @@ dependencies = [
 
 [[package]]
 name = "qb-keys"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aws-lc-rs",
  "base64 0.22.1",
@@ -1389,7 +1389,7 @@ dependencies = [
 
 [[package]]
 name = "qb-mcp"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "qb-core",
  "qb-driver-sqlite",
@@ -1400,7 +1400,7 @@ dependencies = [
 
 [[package]]
 name = "qb-plugin-abi"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aws-lc-rs",
  "base64 0.22.1",
@@ -1411,7 +1411,7 @@ dependencies = [
 
 [[package]]
 name = "qb-records"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "qb-core",
  "serde",
@@ -1420,7 +1420,7 @@ dependencies = [
 
 [[package]]
 name = "qb-session"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "qb-core",
  "qb-sql",
@@ -1432,7 +1432,7 @@ dependencies = [
 
 [[package]]
 name = "qb-sql"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "qb-core",
  "serde",
@@ -1440,7 +1440,7 @@ dependencies = [
 
 [[package]]
 name = "qb-storage"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "qb-core",
  "rusqlite",
@@ -1452,7 +1452,7 @@ dependencies = [
 
 [[package]]
 name = "qb-sync"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aws-lc-rs",
  "base64 0.22.1",

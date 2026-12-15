@@ -3,6 +3,27 @@
 All notable changes to **QryBase** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/).
 
+## [v0.2.0](https://github.com/Pixel-Haven/QryBase/compare/v0.1.0...v0.2.0) — 2026-12-15
+
+### Added
+
+- **kafka:** add native Apache Kafka engine (pure-Rust wire protocol, TLS/SASL, FFI, Apple/Windows/CLI, web) ([`3a1b4bd`](https://github.com/Pixel-Haven/QryBase/commit/3a1b4bd77a2040c6764d73c1f13e3ee409559d5d))
+- **web,windows:** ship native Windows WinUI 3 GUI download on qrybase.dev ([`2957608`](https://github.com/Pixel-Haven/QryBase/commit/2957608384640f5206195fcac6af95b5121d7feb))
+- **release,ci,windows:** automate Windows WinUI 3 releases, semver tags, changelogs, and CI path filters ([`43e1259`](https://github.com/Pixel-Haven/QryBase/commit/43e12592bc36f6c2a2db4be3d0895a12df6a1f9a))
+- **apps,web:** add visible checking-for-updates indicators and update website workbench preview with vivid SQL highlighting ([`967d99a`](https://github.com/Pixel-Haven/QryBase/commit/967d99a45d4a554ae1d6d80e61eb3918c8d5e555))
+- **web:** icon-first navbar (GitHub, theme, AI Agents, Donate) and syntax-highlighted SQL + AI workbench preview ([`8e82bf0`](https://github.com/Pixel-Haven/QryBase/commit/8e82bf0ef3d5e40564f75617b17b985dca99864c))
+- **web:** serve GitHub Release download fallback in Cloudflare Pages _worker.js ([`1eb8a03`](https://github.com/Pixel-Haven/QryBase/commit/1eb8a0370099a647f3a17eaf2caa6508e6ec4452))
+
+### Fixed
+
+- **windows,release:** keep EnableMsixTooling enabled for unpackaged WinUI 3 dotnet publish ([`35e1630`](https://github.com/Pixel-Haven/QryBase/commit/35e16303a3089fd8d7b5e0c438971f2cd7208c9f))
+- **ci:** pin workspace path dependency versions in Cargo.toml for cargo-deny ([`2d75704`](https://github.com/Pixel-Haven/QryBase/commit/2d7570467b65ead965bb4a258553c7132e273326))
+- **ci,security:** upgrade rusqlite 0.44 (CVE-2026-119375), tune deny.toml, and resolve golangci-lint v2.11.4 checks ([`5cc2dd1`](https://github.com/Pixel-Haven/QryBase/commit/5cc2dd1f473b3d4b6446048221693df8d8779101))
+- **ci:** sync C FFI header, apply rustfmt/gofmt, and resolve all golangci-lint findings ([`7cebd08`](https://github.com/Pixel-Haven/QryBase/commit/7cebd08839b1101cf1b969ee3fbad23d4033faed))
+- **web:** redirect /downloads binaries to GitHub Releases before Pages SPA fallback ([`2379f69`](https://github.com/Pixel-Haven/QryBase/commit/2379f692ad1549ab79e7d080f0ea3952802f9a4b))
+
+**Full Changelog:** https://github.com/Pixel-Haven/QryBase/compare/v0.1.0...v0.2.0
+
 ## [v0.1.0](https://github.com/Pixel-Haven/QryBase/releases/tag/v0.1.0) — 2026-12-15
 
 ### Added
