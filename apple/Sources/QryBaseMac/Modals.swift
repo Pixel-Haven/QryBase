@@ -3745,13 +3745,14 @@ struct UpdateSheet: View {
         .frame(width: 500)
         .background(t.canvas)
         .onAppear {
-            if case .idle = state.updateStatus {
+            if !state.isCheckingForUpdates, case .idle = state.updateStatus {
                 Task { await state.checkForUpdatesAsync(silent: false) }
             }
         }
     }
 
     private var isBusyState: Bool {
+        if state.isCheckingForUpdates { return true }
         switch state.updateStatus {
         case .checking, .downloading, .verifying:
             return true
@@ -3763,6 +3764,14 @@ struct UpdateSheet: View {
     @ViewBuilder
     private var statusCard: some View {
         VStack(alignment: .leading, spacing: 10) {
+            if state.isCheckingForUpdates {
+                HStack(spacing: 10) {
+                    ProgressView().controlSize(.small)
+                    Text("Checking \(state.cloudOrigin)/v2/updates/latest…")
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(t.text)
+                }
+            } else {
             switch state.updateStatus {
             case .idle, .checking:
                 HStack(spacing: 10) {
@@ -3886,6 +3895,7 @@ struct UpdateSheet: View {
                         .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+            }
             }
         }
         .padding(14)

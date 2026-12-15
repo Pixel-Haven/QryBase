@@ -1056,6 +1056,7 @@ public final class QryBaseAppState: ObservableObject {
         }
     }
     @Published public var updateStatus: OtaUpdateStatus = .idle
+    @Published public private(set) var isCheckingForUpdates: Bool = false
     @Published public var availableUpdate: OtaUpdateCheckResponse? = nil
     @Published public var availableUpdateSignatureVerified: Bool = false
     @Published public var showOpenDatabaseModal: Bool = false
@@ -4019,13 +4020,16 @@ public final class QryBaseAppState: ObservableObject {
     /// Checks `<cloudOrigin>/v2/updates/latest` off `@MainActor`.
     /// Self-hosted deployments strictly query only their configured `cloudOrigin` (zero calls to `*.qrybase.dev`).
     public func checkForUpdatesAsync(silent: Bool = false) async {
+        guard !isCheckingForUpdates else { return }
         let origin = cloudOrigin
+        isCheckingForUpdates = true
         if !silent {
             updateStatus = .checking
         }
-        let opID: UUID? = silent ? nil : beginBackgroundOp("Checking for updates…")
+        let opID = beginBackgroundOp("Checking for updates…")
         defer {
-            if let opID { endBackgroundOp(opID) }
+            isCheckingForUpdates = false
+            endBackgroundOp(opID)
         }
         do {
             let (resp, sigVerified) = try await QryBaseUpdater.checkForUpdates(serverOrigin: origin)

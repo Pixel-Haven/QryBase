@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>QryBase — A fast, native database client</title>
   <meta name="description" content="Browse, edit, and query PostgreSQL, MySQL, SQLite, and Redis in one fast, open-source native app for macOS, Linux, and Windows.">
-  <link rel="stylesheet" href="/styles.css?v=13">
+  <link rel="stylesheet" href="/styles.css?v=14">
 </head>
 <body>
   <header class="topbar">
@@ -70,48 +70,102 @@
           </div>
         </div>
 
-        <div class="wb-frame">
+        <div id="wb-frame" class="wb-frame env-production">
           <div class="wb-toolbar">
             <div class="wb-dots" aria-hidden="true">
-              <span class="wb-dot" style="background:#E5484D;"></span>
-              <span class="wb-dot" style="background:#D97706;"></span>
-              <span class="wb-dot" style="background:#22C55E;"></span>
+              <span class="wb-dot" style="background:#FF5F56;"></span>
+              <span class="wb-dot" style="background:#FFBD2E;"></span>
+              <span class="wb-dot" style="background:#27C93F;"></span>
             </div>
+
+            <!-- Pill 1: Sidebar + Safe Mode Shield -->
+            <div class="wb-pill" aria-hidden="true">
+              <span class="wb-pill-btn" title="Toggle Left Sidebar (⌘0)"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="9" y1="3" x2="9" y2="21"/></svg></span>
+              <span id="wb-safe-shield" class="wb-pill-btn accent-prod" title="Safe Mode Guard"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg></span>
+            </div>
+
+            <!-- Pill 2: Staged Actions (Discard / Preview SQL / Commit) -->
+            <div class="wb-pill">
+              <span class="wb-pill-btn muted" title="Discard Staged Changes" aria-hidden="true"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></svg></span>
+              <button id="wb-toolbar-preview" class="wb-pill-btn" type="button" title="Preview Pending SQL"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7z"/><circle cx="12" cy="12" r="3"/></svg></button>
+              <button id="wb-toolbar-commit" class="wb-pill-btn accent-prod mono" type="button" title="Commit 2 Staged Changes (⌘S)"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="12" cy="12" r="9"/><polyline points="9 12 11 14 15 10"/></svg>2</button>
+            </div>
+
+            <!-- Pill 3: Connections / Database / SQL -->
+            <div class="wb-pill">
+              <span class="wb-pill-btn" title="Connection Manager" aria-hidden="true"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a6 6 0 0 1-12 0V8Z"/></svg></span>
+              <span class="wb-pill-btn" title="Open Database (⌘K)" aria-hidden="true"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.66 4.03 3 9 3s9-1.34 9-3V5"/><path d="M3 12c0 1.66 4.03 3 9 3s9-1.34 9-3"/></svg></span>
+              <button id="wb-toolbar-sql" class="wb-pill-btn mono" type="button" title="Open SQL Tab (⌘E)">SQL</button>
+            </div>
+
             <div id="wb-env-banner" class="wb-banner env-production mono">
-              PRODUCTION | Pg : TLSv1.3 : PixelHaven Prod : billing : users
+              PRODUCTION &nbsp;|&nbsp; PostgreSQL 17.9 : TLS : PixelHaven Prod : billing
+            </div>
+
+            <!-- Pill 4: Reload / Theme / Open Anything -->
+            <div class="wb-pill">
+              <span class="wb-pill-btn" title="Reload Schema" aria-hidden="true"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg></span>
+              <button id="wb-toolbar-theme" class="wb-pill-btn" type="button" title="Toggle Dark / Light Theme"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2"/></svg></button>
+              <span class="wb-pill-btn" title="Open Anything (⌘P)" aria-hidden="true"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 3a3 3 0 0 0-3 3v12a3 3 0 0 0 3 3 3 3 0 0 0 3-3 3 3 0 0 0-3-3H6a3 3 0 0 0-3 3 3 3 0 0 0 3 3 3 3 0 0 0 3-3V6a3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3h12a3 3 0 0 0 3-3 3 3 0 0 0-3-3z"/></svg></span>
+            </div>
+
+            <!-- Pill 5: Cloud + Right Inspector -->
+            <div class="wb-pill" aria-hidden="true">
+              <span class="wb-pill-btn" title="QryBase Cloud Sync"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/></svg></span>
+              <span class="wb-pill-btn" title="Toggle Right Inspector"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="15" y1="3" x2="15" y2="21"/></svg></span>
             </div>
           </div>
 
           <div class="wb-body">
-            <div class="wb-rail mono">
-              <div class="wb-rail-item">def</div>
-              <div class="wb-rail-item active">bill</div>
-              <div class="wb-rail-item">ana</div>
-            </div>
-
             <div class="wb-sidebar">
-              <div class="mono" style="font-size:10.5px;color:var(--qb-muted);margin-bottom:8px;display:flex;justify-content:space-between;">
-                <strong style="color:var(--qb-text-strong);">Tables</strong>
-                <span>Queries</span>
-                <span>History</span>
+              <div class="wb-sidebar-inner">
+                <div class="wb-seg-tabs">
+                  <span class="wb-seg-tab active">Items</span>
+                  <span class="wb-seg-tab">Queries</span>
+                  <span class="wb-seg-tab">History</span>
+                </div>
+                <div class="wb-search">
+                  <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                  <span>Search for item...</span>
+                </div>
+                <div class="wb-section-lbl">
+                  <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><polyline points="9 18 15 12 9 6"/></svg>
+                  <span>Functions</span>
+                </div>
+                <div class="wb-section-lbl">
+                  <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
+                  <span>Tables</span>
+                </div>
+                <div class="wb-tree-row active-prod" data-table="users"><span>users</span><span class="mono" style="font-size:10px;opacity:0.85;">6</span></div>
+                <div class="wb-tree-row" data-table="orders"><span>orders</span><span class="mono" style="font-size:10px;color:var(--qb-muted);">3</span></div>
+                <div class="wb-col-row mono"><span style="display:inline-flex;align-items:center;gap:4px;"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="#D97706" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7.5" cy="15.5" r="4.5"/><path d="M21 2l-9.6 9.6"/><path d="M15.5 7.5l3 3L22 7l-3-3"/></svg>id</span><span>uuid</span></div>
+                <div class="wb-col-row mono"><span>status</span><span>text</span></div>
+                <div class="wb-col-row mono"><span>total_cents</span><span>int</span></div>
+                <div class="wb-tree-row" data-table="invoices"><span>invoices</span><span class="mono" style="font-size:10px;color:var(--qb-muted);">2</span></div>
+                <div class="wb-tree-row" data-table="audit_logs"><span>audit_logs</span><span class="mono" style="font-size:10px;color:var(--qb-muted);">2</span></div>
               </div>
-              <div class="wb-tree-row active-prod" data-table="users"><span>users</span><span class="mono" style="font-size:10px;opacity:0.85;">6</span></div>
-              <div class="wb-tree-row" data-table="orders"><span>orders</span><span class="mono" style="font-size:10px;color:var(--qb-muted);">3</span></div>
-              <div class="wb-col-row mono"><span style="display:inline-flex;align-items:center;gap:4px;"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="#D97706" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7.5" cy="15.5" r="4.5"/><path d="M21 2l-9.6 9.6"/><path d="M15.5 7.5l3 3L22 7l-3-3"/></svg>id</span><span>uuid</span></div>
-              <div class="wb-col-row mono"><span>status</span><span>text</span></div>
-              <div class="wb-col-row mono"><span>total_cents</span><span>int</span></div>
-              <div class="wb-tree-row" data-table="invoices"><span>invoices</span><span class="mono" style="font-size:10px;color:var(--qb-muted);">2</span></div>
-              <div class="wb-tree-row" data-table="audit_logs"><span>audit_logs</span><span class="mono" style="font-size:10px;color:var(--qb-muted);">2</span></div>
+              <div class="wb-sidebar-footer mono">
+                <span>+</span>
+                <span>4 tables</span>
+              </div>
             </div>
 
             <div class="wb-center">
               <div class="wb-tabbar">
-                <button id="wb-tab-table" class="wb-tab active" data-wbtab="grid" type="button">users</button>
-                <button class="wb-tab" data-wbtab="sql" type="button">SQL Query</button>
+                <button class="wb-tab active" data-wbtab="sql" type="button">
+                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+                  <span>SQL Query</span>
+                  <span style="opacity:0.55;font-size:10px;">×</span>
+                </button>
+                <button id="wb-tab-table" class="wb-tab" data-wbtab="grid" type="button">
+                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="9" y1="21" x2="9" y2="9"/></svg>
+                  <span id="wb-tab-table-label">users</span>
+                  <span style="opacity:0.55;font-size:10px;">×</span>
+                </button>
               </div>
 
-              <div id="wb-view-grid" class="wb-grid-area">
-                <table class="qb-grid">
+              <div id="wb-view-grid" class="wb-grid-area" style="display:none;">
+                <table id="demo-grid-table" class="qb-grid">
                   <thead>
                     <tr id="demo-grid-head"></tr>
                   </thead>
@@ -119,27 +173,34 @@
                 </table>
               </div>
 
-              <div id="wb-view-sql" style="display:none;flex-direction:column;flex:1;">
+              <div id="wb-view-sql" style="display:flex;flex-direction:column;flex:1;">
                 <div id="demo-ai-bar" class="wb-ai-bar">
-                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#A78BFA" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2z"/></svg>
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#C084FC" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2z"/></svg>
                   <span class="wb-ai-prompt mono">Ask AI (⌘⇧K): &ldquo;Top 10 paid customers in the last 30 days&rdquo;</span>
                   <span class="wb-ai-badge mono">EXPLAIN verified</span>
                   <button id="demo-ai-apply" class="btn btn-sm btn-ai" type="button">Apply SQL</button>
                 </div>
-                <pre id="demo-sql-editor" class="mono" style="margin:0;padding:12px;font-size:12px;background:var(--qb-canvas);color:var(--qb-text);flex:1;overflow:auto;"><span class="sql-cmt">-- Paid customer revenue leaderboard (PostgreSQL)</span>
-<span class="sql-kw">SELECT</span> u.email, <span class="sql-fn">count</span>(o.id) <span class="sql-kw">AS</span> orders, <span class="sql-fn">sum</span>(o.total_cents) <span class="sql-kw">AS</span> revenue
-<span class="sql-kw">FROM</span> users u
-<span class="sql-kw">JOIN</span> orders o <span class="sql-kw">ON</span> o.customer_id = u.id
-<span class="sql-kw">WHERE</span> o.status = <span class="sql-str">'paid'</span>
-<span class="sql-kw">GROUP BY</span> u.email
-<span class="sql-kw">ORDER BY</span> revenue <span class="sql-kw">DESC</span>
-<span class="sql-kw">LIMIT</span> <span class="sql-num">25</span>;</pre>
-                <div style="display:flex;justify-content:space-between;align-items:center;padding:5px 10px;background:var(--qb-toolbar);border-top:1px solid var(--qb-border);border-bottom:1px solid var(--qb-border);font-size:11px;gap:8px;flex-wrap:wrap;">
-                  <span id="demo-sql-status" class="mono" style="color:var(--qb-muted);">3 rows · 1.2 ms · Multi-dialect highlighting</span>
-                  <div style="display:flex;gap:6px;">
+                <div class="wb-sql-editor mono">
+                  <div id="demo-sql-gutter" class="wb-sql-gutter">1<br>2<br>3<br>4<br>5<br>6<br>7<br>8</div>
+                  <pre id="demo-sql-editor" class="wb-sql-code"><span class="sql-cmt">-- Paid customer revenue leaderboard (PostgreSQL)</span>
+<span class="sql-kw">SELECT</span> <span class="sql-tbl">u</span><span class="sql-pnc">.</span><span class="sql-col">email</span><span class="sql-pnc">,</span> <span class="sql-fn">count</span><span class="sql-pnc">(</span><span class="sql-tbl">o</span><span class="sql-pnc">.</span><span class="sql-col">id</span><span class="sql-pnc">)</span> <span class="sql-kw">AS</span> <span class="sql-col">orders</span><span class="sql-pnc">,</span> <span class="sql-fn">sum</span><span class="sql-pnc">(</span><span class="sql-tbl">o</span><span class="sql-pnc">.</span><span class="sql-col">total_cents</span><span class="sql-pnc">)</span> <span class="sql-kw">AS</span> <span class="sql-col">revenue</span>
+<span class="sql-kw">FROM</span> <span class="sql-tbl">users</span> <span class="sql-tbl">u</span>
+<span class="sql-kw">JOIN</span> <span class="sql-tbl">orders</span> <span class="sql-tbl">o</span> <span class="sql-kw">ON</span> <span class="sql-tbl">o</span><span class="sql-pnc">.</span><span class="sql-col">customer_id</span> <span class="sql-op">=</span> <span class="sql-tbl">u</span><span class="sql-pnc">.</span><span class="sql-col">id</span>
+<span class="sql-kw">WHERE</span> <span class="sql-tbl">o</span><span class="sql-pnc">.</span><span class="sql-col">status</span> <span class="sql-op">=</span> <span class="sql-str">'paid'</span>
+<span class="sql-kw">GROUP BY</span> <span class="sql-tbl">u</span><span class="sql-pnc">.</span><span class="sql-col">email</span>
+<span class="sql-kw">ORDER BY</span> <span class="sql-col">revenue</span> <span class="sql-kw">DESC</span>
+<span class="sql-kw">LIMIT</span> <span class="sql-num">25</span><span class="sql-pnc">;</span></pre>
+                </div>
+                <div class="wb-sql-bar">
+                  <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                    <span id="demo-sql-status" class="mono" style="color:var(--qb-muted);">3 rows · 1.2 ms</span>
+                    <span class="wb-mini-pill mono">Limit 500 ↕</span>
+                    <span class="wb-mini-pill">Export ⌄</span>
+                  </div>
+                  <div style="display:flex;gap:5px;flex-wrap:wrap;">
                     <button id="demo-ai-btn" class="btn btn-sm btn-ai" type="button" title="Toggle Inline AI SQL Composer"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2z"/></svg>AI ⌘⇧K</button>
-                    <button id="demo-beautify" class="btn btn-sm" type="button">Format</button>
-                    <button id="demo-run-sql" class="btn btn-sm btn-primary" type="button">Run ⌘↩</button>
+                    <button id="demo-beautify" class="btn btn-sm" type="button">Beautify ⌘I</button>
+                    <button id="demo-run-sql" class="btn btn-sm btn-primary" type="button">Run Current ⌘↩</button>
                   </div>
                 </div>
                 <div style="overflow:auto;">
@@ -155,16 +216,22 @@
               </div>
 
               <div class="wb-footer mono">
-                <div><strong>Data</strong> &nbsp; Structure &nbsp; Index</div>
+                <div><strong>Data</strong> &nbsp; Structure &nbsp; Index &nbsp; + Row</div>
                 <div id="demo-footer-status">2 unsaved edits · ⌘S to save</div>
               </div>
             </div>
 
             <div class="wb-inspector">
-              <div class="mono" style="font-size:10.5px;color:var(--qb-muted);margin-bottom:8px;">
-                <strong style="color:var(--qb-text-strong);">Details</strong>
+              <div class="wb-seg-tabs">
+                <span class="wb-seg-tab active">Details</span>
+                <span class="wb-seg-tab">Assistant</span>
+              </div>
+              <div class="wb-search">
+                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                <span>Search for field...</span>
               </div>
               <div class="wb-field"><div class="wb-field-label mono">table</div><div id="insp-table" class="wb-field-val mono">users</div></div>
+              <div class="wb-field"><div class="wb-field-label mono">engine</div><div class="wb-field-val mono">PostgreSQL 17.9</div></div>
               <div class="wb-field"><div class="wb-field-label mono">rows</div><div class="wb-field-val mono">5</div></div>
               <div class="wb-field"><div class="wb-field-label mono">status</div><div class="wb-field-val mono">active</div></div>
             </div>
@@ -176,7 +243,7 @@
             <strong style="font-size:13px;">Pending Changes (Preview Before Saving)</strong>
             <button id="demo-close-preview" class="btn btn-sm" type="button">Close</button>
           </div>
-          <pre class="code-box mono">BEGIN;
+          <pre id="demo-preview-sql-code" class="code-box mono">BEGIN;
 UPDATE "users" SET "role" = 'principal' WHERE "id" = '019ae6e3-4f90';
 INSERT INTO "users" ("id", "name", "role", "email", "status") VALUES ('019ae6e7-2c10', 'Ari Patel', 'member', 'ari@pixelhaven.dev', 'active');
 COMMIT;</pre>
@@ -331,6 +398,6 @@ COMMIT;</pre>
     </div>
   </footer>
 
-  <script src="/site.js?v=13"></script>
+  <script src="/site.js?v=14"></script>
 </body>
 </html>

@@ -336,8 +336,31 @@ struct WorkspaceView: View {
                     }
                 }
 
-                // Pill Group 5: Cloud/Self-Host & Right Inspector Toggle
+                // Pill Group 5: Updates (when checking/available), Cloud/Self-Host & Right Inspector Toggle
                 toolbarPillGroup {
+                    if state.isCheckingForUpdates {
+                        Button {
+                            state.showUpdateModal = true
+                        } label: {
+                            ProgressView()
+                                .controlSize(.mini)
+                                .scaleEffect(0.8)
+                                .frame(width: 24, height: 24)
+                        }
+                        .buttonStyle(.plain)
+                        .help("Checking for updates…")
+                    } else if let upd = state.availableUpdate {
+                        Button {
+                            state.showUpdateModal = true
+                        } label: {
+                            Image(systemName: "arrow.down.circle.fill")
+                                .font(.system(size: 12.5))
+                                .foregroundStyle(QryBasePalette.brandEmerald)
+                                .frame(width: 24, height: 24)
+                        }
+                        .buttonStyle(.plain)
+                        .help("QryBase v\(upd.latest_version) update available — click to install")
+                    }
                     toolbarIcon("cloud", help: "QryBase Cloud / Self-Host Server") {
                         state.showSelfHostModal = true
                     }

@@ -279,13 +279,32 @@
   function renderDemoWorkbench() {
     if (!banner || !gridBody) return;
     const meta = envMeta[currentEnv];
+    const wbFrame = document.getElementById("wb-frame");
+    const safeShield = document.getElementById("wb-safe-shield");
+    const commitBtn = document.getElementById("wb-toolbar-commit");
+    const tabTableLabel = document.getElementById("wb-tab-table-label");
+    const accentCls = currentEnv === "production" ? "accent-prod" : currentEnv === "staging" ? "accent-stg" : "accent-local";
+
+    if (wbFrame) {
+      wbFrame.className = `wb-frame ${meta.bannerClass}`;
+    }
+    if (safeShield) {
+      safeShield.className = `wb-pill-btn ${accentCls}`;
+    }
+    if (commitBtn) {
+      commitBtn.className = `wb-pill-btn ${accentCls} mono`;
+    }
     banner.className = `wb-banner ${meta.bannerClass} mono`;
-    banner.textContent = `${meta.label} | Pg : TLSv1.3 : ${meta.conn} : billing : ${currentTable}`;
+    banner.textContent = `${meta.label}  |  PostgreSQL 17.9 : TLS : ${meta.conn} : billing`;
     if (safePill) {
       safePill.className = meta.safeBadgeClass;
       safePill.textContent = meta.safeText;
     }
-    if (tabTableBtn) tabTableBtn.textContent = `${currentTable} ×`;
+    if (tabTableLabel) {
+      tabTableLabel.textContent = currentTable;
+    } else if (tabTableBtn) {
+      tabTableBtn.textContent = `${currentTable} ×`;
+    }
     if (inspTable) inspTable.textContent = currentTable;
 
     document.querySelectorAll(".wb-tree-row").forEach((el) => {
@@ -369,8 +388,9 @@
     btn.addEventListener("click", () => switchWbTab(btn.dataset.wbtab));
   });
 
-  // Wire interactive SQL tab buttons (Syntax Highlighting, AI Composer, Format & Run Current)
+  // Wire interactive SQL tab buttons (Vivid Syntax Highlighting, Line Gutter, AI Composer, Beautify & Run Current)
   const demoSqlEditor = document.getElementById("demo-sql-editor");
+  const demoSqlGutter = document.getElementById("demo-sql-gutter");
   const demoBeautifyBtn = document.getElementById("demo-beautify");
   const demoRunBtn = document.getElementById("demo-run-sql");
   const demoAiBtn = document.getElementById("demo-ai-btn");
@@ -378,25 +398,42 @@
   const demoAiApplyBtn = document.getElementById("demo-ai-apply");
   const demoSqlStatus = document.getElementById("demo-sql-status");
 
+  const SQL_TABLES = new Set(["users", "orders", "invoices", "audit_logs", "u", "o"]);
+
   function highlightSqlHtml(sql) {
     const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-    const tokenRe = /(--[^\n]*)|('(?:''|[^'])*')|\b(SELECT|FROM|JOIN|LEFT|RIGHT|INNER|ON|WHERE|AND|OR|GROUP|BY|ORDER|DESC|ASC|AS|LIMIT|INTERVAL|HAVING|BEGIN|COMMIT|UPDATE|SET|INSERT|INTO|VALUES|WITH|OVER|PARTITION)\b|\b(count|sum|coalesce|now|date_trunc|rank)\b(?=\s*\()|\b(\d+(?:\.\d+)?)\b/gi;
+    const tokenRe = /(--[^\n]*)|('(?:''|[^'])*')|("(?:""|[^"])*")|\b(SELECT|FROM|JOIN|LEFT|RIGHT|INNER|ON|WHERE|AND|OR|GROUP\s+BY|ORDER\s+BY|DESC|ASC|AS|LIMIT|INTERVAL|HAVING|BEGIN|COMMIT|UPDATE|SET|INSERT|INTO|VALUES|WITH|OVER|PARTITION)\b|\b(count|sum|coalesce|now|date_trunc|rank)\b(?=\s*\()|\b(\d+(?:\.\d+)?)\b|(>=|<=|<>|!=|[=+\-*/<>])|([.,;()])|\b([A-Za-z_][A-Za-z0-9_]*)\b/gi;
     let out = "";
     let last = 0;
     let m;
     while ((m = tokenRe.exec(sql)) !== null) {
       if (m.index > last) out += esc(sql.slice(last, m.index));
-      const [full, cmt, str, kw, fn, num] = m;
+      const [full, cmt, str, qident, kw, fn, num, op, pnc, ident] = m;
       if (cmt) out += `<span class="sql-cmt">${esc(cmt)}</span>`;
       else if (str) out += `<span class="sql-str">${esc(str)}</span>`;
+      else if (qident) out += `<span class="sql-tbl">${esc(qident)}</span>`;
       else if (kw) out += `<span class="sql-kw">${esc(kw)}</span>`;
       else if (fn) out += `<span class="sql-fn">${esc(fn)}</span>`;
       else if (num) out += `<span class="sql-num">${esc(num)}</span>`;
-      else out += esc(full);
+      else if (op) out += `<span class="sql-op">${esc(op)}</span>`;
+      else if (pnc) out += `<span class="sql-pnc">${esc(pnc)}</span>`;
+      else if (ident) {
+        const cls = SQL_TABLES.has(ident.toLowerCase()) ? "sql-tbl" : "sql-col";
+        out += `<span class="${cls}">${esc(ident)}</span>`;
+      } else out += esc(full);
       last = tokenRe.lastIndex;
     }
     if (last < sql.length) out += esc(sql.slice(last));
     return out;
+  }
+
+  function renderHighlightedSql(sql) {
+    if (!demoSqlEditor) return;
+    demoSqlEditor.innerHTML = highlightSqlHtml(sql);
+    if (demoSqlGutter) {
+      const lineCount = sql.split("\n").length;
+      demoSqlGutter.innerHTML = Array.from({ length: lineCount }, (_, i) => String(i + 1)).join("<br>");
+    }
   }
 
   const prettyDemoSql = [
@@ -439,8 +476,36 @@
   let demoRunCount = 1;
 
   if (demoSqlEditor) {
-    demoSqlEditor.innerHTML = highlightSqlHtml(compactDemoSql);
+    renderHighlightedSql(compactDemoSql);
   }
+
+  const previewSqlCode = document.getElementById("demo-preview-sql-code");
+  if (previewSqlCode) {
+    previewSqlCode.innerHTML = highlightSqlHtml(previewSqlCode.textContent || "");
+  }
+
+  // Wire authentic macOS workbench toolbar pill buttons
+  const wbToolbarSql = document.getElementById("wb-toolbar-sql");
+  if (wbToolbarSql) {
+    wbToolbarSql.addEventListener("click", () => switchWbTab("sql"));
+  }
+  const wbToolbarTheme = document.getElementById("wb-toolbar-theme");
+  if (wbToolbarTheme) {
+    wbToolbarTheme.addEventListener("click", () => {
+      const next = document.documentElement.getAttribute("data-theme") === "light" ? "dark" : "light";
+      applyTheme(next);
+    });
+  }
+  const wbToolbarPreview = document.getElementById("wb-toolbar-preview");
+  const wbToolbarCommit = document.getElementById("wb-toolbar-commit");
+  [wbToolbarPreview, wbToolbarCommit].forEach((b) => {
+    if (b) {
+      b.addEventListener("click", () => {
+        const box = document.getElementById("demo-sql-preview-box");
+        if (box) box.style.display = box.style.display === "none" ? "block" : "none";
+      });
+    }
+  });
 
   if (demoAiBtn && demoAiBar) {
     demoAiBtn.addEventListener("click", () => {
@@ -451,7 +516,7 @@
 
   if (demoAiApplyBtn && demoSqlEditor) {
     demoAiApplyBtn.addEventListener("click", () => {
-      demoSqlEditor.innerHTML = highlightSqlHtml(aiGeneratedDemoSql);
+      renderHighlightedSql(aiGeneratedDemoSql);
       if (demoAiBar) demoAiBar.style.display = "none";
       if (demoSqlStatus) {
         demoSqlStatus.textContent = "Applied AI query · EXPLAIN verified (PostgreSQL)";
@@ -462,7 +527,7 @@
   if (demoBeautifyBtn && demoSqlEditor) {
     demoBeautifyBtn.addEventListener("click", () => {
       demoSqlPretty = !demoSqlPretty;
-      demoSqlEditor.innerHTML = highlightSqlHtml(demoSqlPretty ? prettyDemoSql : compactDemoSql);
+      renderHighlightedSql(demoSqlPretty ? prettyDemoSql : compactDemoSql);
       if (demoSqlStatus) {
         demoSqlStatus.textContent = demoSqlPretty
           ? "Formatted via qb-sql · Safe Mode active"

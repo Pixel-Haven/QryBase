@@ -134,6 +134,8 @@
                 <Button Content="Structure" Click="OnStructureModeClick" Padding="8,2" FontSize="11" />
                 <Button Content="Index" Click="OnIndexModeClick" Padding="8,2" FontSize="11" />
                 <Button x:Name="AddRowButton" Content="+ Row" Click="OnStageInsertClick" Padding="8,2" FontSize="11" />
+                <ProgressRing x:Name="UpdateProgressRing" Width="13" Height="13" IsActive="False" Visibility="Collapsed" Margin="6,0,0,0" />
+                <Button x:Name="UpdateCheckButton" Content="Check Updates" Click="OnCheckUpdatesClick" Padding="8,2" FontSize="11" />
             </StackPanel>
             <TextBlock x:Name="FooterStatus"
                        Grid.Column="1"

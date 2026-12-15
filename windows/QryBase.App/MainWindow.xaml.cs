@@ -2,6 +2,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using QryBase.App.Interop;
 using System.Buffers;
+using System.Net.Http;
 using System.Text;
 using System.Text.Json;
 using Windows.Security.Credentials.UI;
@@ -39,6 +40,8 @@ public sealed partial class MainWindow : Window
     private long _ledgerRevision;
     private int _nextRowSeq = 1;
     private bool _rebuildingSidebar;
+    private bool _checkingUpdates;
+    private static readonly HttpClient UpdateHttp = new() { Timeout = TimeSpan.FromSeconds(8) };
     private const string ActiveSafeMode = "alert";
 
     public MainWindow()
@@ -47,6 +50,10 @@ public sealed partial class MainWindow : Window
         Closed += OnWindowClosed;
         RootGrid.Loaded += OnRootGridLoaded;
         _ = InitializeSessionAsync();
+        if (Environment.GetEnvironmentVariable("QRYBASE_DISABLE_UPDATE_CHECK") != "1")
+        {
+            _ = CheckForUpdatesAsync();
+        }
     }
 
     private async void OnRootGridLoaded(object sender, RoutedEventArgs e)
@@ -1194,6 +1201,61 @@ public sealed partial class MainWindow : Window
         catch (Exception ex)
         {
             if (!_closed) FooterStatus.Text = $"Commit failed: {ex.Message}";
+        }
+    }
+
+    private async void OnCheckUpdatesClick(object sender, RoutedEventArgs e)
+    {
+        await CheckForUpdatesAsync();
+    }
+
+    private async Task CheckForUpdatesAsync()
+    {
+        if (_checkingUpdates || _closed) return;
+        _checkingUpdates = true;
+        UpdateProgressRing.Visibility = Visibility.Visible;
+        UpdateProgressRing.IsActive = true;
+        UpdateCheckButton.IsEnabled = false;
+        UpdateCheckButton.Content = "Checking for updates…";
+        FooterStatus.Text = "Checking for updates…";
+
+        try
+        {
+            var origin = (Environment.GetEnvironmentVariable("QRYBASE_CLOUD_ORIGIN") ?? "https://api.qrybase.dev").Trim().TrimEnd('/');
+            var url = $"{origin}/v2/updates/latest?platform=windows&arch=x86_64&current_version=0.1.0&current_build=8";
+            var json = await UpdateHttp.GetStringAsync(url);
+            if (_closed) return;
+            using var doc = JsonDocument.Parse(json);
+            var available = doc.RootElement.TryGetProperty("update_available", out var prop) && prop.ValueKind == JsonValueKind.True;
+            var latest = doc.RootElement.TryGetProperty("latest_version", out var ver) ? ver.GetString() : "latest";
+            if (available)
+            {
+                UpdateCheckButton.Content = $"Update v{latest} ready";
+                FooterStatus.Text = $"QryBase v{latest} available — download at qrybase.dev";
+            }
+            else
+            {
+                UpdateCheckButton.Content = "Check Updates";
+                FooterStatus.Text = "Up to date (v0.1.0)";
+            }
+        }
+        catch (Exception ex)
+        {
+            if (!_closed)
+            {
+                UpdateCheckButton.Content = "Check Updates";
+                FooterStatus.Text = $"Update check failed: {ex.Message}";
+            }
+        }
+        finally
+        {
+            _checkingUpdates = false;
+            if (!_closed)
+            {
+                UpdateProgressRing.IsActive = false;
+                UpdateProgressRing.Visibility = Visibility.Collapsed;
+                UpdateCheckButton.IsEnabled = true;
+            }
         }
     }
 }

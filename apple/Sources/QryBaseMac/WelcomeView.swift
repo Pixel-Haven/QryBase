@@ -50,7 +50,26 @@ struct WelcomeView: View {
                     .font(.system(size: 11))
                     .foregroundStyle(t.muted)
 
-                if let upd = state.availableUpdate {
+                if state.isCheckingForUpdates {
+                    Button {
+                        state.showUpdateModal = true
+                    } label: {
+                        HStack(spacing: 6) {
+                            ProgressView()
+                                .controlSize(.mini)
+                            Text("Checking for updates…")
+                                .font(.system(size: 11, weight: .medium))
+                        }
+                        .foregroundStyle(t.muted)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 3)
+                        .background(t.panel)
+                        .overlay(Capsule().stroke(t.border, lineWidth: 1))
+                        .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Checking \(state.cloudOrigin) for software updates…")
+                } else if let upd = state.availableUpdate {
                     Button {
                         state.showUpdateModal = true
                     } label: {
@@ -96,12 +115,19 @@ struct WelcomeView: View {
                     Button {
                         state.showUpdateModal = true
                     } label: {
-                        Image(systemName: "arrow.down.circle")
-                            .font(.system(size: 11))
-                            .foregroundStyle(state.availableUpdate != nil ? QryBasePalette.brandEmerald : t.muted)
+                        if state.isCheckingForUpdates {
+                            ProgressView()
+                                .controlSize(.mini)
+                                .scaleEffect(0.75)
+                                .frame(width: 12, height: 12)
+                        } else {
+                            Image(systemName: "arrow.down.circle")
+                                .font(.system(size: 11))
+                                .foregroundStyle(state.availableUpdate != nil ? QryBasePalette.brandEmerald : t.muted)
+                        }
                     }
                     .buttonStyle(.plain)
-                    .help("Check for Software Updates")
+                    .help(state.isCheckingForUpdates ? "Checking for updates…" : "Check for Software Updates")
                     Button {
                         state.isDarkMode.toggle()
                     } label: {

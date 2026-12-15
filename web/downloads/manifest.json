@@ -1,9 +1,9 @@
 {
   "version": "0.1.0",
-  "build_number": 7,
-  "commit": "a1a3825",
-  "built_at": "2026-12-14T11:39:57Z",
-  "release_notes": "Inline SQL AI Query Composer (\u2318\u21e7K) with selection-context subquery editing, live database EXPLAIN verification + auto-repair, comprehensive dialect system prompt, and zero-config Free Daily Cloudflare Workers AI fallback.",
+  "build_number": 8,
+  "commit": "8e82bf0",
+  "built_at": "2026-12-15T08:40:24Z",
+  "release_notes": "Visible 'Checking for updates\u2026' progress indicators across Welcome, Workspace toolbar, and Update sheet (plus Inline SQL AI Composer \u2318\u21e7K, EXPLAIN verification, and Developer ID signing).",
   "checksums_url": "downloads/SHA256SUMS.txt",
   "artifacts": [
     {
@@ -35,9 +35,9 @@
       "arch": "arm64",
       "kind": "desktop",
       "label": "macOS 14+ Apple Silicon Installer (.dmg)",
-      "size_bytes": 10586117,
+      "size_bytes": 10593776,
       "size_human": "10.1 MB",
-      "sha256": "0c87e161cdb5c4fa85ccbba8ce0fa45236eb317bed4b153c424a273fbac883f5"
+      "sha256": "dd22bf51df33d0c45207a238bd22c3cf928fe9985100f7bbab98a3902c067767"
     },
     {
       "filename": "QryBase-0.1.0-macos-arm64.zip",
@@ -46,9 +46,9 @@
       "arch": "arm64",
       "kind": "desktop",
       "label": "macOS 14+ Apple Silicon App Archive (.zip)",
-      "size_bytes": 9444475,
+      "size_bytes": 9463483,
       "size_human": "9.0 MB",
-      "sha256": "5881c69600ae820e2c371ad1dacda4984ce43e38ae36f9a3617bc7bcf5e5eb35"
+      "sha256": "89507dd0d33552e39d9d2b693d6413aed3e836580174af63d239c681c6e50b01"
     },
     {
       "filename": "qrybase-cli-0.1.0-linux-amd64.tar.gz",

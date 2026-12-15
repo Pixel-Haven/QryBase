@@ -6,7 +6,7 @@
 use gtk4::prelude::*;
 use gtk4::{
     Box as GtkBox, Button, CssProvider, Label, ListBox, Orientation, Paned, PropagationPhase,
-    ScrolledWindow, SearchEntry, TextView,
+    ScrolledWindow, SearchEntry, Spinner, TextView,
 };
 use libadwaita as adw;
 use libadwaita::prelude::{AdwDialogExt, AlertDialogExt};
@@ -313,6 +313,10 @@ fn build_workspace_window(app: &adw::Application, open_dialogs: Rc<Cell<u32>>) {
     let struct_mode_btn = Button::with_label("Structure");
     let index_mode_btn = Button::with_label("Index");
     let add_row_btn = Button::with_label("+ Row");
+    let update_spinner = Spinner::new();
+    update_spinner.set_visible(false);
+    let update_btn = Button::with_label("Check Updates");
+    update_btn.set_tooltip_text(Some("Check your QryBase server for updates"));
     let footer_status = Label::new(Some("Ready · qrybase-core"));
     footer_status.set_hexpand(true);
     footer_status.set_xalign(1.0);
@@ -320,6 +324,8 @@ fn build_workspace_window(app: &adw::Application, open_dialogs: Rc<Cell<u32>>) {
     footer.append(&struct_mode_btn);
     footer.append(&index_mode_btn);
     footer.append(&add_row_btn);
+    footer.append(&update_spinner);
+    footer.append(&update_btn);
     footer.append(&footer_status);
     root.append(&footer);
 
@@ -1158,6 +1164,114 @@ fn build_workspace_window(app: &adw::Application, open_dialogs: Rc<Cell<u32>>) {
             gtk4::glib::Propagation::Proceed
         });
     }
+    // Background update checker with visible "Checking for updates…" spinner indicator.
+    let checking_updates = Rc::new(Cell::new(false));
+    let trigger_update_check = {
+        let update_spinner = update_spinner.clone();
+        let update_btn = update_btn.clone();
+        let footer_status = footer_status.clone();
+        let checking_updates = Rc::clone(&checking_updates);
+        move || {
+            if checking_updates.get() {
+                return;
+            }
+            checking_updates.set(true);
+            update_spinner.set_visible(true);
+            update_spinner.start();
+            update_btn.set_label("Checking for updates…");
+            update_btn.set_sensitive(false);
+            footer_status.set_text("Checking for updates…");
+
+            let origin = std::env::var("QRYBASE_CLOUD_ORIGIN")
+                .ok()
+                .map(|s| s.trim().trim_end_matches('/').to_owned())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "https://api.qrybase.dev".to_owned());
+            let arch = match std::env::consts::ARCH {
+                "aarch64" => "arm64",
+                _ => "amd64",
+            };
+            let version = env!("CARGO_PKG_VERSION");
+            let url = format!(
+                "{origin}/v2/updates/latest?platform=linux&arch={arch}&current_version={version}&current_build=8"
+            );
+
+            let (tx, rx) = std::sync::mpsc::channel::<Result<String, String>>();
+            std::thread::spawn(move || {
+                let out = std::process::Command::new("curl")
+                    .args(["-fsSL", "--max-time", "8", &url])
+                    .output();
+                let res = match out {
+                    Ok(o) if o.status.success() => {
+                        Ok(String::from_utf8_lossy(&o.stdout).into_owned())
+                    }
+                    Ok(o) => Err(format!(
+                        "Update check failed (status {})",
+                        o.status.code().unwrap_or(-1)
+                    )),
+                    Err(e) => Err(format!("Update check unavailable: {e}")),
+                };
+                let _ = tx.send(res);
+            });
+
+            let update_spinner = update_spinner.clone();
+            let update_btn = update_btn.clone();
+            let footer_status = footer_status.clone();
+            let checking_updates = Rc::clone(&checking_updates);
+            gtk4::glib::timeout_add_local(std::time::Duration::from_millis(120), move || match rx
+                .try_recv()
+            {
+                Ok(result) => {
+                    checking_updates.set(false);
+                    update_spinner.stop();
+                    update_spinner.set_visible(false);
+                    update_btn.set_sensitive(true);
+                    match result {
+                        Ok(body) => {
+                            let has_update = body.contains("\"update_available\":true");
+                            if has_update {
+                                update_btn.set_label("Update Ready");
+                                footer_status.set_text(
+                                    "New QryBase update available — download at qrybase.dev",
+                                );
+                            } else {
+                                update_btn.set_label("Check Updates");
+                                footer_status.set_text(&format!(
+                                    "Up to date (v{})",
+                                    env!("CARGO_PKG_VERSION")
+                                ));
+                            }
+                        }
+                        Err(err) => {
+                            update_btn.set_label("Check Updates");
+                            footer_status.set_text(&err);
+                        }
+                    }
+                    gtk4::glib::ControlFlow::Break
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => gtk4::glib::ControlFlow::Continue,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    checking_updates.set(false);
+                    update_spinner.stop();
+                    update_spinner.set_visible(false);
+                    update_btn.set_sensitive(true);
+                    update_btn.set_label("Check Updates");
+                    gtk4::glib::ControlFlow::Break
+                }
+            });
+        }
+    };
+    {
+        let trigger = trigger_update_check.clone();
+        update_btn.connect_clicked(move |_| trigger());
+    }
+    if std::env::var("QRYBASE_DISABLE_UPDATE_CHECK").as_deref() != Ok("1") {
+        let trigger = trigger_update_check.clone();
+        gtk4::glib::timeout_add_local_once(std::time::Duration::from_millis(800), move || {
+            trigger();
+        });
+    }
+
     window.add_controller(key_ctrl);
     window.present();
 }
