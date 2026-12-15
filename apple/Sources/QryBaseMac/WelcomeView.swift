@@ -145,10 +145,11 @@ struct WelcomeView: View {
                     Button {
                         state.showImportModal = true
                     } label: {
-                        Label("Import from TablePlus", systemImage: "square.and.arrow.down")
+                        Label("Import Connections", systemImage: "square.and.arrow.down")
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(NeutralOutlineButtonStyle(theme: t))
+                    .help("Import from TablePlus, Redpanda, Lenses.io, Kafka .properties, or URL")
 
                     Button {
                         performBackupDatabase()

@@ -6,7 +6,7 @@ use qb_driver_kafka::{KafkaDriver, sasl::SaslMechanism};
 use qb_driver_postgres::PostgresDriver;
 use qb_driver_sqlite::SqliteDriver;
 use qb_export::{ExportFormat, export_result_set};
-use qb_foreign_import::{import_connection_url, import_tableplus_plist_xml};
+use qb_foreign_import::{import_connection_url, import_kafka_config, import_tableplus_plist_xml};
 use qb_mcp::{JsonRpcError, JsonRpcResponse, handle_mcp_json_value};
 use qb_sql::{
     SqlDialect, StatementSafetyClass, beautify_sql, evaluate_kafka_safe_mode, evaluate_safe_mode,
@@ -39,6 +39,7 @@ fn main() -> ExitCode {
         }
         "beautify" => run_beautify(&args[2..]),
         "import-tableplus" => run_import_tableplus(&args[2..]),
+        "import-kafka" => run_import_kafka(&args[2..]),
         "introspect" => run_introspect(&args[2..]),
         "query" => run_query(&args[2..]),
         "mcp" => run_mcp_stdio(&args[2..]),
@@ -148,6 +149,61 @@ fn run_import_tableplus(args: &[String]) -> ExitCode {
     let path = &args[0];
     match std::fs::read_to_string(path).map_err(|e| e.to_string()) {
         Ok(xml) => match import_tableplus_plist_xml(&xml) {
+            Ok(conns) => {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&conns).unwrap_or_default()
+                );
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("import error: {e}");
+                ExitCode::FAILURE
+            }
+        },
+        Err(e) => {
+            eprintln!("read error: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run_import_kafka(args: &[String]) -> ExitCode {
+    let mut format = "auto".to_owned();
+    let mut file_path: Option<&str> = None;
+    let mut i = 0usize;
+    while i < args.len() {
+        if args[i] == "--format" {
+            let Some(val) = args.get(i + 1) else {
+                eprintln!("--format requires auto|redpanda|lenses|properties");
+                return ExitCode::from(2);
+            };
+            format = val.clone();
+            i += 2;
+            continue;
+        }
+        if args[i].starts_with('-') {
+            eprintln!("unknown flag for import-kafka: {}", args[i]);
+            return ExitCode::from(2);
+        }
+        if file_path.is_none() {
+            file_path = Some(args[i].as_str());
+        } else {
+            eprintln!(
+                "usage: qrybase import-kafka <config-file> [--format auto|redpanda|lenses|properties]"
+            );
+            return ExitCode::from(2);
+        }
+        i += 1;
+    }
+    let Some(path) = file_path else {
+        eprintln!(
+            "usage: qrybase import-kafka <config-file> [--format auto|redpanda|lenses|properties]"
+        );
+        return ExitCode::from(2);
+    };
+    match std::fs::read_to_string(path).map_err(|e| e.to_string()) {
+        Ok(raw) => match import_kafka_config(&raw, &format, None) {
             Ok(conns) => {
                 println!(
                     "{}",
@@ -851,6 +907,7 @@ fn print_usage() {
     println!("  introspect <sqlite-file|postgres://...|kafka://...> [--schema public]");
     println!("  beautify [<sql>|'-'] [--dialect postgres|sqlite|mysql|duckdb|mssql|clickhouse]");
     println!("  import-tableplus <Connections.plist>");
+    println!("  import-kafka <file> [--format auto|redpanda|lenses|properties]");
     println!("  mcp <sqlite-file|:memory:>");
     println!("  version");
 }

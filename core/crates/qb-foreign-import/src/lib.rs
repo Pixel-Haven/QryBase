@@ -11,6 +11,9 @@ use qb_core::{
 };
 use uuid::Uuid;
 
+pub mod kafka_import;
+pub use kafka_import::{ImportedKafkaConnection, import_kafka_config};
+
 /// Parse a connection URI (`postgres://`, `mysql://`, `sqlite://`, `redis://`, `mongodb://`, `clickhouse://`, `mssql://`).
 pub fn import_connection_url(raw: &str, name: Option<&str>) -> QbResult<ConnectionConfig> {
     let trimmed = raw.trim();

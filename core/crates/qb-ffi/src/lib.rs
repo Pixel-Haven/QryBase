@@ -16,7 +16,7 @@ use qb_driver_postgres::PostgresDriver;
 use qb_driver_redis::{RedisDriver, RespValue};
 use qb_driver_sqlite::SqliteDriver;
 use qb_export::{ExportFormat, export_result_set};
-use qb_foreign_import::{import_connection_url, import_tableplus_plist_xml};
+use qb_foreign_import::{import_connection_url, import_kafka_config, import_tableplus_plist_xml};
 use qb_session::{
     CommitTarget, FilterRule, PendingChangeLedger, PrimaryKeyRef, TableBrowseQuery,
     try_build_table_browse_query,
@@ -2486,6 +2486,30 @@ pub unsafe extern "C" fn qb_import_connection_url_json(
         };
         match import_connection_url(&c_str_to_rust(url), opt) {
             Ok(conn) => json_ok(&conn),
+            Err(e) => json_err("import_failed", e.message()),
+        }
+    })
+}
+
+/// # Safety
+/// Every non-null `*const c_char` argument must point to a valid NUL-terminated C string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn qb_import_kafka_config_json(
+    raw_content: *const c_char,
+    format_hint: *const c_char,
+    default_name: *const c_char,
+) -> *mut c_char {
+    ffi_guard_ptr(|| {
+        let raw = c_str_to_rust(raw_content);
+        let hint = c_str_to_rust(format_hint);
+        let n = c_str_to_rust(default_name);
+        let name_opt = if n.trim().is_empty() {
+            None
+        } else {
+            Some(n.as_str())
+        };
+        match import_kafka_config(&raw, &hint, name_opt) {
+            Ok(conns) => json_ok(&conns),
             Err(e) => json_err("import_failed", e.message()),
         }
     })

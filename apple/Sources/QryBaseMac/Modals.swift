@@ -118,84 +118,110 @@ struct SelfHostServerSheet: View {
 }
 
 struct ImportConnectionsSheet: View {
+    private enum ImportSourceTab: String, CaseIterable, Identifiable {
+        case url = "URL"
+        case tablePlus = "TablePlus"
+        case redpanda = "Redpanda"
+        case lenses = "Lenses.io"
+        case properties = "Kafka .properties"
+
+        var id: String { rawValue }
+    }
+
     @ObservedObject var state: QryBaseAppState
+    @State private var activeTab: ImportSourceTab = .redpanda
     @State private var urlInput: String = ""
     @State private var customName: String = ""
     @State private var plistXML: String = ""
+    @State private var redpandaConfig: String = ""
+    @State private var lensesConfig: String = ""
+    @State private var propertiesConfig: String = ""
     @State private var feedback: String = ""
     @State private var isError: Bool = false
 
     private var t: QryBaseTheme { state.theme }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Import Connections (TablePlus / Database URL)")
-                .font(.headline)
-                .foregroundStyle(t.text)
-
-            Text("Passwords and SSH private keys are never written into plaintext JSON.")
-                .font(.system(size: 11.5))
-                .foregroundStyle(t.muted)
-
-            // 1. Direct URL import
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Import by Connection URL (postgres://, sqlite://, redis://)")
-                    .font(.system(size: 12, weight: .semibold))
+        VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Import Connections")
+                    .font(.headline)
                     .foregroundStyle(t.text)
-                HStack(spacing: 8) {
-                    TextField("postgres://user@127.0.0.1:5432/billing", text: $urlInput)
-                        .textFieldStyle(.roundedBorder)
-                    TextField("Name (optional)", text: $customName)
-                        .textFieldStyle(.roundedBorder)
-                        .frame(width: 140)
-                    Button("Add URL") {
-                        do {
-                            try state.importURLString(urlInput, name: customName)
-                            feedback = "Imported URL cleanly."
-                            isError = false
-                            urlInput = ""
-                            customName = ""
-                        } catch {
-                            feedback = error.localizedDescription
-                            isError = true
-                        }
-                    }
-                    .buttonStyle(NeutralOutlineButtonStyle(theme: t))
-                }
+                Text("Import from Redpanda, Lenses.io, Kafka client.properties, TablePlus, or a database URL. Passwords are never written to plaintext JSON.")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(t.muted)
             }
 
-            Divider()
+            HStack(spacing: 4) {
+                ForEach(ImportSourceTab.allCases) { tab in
+                    let selected = (activeTab == tab)
+                    Button {
+                        activeTab = tab
+                        feedback = ""
+                        isError = false
+                    } label: {
+                        Text(tab.rawValue)
+                            .font(.system(size: 11.5, weight: selected ? .semibold : .medium))
+                            .foregroundStyle(selected ? t.text : t.muted)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(selected ? t.canvas : Color.clear)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .stroke(selected ? t.border : Color.clear, lineWidth: 1)
+                            )
+                            .cornerRadius(6)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(3)
+            .background(t.rail)
+            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(t.border, lineWidth: 1))
+            .cornerRadius(8)
 
-            // 2. TablePlus Connections.plist import
-            VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    Text("Import TablePlus Connections.plist")
+            switch activeTab {
+            case .url:
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Connection URL (postgres://, mysql://, sqlite://, redis://, kafka://, kafkas://)")
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(t.text)
-                    Spacer()
-                    Button("Choose Connections.plist…") {
-                        let panel = NSOpenPanel()
-                        panel.title = "Select TablePlus Connections.plist"
-                        panel.canChooseFiles = true
-                        panel.canChooseDirectories = false
-                        if panel.runModal() == .OK, let url = panel.url {
-                            if let xml = try? String(contentsOf: url, encoding: .utf8) {
-                                plistXML = xml
-                            } else {
-                                feedback = "Unable to read XML plist file."
-                                isError = true
-                            }
-                        }
+                    HStack(spacing: 8) {
+                        TextField("kafkas://user@broker:9092?sasl=SCRAM-SHA-256", text: $urlInput)
+                            .textFieldStyle(.roundedBorder)
+                        TextField("Name (optional)", text: $customName)
+                            .textFieldStyle(.roundedBorder)
+                            .frame(width: 150)
                     }
-                    .buttonStyle(NeutralOutlineButtonStyle(theme: t))
                 }
-                TextEditor(text: $plistXML)
-                    .font(.system(size: 11, design: .monospaced))
-                    .frame(height: 120)
-                    .scrollContentBackground(.hidden)
-                    .background(t.canvas)
-                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(t.border, lineWidth: 1))
-                    .cornerRadius(6)
+            case .tablePlus:
+                configEditorSection(
+                    title: "TablePlus Connections.plist (XML)",
+                    chooseTitle: "Choose Connections.plist…",
+                    placeholderHint: "Paste TablePlus Connections.plist XML or choose the file from disk.",
+                    text: $plistXML
+                )
+            case .redpanda:
+                configEditorSection(
+                    title: "Redpanda Console YAML or rpk Profile (single or multi-profile)",
+                    chooseTitle: "Choose YAML File…",
+                    placeholderHint: "Supports Redpanda Console console.yaml (`kafka: brokers / tls / sasl`) and `rpk.yaml` (`profiles:` / `kafka_api:`).",
+                    text: $redpandaConfig
+                )
+            case .lenses:
+                configEditorSection(
+                    title: "Lenses.io Kafka Connection Export (JSON or YAML)",
+                    chooseTitle: "Choose JSON / YAML…",
+                    placeholderHint: "Supports `lenses-cli export connections` YAML and Lenses REST API JSON (`templateName: Kafka`, `kafkaBootstrapServers`, `saslJaasConfig`).",
+                    text: $lensesConfig
+                )
+            case .properties:
+                configEditorSection(
+                    title: "Apache Kafka client.properties",
+                    chooseTitle: "Choose .properties…",
+                    placeholderHint: "Supports Confluent Cloud, AWS MSK, Aiven, Strimzi, and Apache Kafka (`bootstrap.servers`, `security.protocol`, `sasl.mechanism`, `sasl.jaas.config`).",
+                    text: $propertiesConfig
+                )
             }
 
             if !feedback.isEmpty {
@@ -204,28 +230,143 @@ struct ImportConnectionsSheet: View {
                     .foregroundStyle(isError ? Color(hex: 0xE5484D) : QryBasePalette.brandEmerald)
             }
 
-            HStack {
-                Spacer()
-                Button("Close") { state.showImportModal = false }
-                Button("Import Plist XML") {
-                    do {
-                        let count = try state.importTablePlusXML(plistXML)
-                        feedback = "Imported \(count) connection(s)."
-                        isError = false
-                        if count > 0 { state.showImportModal = false }
-                    } catch {
-                        feedback = error.localizedDescription
-                        isError = true
+            HStack(spacing: 8) {
+                Button("Paste Clipboard") {
+                    if let clip = NSPasteboard.general.string(forType: .string) {
+                        switch activeTab {
+                        case .url: urlInput = clip.trimmingCharacters(in: .whitespacesAndNewlines)
+                        case .tablePlus: plistXML = clip
+                        case .redpanda: redpandaConfig = clip
+                        case .lenses: lensesConfig = clip
+                        case .properties: propertiesConfig = clip
+                        }
                     }
+                }
+                .buttonStyle(NeutralOutlineButtonStyle(theme: t))
+
+                Spacer()
+
+                Button("Close") { state.showImportModal = false }
+                    .buttonStyle(NeutralOutlineButtonStyle(theme: t))
+
+                Button(primaryActionTitle) {
+                    performImport()
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(QryBasePalette.brandEmerald)
-                .disabled(plistXML.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .disabled(currentInputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
         .padding(20)
-        .frame(width: 560)
+        .frame(width: 600)
         .background(t.panel)
+    }
+
+    private var currentInputText: String {
+        switch activeTab {
+        case .url: return urlInput
+        case .tablePlus: return plistXML
+        case .redpanda: return redpandaConfig
+        case .lenses: return lensesConfig
+        case .properties: return propertiesConfig
+        }
+    }
+
+    private var primaryActionTitle: String {
+        switch activeTab {
+        case .url: return "Import URL"
+        case .tablePlus: return "Import TablePlus"
+        case .redpanda: return "Import Redpanda"
+        case .lenses: return "Import Lenses.io"
+        case .properties: return "Import Properties"
+        }
+    }
+
+    @ViewBuilder
+    private func configEditorSection(
+        title: String,
+        chooseTitle: String,
+        placeholderHint: String,
+        text: Binding<String>
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(title)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(t.text)
+                Spacer()
+                Button(chooseTitle) {
+                    let panel = NSOpenPanel()
+                    panel.title = chooseTitle
+                    panel.canChooseFiles = true
+                    panel.canChooseDirectories = false
+                    if panel.runModal() == .OK, let url = panel.url {
+                        if let raw = try? String(contentsOf: url, encoding: .utf8) {
+                            text.wrappedValue = raw
+                            feedback = "Loaded \(url.lastPathComponent)"
+                            isError = false
+                        } else {
+                            feedback = "Unable to read UTF-8 file \(url.lastPathComponent)."
+                            isError = true
+                        }
+                    }
+                }
+                .buttonStyle(NeutralOutlineButtonStyle(theme: t))
+            }
+            Text(placeholderHint)
+                .font(.system(size: 11))
+                .foregroundStyle(t.muted)
+            TextEditor(text: text)
+                .font(.system(size: 11, design: .monospaced))
+                .frame(height: 150)
+                .scrollContentBackground(.hidden)
+                .background(t.canvas)
+                .overlay(RoundedRectangle(cornerRadius: 6).stroke(t.border, lineWidth: 1))
+                .cornerRadius(6)
+        }
+    }
+
+    private func performImport() {
+        do {
+            switch activeTab {
+            case .url:
+                try state.importURLString(urlInput, name: customName)
+                feedback = "Imported URL cleanly."
+                isError = false
+                urlInput = ""
+                customName = ""
+                state.showImportModal = false
+            case .tablePlus:
+                let count = try state.importTablePlusXML(plistXML)
+                feedback = "Imported \(count) TablePlus connection(s)."
+                isError = false
+                if count > 0 { state.showImportModal = false }
+            case .redpanda:
+                let res = try state.importKafkaConfig(redpandaConfig, format: "redpanda", defaultName: customName)
+                feedback = res.hadPassword
+                    ? "Imported \(res.count) Redpanda connection(s). Enter SASL password when connecting."
+                    : "Imported \(res.count) Redpanda connection(s)."
+                isError = false
+                if res.count > 0 { state.showImportModal = false }
+            case .lenses:
+                let res = try state.importKafkaConfig(lensesConfig, format: "lenses", defaultName: customName)
+                feedback = res.hadPassword
+                    ? "Imported \(res.count) Lenses.io Kafka connection(s). Enter SASL password when connecting."
+                    : "Imported \(res.count) Lenses.io Kafka connection(s)."
+                isError = false
+                if res.count > 0 { state.showImportModal = false }
+            case .properties:
+                let res = try state.importKafkaConfig(propertiesConfig, format: "properties", defaultName: customName)
+                feedback = res.hadPassword
+                    ? "Imported \(res.count) Kafka connection(s). Enter SASL password when connecting."
+                    : "Imported \(res.count) Kafka connection(s)."
+                isError = false
+                if res.count > 0 { state.showImportModal = false }
+            }
+        } catch {
+            feedback = error.localizedDescription
+            isError = true
+        }
     }
 }
 
@@ -1686,10 +1827,70 @@ struct CreateConnectionSheet: View {
         }
     }
 
+    private func pickAndImportKafkaConfig(format: String, title: String) {
+        let panel = NSOpenPanel()
+        panel.title = title
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        if panel.runModal() == .OK, let url = panel.url {
+            do {
+                let raw = try String(contentsOf: url, encoding: .utf8)
+                applyImportedKafkaConfig(raw, format: format)
+            } catch {
+                testFeedback = "Unable to read file: \(error.localizedDescription)"
+                testFailed = true
+            }
+        }
+    }
+
+    private func applyImportedKafkaConfig(_ raw: String, format: String) {
+        do {
+            let imported = try QryBaseCore.importKafkaConfig(raw, format: format, defaultName: name)
+            guard let first = imported.first else {
+                testFeedback = "No Kafka broker entries found in config."
+                testFailed = true
+                return
+            }
+            engine = .kafka
+            addressMode = .hostAndPort
+            if !first.config.name.isEmpty {
+                name = first.config.name
+            }
+            host = first.config.host
+            port = String(first.config.port == 0 ? 9092 : first.config.port)
+            database = first.config.database ?? "kafka"
+            user = first.config.username ?? ""
+            saslMechanism = first.sasl_mechanism
+            if let tls = first.config.tls_mode { tlsMode = tls }
+            if let ca = first.config.tls_ca_path { tlsCaPath = ca }
+            if let parsedEnv = ConnectionEnvironment(rawValue: first.config.environment.lowercased()) {
+                env = parsedEnv
+            }
+            if let sm = first.config.safe_mode {
+                safeMode = sm
+                userCustomizedSafeMode = true
+            }
+            let srcLabel: String
+            switch first.source_format {
+            case "redpanda": srcLabel = "Redpanda"
+            case "lenses": srcLabel = "Lenses.io"
+            default: srcLabel = "Kafka properties"
+            }
+            let multiNote = imported.count > 1 ? " (loaded 1 of \(imported.count) profiles)" : ""
+            let pwNote = first.had_password ? " — enter SASL password below." : "."
+            testFeedback = "Imported \(srcLabel) config\(multiNote)\(pwNote)"
+            testFailed = false
+        } catch {
+            testFeedback = error.localizedDescription
+            testFailed = true
+        }
+    }
+
     private func resetToDefaults() {
         port = String(engine.defaultPort)
-        tlsMode = (engine == .postgres ? "prefer" : "disable")
+        tlsMode = engine.defaultTlsMode
         tlsCaPath = ""
+        saslMechanism = "none"
         safeMode = env == .production ? "guarded" : (env == .staging ? "alert" : "off")
         userCustomizedSafeMode = false
         readOnly = false
@@ -2711,6 +2912,49 @@ struct CreateConnectionSheet: View {
             }
             .buttonStyle(NeutralOutlineButtonStyle(theme: t))
             .disabled(isTesting)
+
+            if engine == .kafka {
+                Menu {
+                    Button("Import from Redpanda (YAML / rpk)…") {
+                        pickAndImportKafkaConfig(format: "redpanda", title: "Select Redpanda Console YAML or rpk.yaml")
+                    }
+                    Button("Import from Lenses.io (YAML / JSON)…") {
+                        pickAndImportKafkaConfig(format: "lenses", title: "Select Lenses.io Kafka Connection Export")
+                    }
+                    Button("Import Kafka client.properties…") {
+                        pickAndImportKafkaConfig(format: "properties", title: "Select Kafka client.properties")
+                    }
+                    Divider()
+                    Button("Paste Config from Clipboard") {
+                        if let clip = NSPasteboard.general.string(forType: .string) {
+                            applyImportedKafkaConfig(clip, format: "auto")
+                        } else {
+                            testFeedback = "Clipboard is empty."
+                            testFailed = true
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "square.and.arrow.down")
+                            .font(.system(size: 11))
+                        Text("Import Config")
+                            .font(.system(size: 12, weight: .medium))
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(t.muted)
+                    }
+                    .foregroundStyle(t.text)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(t.panel)
+                    .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).stroke(t.border, lineWidth: 1))
+                    .cornerRadius(6)
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help("Import brokers, TLS, and SASL settings from Redpanda, Lenses.io, or Kafka client.properties")
+            }
 
             Spacer()
 

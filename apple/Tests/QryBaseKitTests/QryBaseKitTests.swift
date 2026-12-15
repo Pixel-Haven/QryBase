@@ -1066,6 +1066,7 @@ final class QryBaseKitTests: XCTestCase {
         XCTAssertEqual(expl, "Filters paid orders before aggregating per customer.")
     }
 
+    @MainActor
     func testKafkaHighlightingSafeModeAndUrlImport() throws {
         // 1. Multi-dialect syntax highlighting for Kafka commands
         let cmd = "PRODUCE orders PARTITION 0 KEY 'ord-1' VALUE '{\"ok\":true}'"
@@ -1100,5 +1101,58 @@ final class QryBaseKitTests: XCTestCase {
         XCTAssertEqual(ConnectionEngine.kafka.badge, "Kf")
         XCTAssertEqual(ConnectionEngine.kafka.defaultPort, 9092)
         XCTAssertEqual(ConnectionEngine.kafka.dialect, "kafka")
+
+        // 5. Redpanda, Lenses.io, and Kafka client.properties config importers via FFI + AppState
+        let redpandaYaml = """
+        kafka:
+          brokers:
+            - seed-1.cloud.redpanda.com:9092
+          tls:
+            enabled: true
+          sasl:
+            enabled: true
+            username: rp-user
+            password: secret
+            mechanism: SCRAM-SHA-256
+        """
+        let state = QryBaseAppState(persistToDisk: false)
+        let rpRes = try state.importKafkaConfig(redpandaYaml, format: "redpanda", defaultName: "Redpanda Prod")
+        XCTAssertEqual(rpRes.count, 1)
+        XCTAssertEqual(rpRes.sourceFormat, "redpanda")
+        XCTAssertTrue(rpRes.hadPassword)
+        XCTAssertEqual(state.connections.first?.engine, .kafka)
+        XCTAssertEqual(state.connections.first?.saslMechanism, "SCRAM-SHA-256")
+        XCTAssertEqual(state.connections.first?.tlsMode, "verify_full")
+
+        let lensesJson = """
+        {
+          "name": "lenses-kafka",
+          "templateName": "Kafka",
+          "configuration": [
+            {"key": "kafkaBootstrapServers", "value": "kafka.staging.internal:9094"},
+            {"key": "protocol", "value": "SASL_SSL"},
+            {"key": "saslMechanism", "value": "PLAIN"},
+            {"key": "saslJaasConfig", "value": "org.apache.kafka.common.security.plain.PlainLoginModule required username=\\"lenses-bot\\" password=\\"pw\\";"}
+          ]
+        }
+        """
+        let lensesRes = try state.importKafkaConfig(lensesJson, format: "lenses")
+        XCTAssertEqual(lensesRes.count, 1)
+        XCTAssertEqual(lensesRes.sourceFormat, "lenses")
+        XCTAssertEqual(state.connections.first?.host, "kafka.staging.internal")
+        XCTAssertEqual(state.connections.first?.port, 9094)
+        XCTAssertEqual(state.connections.first?.saslMechanism, "PLAIN")
+        XCTAssertEqual(state.connections.first?.username, "lenses-bot")
+
+        let props = """
+        bootstrap.servers=pkc-01.confluent.cloud:9092
+        security.protocol=SASL_SSL
+        sasl.mechanism=SCRAM-SHA-512
+        sasl.username=cf-key
+        """
+        let propsRes = try state.importKafkaConfig(props, format: "properties", defaultName: "Confluent")
+        XCTAssertEqual(propsRes.count, 1)
+        XCTAssertEqual(propsRes.sourceFormat, "properties")
+        XCTAssertEqual(state.connections.first?.saslMechanism, "SCRAM-SHA-512")
     }
 }

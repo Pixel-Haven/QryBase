@@ -3077,6 +3077,40 @@ public final class QryBaseAppState: ObservableObject {
         setStatus("Imported connection \"\(imported.name)\"")
     }
 
+    @discardableResult
+    public func importKafkaConfig(
+        _ rawContent: String,
+        format: String = "auto",
+        defaultName: String = ""
+    ) throws -> (count: Int, hadPassword: Bool, sourceFormat: String) {
+        let imported = try QryBaseCore.importKafkaConfig(rawContent, format: format, defaultName: defaultName)
+        var added = 0
+        var anyPassword = false
+        let detected = imported.first?.source_format ?? format
+        for entry in imported {
+            var mapped = try mapImported(entry.config)
+            mapped.saslMechanism = entry.sasl_mechanism
+            let mechTag = entry.sasl_mechanism == "none" ? "" : " · \(entry.sasl_mechanism)"
+            mapped.subtitle = "\(mapped.host):\(mapped.port)\(mechTag)"
+            addConnection(mapped)
+            added += 1
+            if entry.had_password { anyPassword = true }
+        }
+        let label: String
+        switch detected {
+        case "redpanda": label = "Redpanda"
+        case "lenses": label = "Lenses.io"
+        case "properties": label = "Kafka client.properties"
+        default: label = "Kafka"
+        }
+        if anyPassword {
+            setStatus("Imported \(added) \(label) connection(s) — enter SASL password on connect")
+        } else {
+            setStatus("Imported \(added) \(label) connection(s)")
+        }
+        return (added, anyPassword, detected)
+    }
+
     private func mapImported(_ item: CoreImportedConnection) throws -> SavedConnectionItem {
         let engine: ConnectionEngine
         switch item.engine.lowercased() {

@@ -218,6 +218,13 @@ public struct CoreImportedConnection: Codable, Identifiable, Sendable {
     public let read_only: Bool?
 }
 
+public struct CoreImportedKafkaConnection: Codable, Sendable {
+    public let config: CoreImportedConnection
+    public let sasl_mechanism: String
+    public let source_format: String
+    public let had_password: Bool
+}
+
 public struct CoreAiCompleteRequest: Encodable, Sendable {
     public let provider: String
     public let auth_mode: String
@@ -860,6 +867,21 @@ public enum QryBaseCore {
         let raw = url.withCString { uPtr in
             name.withCString { nPtr in
                 takeString(qb_import_connection_url_json(uPtr, nPtr))
+            }
+        }
+        return try decodeJSON(raw)
+    }
+
+    public static func importKafkaConfig(
+        _ rawContent: String,
+        format: String = "auto",
+        defaultName: String = ""
+    ) throws -> [CoreImportedKafkaConnection] {
+        let raw = rawContent.withCString { rPtr in
+            format.withCString { fPtr in
+                defaultName.withCString { nPtr in
+                    takeString(qb_import_kafka_config_json(rPtr, fPtr, nPtr))
+                }
             }
         }
         return try decodeJSON(raw)

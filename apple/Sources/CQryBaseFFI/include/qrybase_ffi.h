@@ -145,6 +145,7 @@ void qb_session_discard_staged_table(uint64_t handle, const char *schema, const 
 char *qb_export_result(uint64_t result_handle, const char *format, const char *table, const char *dialect);
 char *qb_import_tableplus_plist_json(const char *xml);
 char *qb_import_connection_url_json(const char *url, const char *name);
+char *qb_import_kafka_config_json(const char *raw_content, const char *format_hint, const char *default_name);
 char *qb_compare_schemas_json(const char *source_json, const char *target_json, const char *dialect);
 
 char *qb_ai_complete_json(const char *req_json);

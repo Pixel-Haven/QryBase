@@ -197,6 +197,9 @@ public static partial class QryBaseCoreInterop
     private static partial nint qb_import_connection_url_json(string url, string name);
 
     [LibraryImport(LibName, StringMarshalling = StringMarshalling.Utf8)]
+    private static partial nint qb_import_kafka_config_json(string rawContent, string formatHint, string defaultName);
+
+    [LibraryImport(LibName, StringMarshalling = StringMarshalling.Utf8)]
     private static partial nint qb_compare_schemas_json(string sourceJson, string targetJson, string dialect);
 
     private static string TakeUtf8(nint ptr)
@@ -281,6 +284,8 @@ public static partial class QryBaseCoreInterop
     public static string ImportTablePlusPlistJson(string xml) => TakeUtf8(qb_import_tableplus_plist_json(xml));
     public static string ImportConnectionUrlJson(string url, string name = "") =>
         TakeUtf8(qb_import_connection_url_json(url, name));
+    public static string ImportKafkaConfigJson(string rawContent, string formatHint = "auto", string defaultName = "") =>
+        TakeUtf8(qb_import_kafka_config_json(rawContent, formatHint, defaultName));
     public static string CompareSchemasJson(string sourceJson, string targetJson, string dialect = "postgres") =>
         TakeUtf8(qb_compare_schemas_json(sourceJson, targetJson, dialect));
 }

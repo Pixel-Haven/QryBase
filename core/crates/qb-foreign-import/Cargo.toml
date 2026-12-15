@@ -11,6 +11,8 @@ homepage = "https://qrybase.dev"
 
 [dependencies]
 qb-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 uuid.workspace = true
 
 [lints]

@@ -1371,6 +1371,8 @@ name = "qb-foreign-import"
 version = "0.2.0"
 dependencies = [
  "qb-core",
+ "serde",
+ "serde_json",
  "uuid",
 ]
 
