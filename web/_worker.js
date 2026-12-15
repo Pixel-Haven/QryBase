@@ -7,9 +7,27 @@ export default {
     const host = url.hostname.toLowerCase();
     const path = url.pathname;
 
-    // Never rewrite static assets, downloads, or machine-readable agent docs.
+    // Serve release manifests directly and fall back to GitHub Releases for release binaries
+    // excluded from Git so Cloudflare Pages Git deployments keep all /downloads/* URLs live.
+    if (path.startsWith("/downloads/")) {
+      const assetRes = await env.ASSETS.fetch(request);
+      if (assetRes.status !== 404) {
+        return assetRes;
+      }
+      const filename = path.slice("/downloads/".length);
+      const match = filename.match(/^[A-Za-z0-9._-]+-(\d+\.\d+\.\d+)-[A-Za-z0-9._-]+\.(dmg|zip|tar\.gz|msix|deb|AppImage)$/);
+      if (match) {
+        const tag = `v${match[1]}`;
+        return Response.redirect(
+          `https://github.com/Pixel-Haven/QryBase/releases/download/${tag}/${encodeURIComponent(filename)}`,
+          302
+        );
+      }
+      return assetRes;
+    }
+
+    // Never rewrite static assets or machine-readable agent docs.
     if (
-      path.startsWith("/downloads/") ||
       path === "/styles.css" ||
       path === "/site.js" ||
       path === "/portal.js" ||
