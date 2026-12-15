@@ -22,6 +22,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Bump QryBase version across all manifests.")
     parser.add_argument("version", help="Target semver version (e.g. 0.2.0 or v0.2.0)")
     parser.add_argument("--build-number", type=int, default=None, help="Optional integer build number")
+    parser.add_argument("--skip-web", action="store_true", help="Do not update web/ download links yet (update after binaries upload)")
     parser.add_argument("--root", type=pathlib.Path, default=pathlib.Path(__file__).resolve().parent.parent)
     args = parser.parse_args()
 
@@ -83,6 +84,17 @@ def main() -> int:
     appx.write_text(txt, encoding="utf-8")
     touched.append("windows/QryBase.App/Package.appxmanifest")
 
+    # 4b. Native client OTA current_build numbers (Windows & Linux)
+    if args.build_number is not None:
+        for rel in ("windows/QryBase.App/MainWindow.xaml.cs", "linux/crates/app/src/main.rs"):
+            p = root / rel
+            if p.exists():
+                txt = p.read_text(encoding="utf-8")
+                updated, cnt = re.subn(r"current_build=\d+", f"current_build={args.build_number}", txt)
+                if cnt > 0:
+                    p.write_text(updated, encoding="utf-8")
+                    touched.append(rel)
+
     # 5. apple/Scripts/bundle-macos-app.sh & scripts/build-releases.sh
     for rel in ("apple/Scripts/bundle-macos-app.sh", "scripts/build-releases.sh"):
         p = root / rel
@@ -103,21 +115,27 @@ def main() -> int:
         p.write_text(txt, encoding="utf-8")
         touched.append(rel)
 
-    # 6. web/index.html static fallback version & artifact links
-    index_html = root / "web/index.html"
-    txt = index_html.read_text(encoding="utf-8")
-    txt = re.sub(
-        r'(<span id="dl-version-tag" class="mono">)v\d+\.\d+\.\d+(</span>)',
-        rf"\g<1>v{version}\g<2>",
-        txt,
-    )
-    txt = re.sub(
-        r'((?:QryBase|qrybase-cli|qrybase-cloud)-)\d+\.\d+\.\d+(-(?:macos|linux|windows)-[A-Za-z0-9._-]+\.(?:dmg|zip|tar\.gz))',
-        rf"\g<1>{version}\g<2>",
-        txt,
-    )
-    index_html.write_text(txt, encoding="utf-8")
-    touched.append("web/index.html")
+    # 6. Web download links & llms.txt (skipped when --skip-web is set to prevent 404s before binaries upload)
+    if not args.skip_web:
+        art_pattern = r"((?:QryBase|qrybase-cli|qrybase-cloud)-)\d+\.\d+\.\d+(-(?:macos|linux|windows)-[A-Za-z0-9._-]+\.(?:dmg|zip|tar\.gz))"
+        for rel in ("web/index.html", "web/agents.html", "web/llms.txt"):
+            p = root / rel
+            if not p.exists():
+                continue
+            txt = p.read_text(encoding="utf-8")
+            txt = re.sub(
+                r'(<span id="dl-version-tag" class="mono">)v\d+\.\d+\.\d+(</span>)',
+                rf"\g<1>v{version}\g<2>",
+                txt,
+            )
+            txt = re.sub(
+                r"(## Direct Downloads \(v)\d+\.\d+\.\d+(\))",
+                rf"\g<1>{version}\g<2>",
+                txt,
+            )
+            txt = re.sub(art_pattern, rf"\g<1>{version}\g<2>", txt)
+            p.write_text(txt, encoding="utf-8")
+            touched.append(rel)
 
     print(f"Bumped version to {version} across {len(touched)} files: {', '.join(touched)}")
     return 0

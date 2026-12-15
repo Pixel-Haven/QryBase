@@ -15,6 +15,7 @@ shift || true
 
 BUILD_NUMBER=""
 DO_PUSH="0"
+SKIP_WEB="0"
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --build-number)
@@ -23,6 +24,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --push)
       DO_PUSH="1"
+      shift
+      ;;
+    --skip-web)
+      SKIP_WEB="1"
       shift
       ;;
     *)
@@ -56,7 +61,11 @@ fi
 
 echo "=== Cutting QryBase ${NEXT_TAG} (build ${BUILD_NUMBER}) ==="
 
-python3 scripts/bump-version.py "${NEXT_VERSION}" --build-number "${BUILD_NUMBER}"
+BUMP_ARGS=("${NEXT_VERSION}" --build-number "${BUILD_NUMBER}")
+if [[ "${SKIP_WEB}" == "1" ]]; then
+  BUMP_ARGS+=(--skip-web)
+fi
+python3 scripts/bump-version.py "${BUMP_ARGS[@]}"
 
 # Keep Cargo.lock in sync with bumped internal workspace crate versions
 if command -v cargo >/dev/null 2>&1; then
@@ -75,13 +84,16 @@ python3 scripts/release-notes.py \
 
 git add \
   Cargo.toml Cargo.lock \
-  linux/crates/app/Cargo.toml linux/Cargo.lock \
+  linux/crates/app/Cargo.toml linux/Cargo.lock linux/crates/app/src/main.rs \
   windows/QryBase.App/QryBase.App.csproj \
   windows/QryBase.App/Package.appxmanifest \
+  windows/QryBase.App/MainWindow.xaml.cs \
   apple/Scripts/bundle-macos-app.sh \
   scripts/build-releases.sh \
-  web/index.html \
   CHANGELOG.md
+if [[ "${SKIP_WEB}" != "1" ]]; then
+  git add web/index.html web/agents.html web/llms.txt
+fi
 
 git commit -m "chore(release): ${NEXT_TAG}"
 git tag -a "${NEXT_TAG}" -F "${NOTES_TMP}"
