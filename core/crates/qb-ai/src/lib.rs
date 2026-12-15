@@ -487,7 +487,12 @@ pub fn build_structured_prompt(req: &AiCompleteRequest) -> QbResult<String> {
         .map(str::trim)
         .filter(|s| !s.is_empty());
 
-    if let Some(sql) = req.current_sql.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(sql) = req
+        .current_sql
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         let clipped: String = sql.chars().take(6000).collect();
         if selected.is_some() {
             prompt.push_str("\nFull surrounding query in editor (context only — keep untouched parts intact):\n```");
@@ -1149,10 +1154,7 @@ pub async fn complete_prompt(req: &AiCompleteRequest) -> QbResult<AiCompleteResp
                     404 | 501 | 503 => ErrorCode::UnsupportedFeature,
                     _ => ErrorCode::TransportFailed,
                 };
-                return Err(QbError::new(
-                    code,
-                    extract_api_error_message(status, &body),
-                ));
+                return Err(QbError::new(code, extract_api_error_message(status, &body)));
             }
             let parsed: Value = serde_json::from_str(&body).map_err(|e| {
                 QbError::new(
@@ -2102,7 +2104,8 @@ mod tests {
         assert!(sys_pg_sel.contains("Return ONLY the updated replacement snippet"));
         assert!(sys_pg_sel.contains("STRICT SCHEMA GROUNDING"));
 
-        let sys_redis = system_instructions("redis", Some("Redis 7.2"), AiTaskMode::Generate, false);
+        let sys_redis =
+            system_instructions("redis", Some("Redis 7.2"), AiTaskMode::Generate, false);
         assert!(sys_redis.contains("```redis"));
         assert!(sys_redis.contains("SCAN"));
 
@@ -2119,13 +2122,13 @@ mod tests {
         req.current_sql = Some(
             "SELECT u.email, t.total\nFROM users u\nJOIN (SELECT user_id, SUM(amount) AS total FROM orders GROUP BY user_id) t ON t.user_id = u.id;".to_owned(),
         );
-        req.selected_sql = Some(
-            "(SELECT user_id, SUM(amount) AS total FROM orders GROUP BY user_id)".to_owned(),
-        );
+        req.selected_sql =
+            Some("(SELECT user_id, SUM(amount) AS total FROM orders GROUP BY user_id)".to_owned());
         req.selection_start_line = Some(3);
         req.selection_end_line = Some(3);
         req.task_mode = AiTaskMode::EditSelection;
-        req.previous_attempt_sql = Some("(SELECT user_id FROM orders WHERE refunded = false)".to_owned());
+        req.previous_attempt_sql =
+            Some("(SELECT user_id FROM orders WHERE refunded = false)".to_owned());
         req.verification_error = Some("column \"refunded\" does not exist".to_owned());
 
         let prompt = build_structured_prompt(&req).unwrap();

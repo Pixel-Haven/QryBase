@@ -21,13 +21,13 @@ var (
 	// ErrBillingDisabled is returned when billing routes are invoked in PROFILE=selfhosted.
 	ErrBillingDisabled = errors.New("commercial billing is disabled in self-hosted mode")
 	// ErrGatewayNotConfigured indicates Swipe Merchant API credentials are not yet set.
-	ErrGatewayNotConfigured = errors.New("Swipe payment gateway credentials are not configured on this server yet")
+	ErrGatewayNotConfigured = errors.New("swipe payment gateway credentials are not configured on this server yet")
 	// ErrWebhookNotConfigured indicates SWIPE_WEBHOOK_SECRET is not configured.
-	ErrWebhookNotConfigured = errors.New("Swipe webhook signing secret is not configured")
+	ErrWebhookNotConfigured = errors.New("swipe webhook signing secret is not configured")
 	// ErrInvalidWebhookSignature indicates Standard Webhooks HMAC-SHA256 verification failed.
 	ErrInvalidWebhookSignature = errors.New("invalid Swipe webhook signature")
 	// ErrWebhookTimestampExpired indicates webhook timestamp exceeded +/-5m replay window.
-	ErrWebhookTimestampExpired = errors.New("Swipe webhook timestamp outside allowed window")
+	ErrWebhookTimestampExpired = errors.New("swipe webhook timestamp outside allowed window")
 	// ErrInvalidCheckoutInput indicates invalid plan, interval, currency, method, or VPA.
 	ErrInvalidCheckoutInput = errors.New("invalid checkout parameters")
 	// ErrPaymentNotFound indicates the requested payment does not exist for this account.
@@ -177,9 +177,6 @@ func AuthoritativePlanAmount(planID, interval string, seats int, currency SwipeC
 	var usd float64
 	switch planID {
 	case "pro":
-		if seats != 1 {
-			seats = 1
-		}
 		switch interval {
 		case "monthly":
 			usd = 9.00

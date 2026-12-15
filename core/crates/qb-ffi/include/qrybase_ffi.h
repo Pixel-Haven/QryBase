@@ -32,6 +32,15 @@ uint64_t qb_postgres_open_tls(
     const char *tls_mode,
     const char *ca_pem_path
 );
+uint64_t qb_mysql_open_tls(
+    const char *host,
+    uint16_t port,
+    const char *user,
+    const char *password,
+    const char *database,
+    const char *tls_mode,
+    const char *ca_pem_path
+);
 uint64_t qb_redis_open(const char *host, uint16_t port, const char *password);
 uint64_t qb_redis_open_tls(
     const char *host,
@@ -44,6 +53,8 @@ uint64_t qb_redis_open_tls(
 void qb_session_close(uint64_t handle);
 
 char *qb_session_list_databases_json(uint64_t handle);
+char *qb_session_create_database_json(uint64_t handle, const char *name, const char *encoding, const char *collation);
+char *qb_session_server_info_json(uint64_t handle);
 char *qb_session_list_schemas_json(uint64_t handle);
 char *qb_session_introspect_schema_json(uint64_t handle, const char *schema);
 char *qb_session_execute_query_json(uint64_t handle, const char *sql, size_t max_rows);
@@ -125,6 +136,17 @@ char *qb_export_result(uint64_t result_handle, const char *format, const char *t
 char *qb_import_tableplus_plist_json(const char *xml);
 char *qb_import_connection_url_json(const char *url, const char *name);
 char *qb_compare_schemas_json(const char *source_json, const char *target_json, const char *dialect);
+
+char *qb_ai_complete_json(const char *req_json);
+char *qb_ai_oauth_start_json(const char *provider, const char *client_id, const char *client_secret);
+char *qb_ai_oauth_wait_json(uint64_t flow_id, uint64_t timeout_secs);
+void qb_ai_oauth_cancel(uint64_t flow_id);
+char *qb_ai_oauth_refresh_json(
+    const char *provider,
+    const char *client_id,
+    const char *client_secret,
+    const char *refresh_token
+);
 
 #ifdef __cplusplus
 }

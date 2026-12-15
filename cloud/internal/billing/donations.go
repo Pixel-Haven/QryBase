@@ -202,7 +202,8 @@ func (s *Service) ReconcileDonationStatus(ctx context.Context, donationID uuid.U
 		live, liveErr := s.swipe.GetPaymentStatus(ctx, rec.SwipePaymentID)
 		if liveErr == nil {
 			liveStatus := normalizeSwipeStatus(live.Status)
-			if liveStatus == "COMPLETED" {
+			switch liveStatus {
+			case "COMPLETED":
 				if err := validatePaymentAmount(rec.Currency, rec.Amount, live.Currency, live.Amount); err != nil {
 					return DonationRecord{}, err
 				}
@@ -229,7 +230,7 @@ func (s *Service) ReconcileDonationStatus(ctx context.Context, donationID uuid.U
 				if updated, err := s.loadDonation(ctx, donationID); err == nil {
 					rec = updated
 				}
-			} else if liveStatus == "EXPIRED" || liveStatus == "CANCELLED" {
+			case "EXPIRED", "CANCELLED":
 				_, _ = s.pool.Exec(ctx, `
 					UPDATE billing_donations
 					SET status = $2, updated_at = NOW()
@@ -268,7 +269,7 @@ func (s *Service) loadDonation(ctx context.Context, donationID uuid.UUID) (Donat
 func (s *Service) handleDonationWebhookTx(
 	ctx context.Context,
 	tx pgx.Tx,
-	webhookID string,
+	_ string,
 	evt SwipeWebhookEvent,
 ) (matched bool, completed bool, donationID uuid.UUID, err error) {
 	var (

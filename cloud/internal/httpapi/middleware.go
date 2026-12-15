@@ -253,19 +253,21 @@ func applyCORS(w http.ResponseWriter, r *http.Request, cfg config.Config) bool {
 	apiOrigin := strings.TrimRight(cfg.PublicAPIOrigin, "/")
 
 	var allowed bool
-	if isDonateRoute {
+	switch {
+	case isDonateRoute:
 		// Allow public one-time donation calls from the marketing site (qrybase.dev / www.qrybase.dev),
-		// account portal, or local dev previews.
+		// account portal, or Cloudflare Pages preview deployments.
 		allowed = origin != "" && (origin == "https://qrybase.dev" ||
 			origin == "https://www.qrybase.dev" ||
+			origin == "https://qrybase.pages.dev" ||
 			origin == accountOrigin ||
 			origin == apiOrigin ||
-			strings.HasSuffix(origin, ".qrybase-web.pages.dev"))
-	} else if isShareRoute {
+			strings.HasSuffix(origin, ".qrybase.pages.dev"))
+	case isShareRoute:
 		allowed = origin != "" && (origin == shareOrigin ||
 			origin == accountOrigin ||
 			origin == apiOrigin)
-	} else {
+	default:
 		allowed = origin != "" && ((accountOrigin != "" && origin == accountOrigin) || (apiOrigin != "" && origin == apiOrigin))
 	}
 

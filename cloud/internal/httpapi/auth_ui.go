@@ -136,7 +136,7 @@ var oauthLoginTmpl = template.Must(template.New("oauth_login").Parse(`<!doctype 
 </body>
 </html>`))
 
-func (s *Server) renderOAuthLoginPage(w http.ResponseWriter, r *http.Request, data oauthLoginPageData, statusCode int) {
+func (s *Server) renderOAuthLoginPage(w http.ResponseWriter, _ *http.Request, data oauthLoginPageData, statusCode int) {
 	if data.Mode != "signup" {
 		data.Mode = "signin"
 	}

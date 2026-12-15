@@ -19,9 +19,10 @@ import (
 	"time"
 )
 
+// Default Swipe Merchants API endpoints, exchange rate, and webhook verification limits.
 const (
 	DefaultSwipeAPIBaseURL  = "https://api.swipe.mv"
-	DefaultSwipeTokenURL    = "https://api.swipe.mv/oauth2/token"
+	DefaultSwipeTokenURL    = "https://api.swipe.mv/oauth2/token" //nolint:gosec // public OAuth2 token endpoint URL, not a credential
 	DefaultSwipeMVRPerUSD   = 15.42
 	webhookTimestampSkewSec = 300 // 5-minute replay tolerance per Standard Webhooks spec
 	maxSwipeBodyBytes       = 256 * 1024
@@ -30,6 +31,7 @@ const (
 // SwipePaymentType matches CreatePaymentRequest.type in Swipe OpenAPI 3.0.3.
 type SwipePaymentType string
 
+// Supported Swipe payment types.
 const (
 	SwipeTypeLink    SwipePaymentType = "LINK"
 	SwipeTypeQR      SwipePaymentType = "QR"
@@ -39,6 +41,7 @@ const (
 // SwipeCurrency matches CreatePaymentRequest.currency in Swipe OpenAPI 3.0.3.
 type SwipeCurrency string
 
+// Supported Swipe billing currencies.
 const (
 	SwipeCurrencyUSD SwipeCurrency = "USD"
 	SwipeCurrencyMVR SwipeCurrency = "MVR"
@@ -212,7 +215,7 @@ func (c *SwipeClient) getAccessToken(ctx context.Context, forceRefresh bool) (st
 	if err != nil {
 		return "", fmt.Errorf("swipe oauth token request failed: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxSwipeBodyBytes))
 	if err != nil {
@@ -276,7 +279,7 @@ func (c *SwipeClient) doAuthJSON(ctx context.Context, method, path string, reqBo
 			return fmt.Errorf("swipe api request failed: %w", err)
 		}
 		rawResp, readErr := io.ReadAll(io.LimitReader(resp.Body, maxSwipeBodyBytes))
-		resp.Body.Close()
+		_ = resp.Body.Close()
 		if readErr != nil {
 			return fmt.Errorf("read swipe api response: %w", readErr)
 		}

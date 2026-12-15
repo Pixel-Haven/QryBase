@@ -224,7 +224,7 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 		if _, err := normalizeAndValidateOrigin(updateManifestURL, profile == ProfileSaas); err != nil {
 			// Accept full manifest URLs with paths as long as their scheme/host are valid.
 			u, uErr := url.Parse(updateManifestURL)
-			if uErr != nil || u.Host == "" || (u.Scheme != "https" && !(u.Scheme == "http" && isLoopbackHost(u.Hostname()))) {
+			if uErr != nil || u.Host == "" || (u.Scheme != "https" && (u.Scheme != "http" || !isLoopbackHost(u.Hostname()))) {
 				return Config{}, fmt.Errorf("invalid UPDATE_MANIFEST_URL %q", updateManifestURL)
 			}
 		}
@@ -255,10 +255,10 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 	swipeAPIBase := get("SWIPE_API_BASE_URL", "https://api.swipe.mv")
 	swipeTokenURL := get("SWIPE_TOKEN_URL", "https://api.swipe.mv/oauth2/token")
 	if profile == ProfileSaas {
-		if u, uErr := url.Parse(swipeAPIBase); uErr != nil || u.Host == "" || (u.Scheme != "https" && !(u.Scheme == "http" && isLoopbackHost(u.Hostname()))) {
+		if u, uErr := url.Parse(swipeAPIBase); uErr != nil || u.Host == "" || (u.Scheme != "https" && (u.Scheme != "http" || !isLoopbackHost(u.Hostname()))) {
 			return Config{}, fmt.Errorf("invalid SWIPE_API_BASE_URL %q", swipeAPIBase)
 		}
-		if u, uErr := url.Parse(swipeTokenURL); uErr != nil || u.Host == "" || (u.Scheme != "https" && !(u.Scheme == "http" && isLoopbackHost(u.Hostname()))) {
+		if u, uErr := url.Parse(swipeTokenURL); uErr != nil || u.Host == "" || (u.Scheme != "https" && (u.Scheme != "http" || !isLoopbackHost(u.Hostname()))) {
 			return Config{}, fmt.Errorf("invalid SWIPE_TOKEN_URL %q", swipeTokenURL)
 		}
 	}

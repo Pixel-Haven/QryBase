@@ -21,6 +21,7 @@ import (
 	"github.com/pixelhaven/qrybase/cloud/internal/config"
 )
 
+// Default Cloudflare Workers AI model and bounded payload sizes for the free daily relay.
 const (
 	DefaultCloudflareModel = "@cf/qwen/qwen2.5-coder-32b-instruct"
 	maxSystemPromptBytes   = 12 * 1024
@@ -179,9 +180,9 @@ func resolveAllowedModel(requested, fallback string) string {
 	// Allow only vetted Cloudflare Workers AI @cf/ instruct/coder models so callers cannot
 	// route arbitrary expensive or non-chat models through the free tier.
 	allowed := map[string]bool{
-		"@cf/qwen/qwen2.5-coder-32b-instruct":       true,
-		"@cf/meta/llama-4-scout-17b-16e-instruct":   true,
-		"@cf/meta/llama-3.3-70b-instruct-fp8-fast":  true,
+		"@cf/qwen/qwen2.5-coder-32b-instruct":          true,
+		"@cf/meta/llama-4-scout-17b-16e-instruct":      true,
+		"@cf/meta/llama-3.3-70b-instruct-fp8-fast":     true,
 		"@cf/deepseek-ai/deepseek-r1-distill-qwen-32b": true,
 	}
 	if allowed[m] {
@@ -221,14 +222,14 @@ func (s *Service) Complete(ctx context.Context, callerKey string, req CompleteRe
 		used := s.perCaller[callerKey]
 		s.mu.Unlock()
 		return CompleteResponse{}, fmt.Errorf(
-			"%w (%d/%d used today, resets %s). Add your own Cloudflare, OpenAI, Gemini, Claude, or Ollama key in AI Settings for unlimited use.",
+			"%w (%d/%d used today, resets %s) — add your own Cloudflare, OpenAI, Gemini, Claude, or Ollama key in AI Settings for unlimited use",
 			ErrQuotaExceeded, used, s.userLimit, resets,
 		)
 	}
 	if s.globalCount >= s.globalLimit {
 		s.mu.Unlock()
 		return CompleteResponse{}, fmt.Errorf(
-			"%w (shared daily pool reached, resets %s). Add your own free Cloudflare Workers AI token or provider key in AI Settings.",
+			"%w (shared daily pool reached, resets %s) — add your own free Cloudflare Workers AI token or provider key in AI Settings",
 			ErrQuotaExceeded, resets,
 		)
 	}
@@ -283,9 +284,9 @@ func (s *Service) Complete(ctx context.Context, callerKey string, req CompleteRe
 	resp, err := s.httpClient.Do(httpReq)
 	if err != nil {
 		refund()
-		return CompleteResponse{}, fmt.Errorf("Cloudflare Workers AI unreachable: %w", err)
+		return CompleteResponse{}, fmt.Errorf("cloudflare workers ai unreachable: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	rawBody, err := io.ReadAll(io.LimitReader(resp.Body, maxUpstreamRespBytes))
 	if err != nil {
@@ -294,7 +295,7 @@ func (s *Service) Complete(ctx context.Context, callerKey string, req CompleteRe
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		refund()
-		return CompleteResponse{}, fmt.Errorf("Cloudflare Workers AI returned HTTP %d", resp.StatusCode)
+		return CompleteResponse{}, fmt.Errorf("cloudflare workers ai returned HTTP %d", resp.StatusCode)
 	}
 
 	var parsed struct {
@@ -319,7 +320,7 @@ func (s *Service) Complete(ctx context.Context, callerKey string, req CompleteRe
 	}
 	if text == "" {
 		refund()
-		return CompleteResponse{}, errors.New("Cloudflare Workers AI returned an empty response")
+		return CompleteResponse{}, errors.New("cloudflare workers ai returned an empty response")
 	}
 
 	resolvedModel := strings.TrimSpace(parsed.Model)

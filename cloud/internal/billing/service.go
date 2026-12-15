@@ -335,7 +335,8 @@ func (s *Service) ReconcilePaymentStatus(ctx context.Context, accountID, payment
 		live, liveErr := s.swipe.GetPaymentStatus(ctx, payRec.SwipePaymentID)
 		if liveErr == nil {
 			liveStatus := normalizeSwipeStatus(live.Status)
-			if liveStatus == "COMPLETED" {
+			switch {
+			case liveStatus == "COMPLETED":
 				if err := validatePaymentAmount(payRec.Currency, payRec.Amount, live.Currency, live.Amount); err != nil {
 					return CheckoutResponse{}, err
 				}
@@ -345,14 +346,14 @@ func (s *Service) ReconcilePaymentStatus(ctx context.Context, accountID, payment
 				if updated, err := s.loadPaymentForAccount(ctx, accountID, paymentID); err == nil {
 					payRec = updated
 				}
-			} else if liveStatus == "EXPIRED" || liveStatus == "CANCELLED" {
+			case liveStatus == "EXPIRED" || liveStatus == "CANCELLED":
 				_, _ = s.pool.Exec(ctx, `
 					UPDATE billing_payments
 					SET status = $2, updated_at = NOW()
 					WHERE id = $1 AND status = 'PENDING'
 				`, payRec.ID, liveStatus)
 				payRec.Status = liveStatus
-			} else if live.Reference != "" && payRec.Reference == "" {
+			case live.Reference != "" && payRec.Reference == "":
 				_, _ = s.pool.Exec(ctx, `
 					UPDATE billing_payments
 					SET swipe_reference = $2, updated_at = NOW()
