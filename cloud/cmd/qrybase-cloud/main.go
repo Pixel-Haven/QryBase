@@ -198,7 +198,7 @@ func runHealthcheck() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("http://%s/healthz", net.JoinHostPort(host, port)), nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("http://%s/healthz", net.JoinHostPort(host, port)), nil) //nolint:gosec // local container healthcheck always targets loopback
 	if err != nil {
 		return err
 	}
@@ -208,7 +208,7 @@ func runHealthcheck() error {
 			Proxy: nil,
 		},
 	}
-	resp, err := client.Do(req)
+	resp, err := client.Do(req) //nolint:gosec // local container healthcheck always targets loopback
 	if err != nil {
 		return err
 	}

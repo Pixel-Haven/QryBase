@@ -10,11 +10,13 @@ use rusqlite::limits::Limit;
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OpenFlags};
 use std::path::Path;
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Instant;
 
 /// Active SQLite database session.
 pub struct SqliteDriver {
-    conn: Connection,
+    conn: Mutex<Connection>,
+    interrupt: Arc<rusqlite::InterruptHandle>,
     db_name: String,
     read_only: bool,
 }
@@ -39,8 +41,10 @@ impl SqliteDriver {
             .and_then(|n| n.to_str())
             .unwrap_or("main")
             .to_owned();
+        let interrupt = Arc::new(conn.get_interrupt_handle());
         Ok(Self {
-            conn,
+            conn: Mutex::new(conn),
+            interrupt,
             db_name,
             read_only: false,
         })
@@ -59,8 +63,10 @@ impl SqliteDriver {
             .and_then(|n| n.to_str())
             .unwrap_or("main")
             .to_owned();
+        let interrupt = Arc::new(conn.get_interrupt_handle());
         Ok(Self {
-            conn,
+            conn: Mutex::new(conn),
+            interrupt,
             db_name,
             read_only: true,
         })
@@ -75,8 +81,10 @@ impl SqliteDriver {
             )
         })?;
         let _ = conn.execute_batch("PRAGMA foreign_keys = ON;");
+        let interrupt = Arc::new(conn.get_interrupt_handle());
         Ok(Self {
-            conn,
+            conn: Mutex::new(conn),
+            interrupt,
             db_name: "main".to_owned(),
             read_only: false,
         })
@@ -86,9 +94,17 @@ impl SqliteDriver {
     /// + engine-level C authorizer enforced on every query and transaction).
     pub fn open_in_memory_read_only() -> QbResult<Self> {
         let mut drv = Self::open_in_memory()?;
-        let _ = drv.conn.execute_batch("PRAGMA query_only = ON;");
+        if let Ok(conn) = drv.conn.lock() {
+            let _ = conn.execute_batch("PRAGMA query_only = ON;");
+        }
         drv.read_only = true;
         Ok(drv)
+    }
+
+    fn lock_conn(&self) -> QbResult<MutexGuard<'_, Connection>> {
+        self.conn
+            .lock()
+            .map_err(|_| QbError::new(ErrorCode::Internal, "sqlite connection mutex poisoned"))
     }
 
     /// Returns true if this handle was opened in strict read-only mode.
@@ -99,8 +115,8 @@ impl SqliteDriver {
 
     /// Return a thread-safe SQLite interrupt handle for query cancellation & timeouts.
     #[must_use]
-    pub fn interrupt_handle(&self) -> rusqlite::InterruptHandle {
-        self.conn.get_interrupt_handle()
+    pub fn interrupt_handle(&self) -> Arc<rusqlite::InterruptHandle> {
+        Arc::clone(&self.interrupt)
     }
 
     #[must_use]
@@ -125,11 +141,11 @@ impl SqliteDriver {
 
     /// Introspect tables, inline columns, primary keys, indexes, foreign keys, and views.
     pub fn introspect_schema(&self) -> QbResult<SchemaInfo> {
+        let conn = self.lock_conn()?;
         let mut tables = Vec::new();
         let mut views = Vec::new();
 
-        let mut stmt = self
-            .conn
+        let mut stmt = conn
             .prepare(
                 "SELECT name, type, sql FROM sqlite_master
                  WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite_%'
@@ -153,12 +169,11 @@ impl SqliteDriver {
                 continue;
             }
 
-            let columns = self.introspect_columns(&name)?;
-            let indexes = self.introspect_indexes(&name)?;
-            let foreign_keys = self.introspect_foreign_keys(&name)?;
+            let columns = Self::introspect_columns(&conn, &name)?;
+            let indexes = Self::introspect_indexes(&conn, &name)?;
+            let foreign_keys = Self::introspect_foreign_keys(&conn, &name)?;
             let escaped = name.replace('"', "\"\"");
-            let est_rows: Option<u64> = self
-                .conn
+            let est_rows: Option<u64> = conn
                 .query_row(&format!("SELECT COUNT(*) FROM \"{escaped}\""), [], |r| {
                     r.get::<_, i64>(0)
                 })
@@ -189,11 +204,10 @@ impl SqliteDriver {
         })
     }
 
-    fn introspect_columns(&self, table: &str) -> QbResult<Vec<ColumnInfo>> {
+    fn introspect_columns(conn: &Connection, table: &str) -> QbResult<Vec<ColumnInfo>> {
         let escaped = table.replace('"', "\"\"");
         // Use `table_xinfo` so generated columns (`hidden = 2` virtual, `hidden = 3` stored) are included.
-        let mut stmt = self
-            .conn
+        let mut stmt = conn
             .prepare(&format!("PRAGMA table_xinfo(\"{escaped}\")"))
             .map_err(|e| QbError::new(ErrorCode::StorageFailed, e.to_string()))?;
         let rows = stmt
@@ -238,10 +252,9 @@ impl SqliteDriver {
         Ok(out)
     }
 
-    fn introspect_indexes(&self, table: &str) -> QbResult<Vec<IndexInfo>> {
+    fn introspect_indexes(conn: &Connection, table: &str) -> QbResult<Vec<IndexInfo>> {
         let escaped = table.replace('"', "\"\"");
-        let mut stmt = self
-            .conn
+        let mut stmt = conn
             .prepare(&format!("PRAGMA index_list(\"{escaped}\")"))
             .map_err(|e| QbError::new(ErrorCode::StorageFailed, e.to_string()))?;
         let idx_rows: Vec<(String, bool, String)> = stmt
@@ -259,8 +272,7 @@ impl SqliteDriver {
         let mut out = Vec::new();
         for (idx_name, is_unique, origin) in idx_rows {
             let esc_idx = idx_name.replace('"', "\"\"");
-            let mut col_stmt = self
-                .conn
+            let mut col_stmt = conn
                 .prepare(&format!("PRAGMA index_info(\"{esc_idx}\")"))
                 .map_err(|e| QbError::new(ErrorCode::StorageFailed, e.to_string()))?;
             let cols: Vec<String> = col_stmt
@@ -282,10 +294,9 @@ impl SqliteDriver {
         Ok(out)
     }
 
-    fn introspect_foreign_keys(&self, table: &str) -> QbResult<Vec<ForeignKeyInfo>> {
+    fn introspect_foreign_keys(conn: &Connection, table: &str) -> QbResult<Vec<ForeignKeyInfo>> {
         let escaped = table.replace('"', "\"\"");
-        let mut stmt = self
-            .conn
+        let mut stmt = conn
             .prepare(&format!("PRAGMA foreign_key_list(\"{escaped}\")"))
             .map_err(|e| QbError::new(ErrorCode::StorageFailed, e.to_string()))?;
         let rows = stmt
@@ -311,8 +322,7 @@ impl SqliteDriver {
                     // SQLite shorthand `REFERENCES parent_table` targets the parent's PK column(s)
                     // ordered strictly by SQLite's `pk` ordinal (`1, 2, ...`), NOT table column order!
                     let ref_esc = ref_table.replace('"', "\"\"");
-                    let mut pk_cols: Vec<(i64, String)> = self
-                        .conn
+                    let mut pk_cols: Vec<(i64, String)> = conn
                         .prepare(&format!("PRAGMA table_xinfo(\"{ref_esc}\")"))
                         .and_then(|mut s| {
                             let mapped = s.query_map([], |r| {
@@ -363,14 +373,15 @@ impl SqliteDriver {
         read_only_authorizer: bool,
     ) -> QbResult<ColumnarResultSet> {
         struct QueryGuard<'a> {
-            conn: &'a Connection,
+            conn: MutexGuard<'a, Connection>,
             restore_limit: Option<i32>,
             clear_authorizer: bool,
         }
         impl Drop for QueryGuard<'_> {
             fn drop(&mut self) {
                 if self.clear_authorizer {
-                    self.conn
+                    let _ = self
+                        .conn
                         .authorizer(None::<fn(AuthContext<'_>) -> Authorization>);
                 }
                 if let Some(prev) = self.restore_limit {
@@ -379,35 +390,34 @@ impl SqliteDriver {
             }
         }
 
+        let mut conn = self.lock_conn()?;
         let restore_limit = max_bytes.and_then(|cap| {
             let cap_i32 = i32::try_from(cap.clamp(1024, i32::MAX as usize)).unwrap_or(i32::MAX);
-            self.conn
-                .set_limit(Limit::SQLITE_LIMIT_LENGTH, cap_i32)
-                .ok()
+            conn.set_limit(Limit::SQLITE_LIMIT_LENGTH, cap_i32).ok()
         });
         let enforce_ro = read_only_authorizer || self.read_only;
         if enforce_ro {
-            self.conn
-                .authorizer(Some(|ctx: AuthContext<'_>| match ctx.action {
-                    AuthAction::Select | AuthAction::Read { .. } | AuthAction::Recursive => {
-                        Authorization::Allow
-                    }
-                    AuthAction::Function { function_name }
-                        if !function_name.eq_ignore_ascii_case("load_extension") =>
-                    {
-                        Authorization::Allow
-                    }
-                    _ => Authorization::Deny,
-                }));
+            conn.authorizer(Some(|ctx: AuthContext<'_>| match ctx.action {
+                AuthAction::Select | AuthAction::Read { .. } | AuthAction::Recursive => {
+                    Authorization::Allow
+                }
+                AuthAction::Function { function_name }
+                    if !function_name.eq_ignore_ascii_case("load_extension") =>
+                {
+                    Authorization::Allow
+                }
+                _ => Authorization::Deny,
+            }))
+            .map_err(|e| QbError::new(ErrorCode::Internal, format!("sqlite authorizer: {e}")))?;
         }
-        let _guard = QueryGuard {
-            conn: &self.conn,
+        let guard = QueryGuard {
+            conn,
             restore_limit,
             clear_authorizer: enforce_ro,
         };
 
         let start = Instant::now();
-        let mut stmt = self
+        let mut stmt = guard
             .conn
             .prepare(sql)
             .map_err(|e| QbError::new(ErrorCode::InvalidArgument, e.to_string()))?;
@@ -428,10 +438,9 @@ impl SqliteDriver {
                 let name = stmt.column_name(i).unwrap_or("col").to_owned();
                 let decl = stmt
                     .columns()
-                    .get(i)
-                    .and_then(|c| c.decl_type())
-                    .unwrap_or("TEXT")
-                    .to_owned();
+                    .nth(i)
+                    .and_then(|c| c.decl_type().map(str::to_owned))
+                    .unwrap_or_else(|| "TEXT".to_owned());
                 let col_type = map_sqlite_type(&decl);
                 ColumnMeta {
                     name,
@@ -526,8 +535,8 @@ impl SqliteDriver {
                 "cannot execute write transaction on a read-only SQLite connection",
             ));
         }
-        let tx = self
-            .conn
+        let mut conn = self.lock_conn()?;
+        let tx = conn
             .transaction()
             .map_err(|e| QbError::new(ErrorCode::StorageFailed, e.to_string()))?;
         let mut total_affected = 0u64;

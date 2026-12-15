@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"bytes"
+	"context"
 	"io"
 	"log/slog"
 	"net/http"
@@ -27,7 +28,7 @@ func TestShareAndPortalCORSMiddleware(t *testing.T) {
 	}))
 
 	// 1. Allowed preflight from PUBLIC_SHARE_ORIGIN on /v2/shared/*
-	req := httptest.NewRequest(http.MethodOptions, "/v2/shared/abc123", nil)
+	req := httptest.NewRequestWithContext(context.Background(), http.MethodOptions, "/v2/shared/abc123", nil)
 	req.Header.Set("Origin", "https://share.qrybase.dev")
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
@@ -39,7 +40,7 @@ func TestShareAndPortalCORSMiddleware(t *testing.T) {
 	}
 
 	// 2. Disallowed preflight from unknown origin
-	req = httptest.NewRequest(http.MethodOptions, "/v2/shared/abc123", nil)
+	req = httptest.NewRequestWithContext(context.Background(), http.MethodOptions, "/v2/shared/abc123", nil)
 	req.Header.Set("Origin", "https://evil.example")
 	rec = httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
@@ -51,7 +52,7 @@ func TestShareAndPortalCORSMiddleware(t *testing.T) {
 	}
 
 	// 3. Share origin must NOT get CORS on authenticated /v2/sync routes
-	req = httptest.NewRequest(http.MethodGet, "/v2/sync/scopes", nil)
+	req = httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/v2/sync/scopes", nil)
 	req.Header.Set("Origin", "https://share.qrybase.dev")
 	rec = httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
@@ -60,7 +61,7 @@ func TestShareAndPortalCORSMiddleware(t *testing.T) {
 	}
 
 	// 4. Configured PUBLIC_ACCOUNT_ORIGIN gets strict CORS on portal /v2/* and /oauth/token routes
-	req = httptest.NewRequest(http.MethodOptions, "/v2/me", nil)
+	req = httptest.NewRequestWithContext(context.Background(), http.MethodOptions, "/v2/me", nil)
 	req.Header.Set("Origin", "https://account.qrybase.dev")
 	rec = httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
@@ -105,7 +106,7 @@ func TestSecurityHeadersAndCORSOnRateLimit(t *testing.T) {
 	}))
 
 	for i := range 2 {
-		req := httptest.NewRequest(http.MethodGet, "/v2/me", nil)
+		req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/v2/me", nil)
 		req.RemoteAddr = "203.0.113.10:12345"
 		req.Header.Set("Origin", "https://account.qrybase.dev")
 		rec := httptest.NewRecorder()
@@ -150,7 +151,7 @@ func TestAccessLogsRedactPublicShareToken(t *testing.T) {
 		"/v2/shared//" + sharePathSegment + "/report",
 		"/v2/shared/" + sharePathSegment + "/..",
 	} {
-		req := httptest.NewRequest(http.MethodGet, p, nil)
+		req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, p, nil)
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, req)
 	}

@@ -9,7 +9,7 @@ import (
 func TestConfigValidation(t *testing.T) {
 	t.Parallel()
 
-	base := map[string]string{
+	base := map[string]string{ //nolint:gosec // synthetic unit test configuration fixture
 		"PROFILE":                  "selfhosted",
 		"DATABASE_URL":             "postgres://qrybase:pass@127.0.0.1:5432/qrybase",
 		"PUBLIC_API_ORIGIN":        "https://qrybase.acme.internal",

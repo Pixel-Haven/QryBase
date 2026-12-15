@@ -45,13 +45,14 @@ func TestSwipeOAuthClientCreateAndPollPayment(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodPost && r.URL.Path == "/oauth2/token":
-			if err := r.ParseForm(); err != nil {
+			r.Body = http.MaxBytesReader(w, r.Body, 64*1024)
+			if err := r.ParseForm(); err != nil { //nolint:gosec // bounded by MaxBytesReader above in unit test server
 				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
-			if r.FormValue("grant_type") != "client_credentials" ||
+			if r.FormValue("grant_type") != "client_credentials" || //nolint:gosec // bounded test request
 				r.FormValue("client_id") != "cid_swipe_test" ||
-				r.FormValue("client_secret") != "csec_swipe_test" {
+				r.FormValue("client_secret") != "csec_swipe_test" { //nolint:gosec // bounded test request
 				w.WriteHeader(http.StatusUnauthorized)
 				return
 			}
@@ -107,7 +108,7 @@ func TestSwipeOAuthClientCreateAndPollPayment(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	client := NewSwipeClient(SwipeConfig{
+	client := NewSwipeClient(SwipeConfig{ //nolint:gosec // synthetic unit test credentials
 		APIBaseURL:   srv.URL,
 		TokenURL:     srv.URL + "/oauth2/token",
 		ClientID:     "cid_swipe_test",
