@@ -10,6 +10,7 @@ use qb_core::{
     CellValue, ColumnInfo, ColumnMeta, ColumnType, ColumnarResultSet, DatabaseInfo, SafeModeLevel,
     SchemaInfo, TableInfo, TlsMode,
 };
+use qb_driver_kafka::{KafkaDriver, sasl::SaslMechanism};
 use qb_driver_mysql::MySqlDriver;
 use qb_driver_postgres::PostgresDriver;
 use qb_driver_redis::{RedisDriver, RespValue};
@@ -21,9 +22,9 @@ use qb_session::{
     try_build_table_browse_query,
 };
 use qb_sql::{
-    SafeModeAction, SqlDialect, beautify_sql, complete_sql, evaluate_redis_safe_mode,
-    evaluate_safe_mode, split_statements, statement_at_cursor, tokenize, tokenize_json_dsl,
-    tokenize_redis,
+    SafeModeAction, SqlDialect, beautify_sql, complete_sql, evaluate_kafka_safe_mode,
+    evaluate_redis_safe_mode, evaluate_safe_mode, split_statements, statement_at_cursor, tokenize,
+    tokenize_json_dsl, tokenize_kafka, tokenize_redis,
 };
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
@@ -45,6 +46,7 @@ enum ActiveDriver {
     Postgres(PostgresDriver),
     Mysql(MySqlDriver),
     Redis(RedisDriver),
+    Kafka(KafkaDriver),
 }
 
 type TableKey = (String, String);
@@ -72,6 +74,7 @@ impl SessionState {
             ActiveDriver::Sqlite(_) => "main".to_owned(),
             ActiveDriver::Postgres(_) => "public".to_owned(),
             ActiveDriver::Mysql(_) | ActiveDriver::Redis(_) => self.database.clone(),
+            ActiveDriver::Kafka(_) => "kafka".to_owned(),
         }
     }
 
@@ -419,6 +422,7 @@ pub unsafe extern "C" fn qb_sql_highlight_tokens_json(
         let raw_dialect = c_str_to_rust(dialect);
         let tokens = match raw_dialect.trim().to_ascii_lowercase().as_str() {
             "redis" | "valkey" => tokenize_redis(&s),
+            "kafka" | "redpanda" => tokenize_kafka(&s),
             "mongodb" | "mongo" | "elasticsearch" | "dynamodb" | "json" => tokenize_json_dsl(&s),
             _ => tokenize(&s, parse_dialect(&raw_dialect)),
         };
@@ -501,6 +505,21 @@ pub unsafe extern "C" fn qb_sql_evaluate_redis_safe_mode_json(
         let owned = parse_redis_args(cmd.trim());
         let parts: Vec<&str> = owned.iter().map(String::as_str).collect();
         let assessment = evaluate_redis_safe_mode(&parts, l);
+        json_ok(&assessment)
+    })
+}
+
+/// # Safety
+/// Every non-null `*const c_char` argument must point to a valid NUL-terminated C string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn qb_sql_evaluate_kafka_safe_mode_json(
+    command: *const c_char,
+    level: *const c_char,
+) -> *mut c_char {
+    ffi_guard_ptr(|| {
+        let cmd = c_str_to_rust(command);
+        let l = parse_safe_mode(&c_str_to_rust(level));
+        let assessment = evaluate_kafka_safe_mode(&cmd, l);
         json_ok(&assessment)
     })
 }
@@ -908,6 +927,99 @@ fn open_redis_inner(
     }
 }
 
+/// # Safety
+/// Every non-null `*const c_char` argument must point to a valid NUL-terminated C string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn qb_kafka_open_tls(
+    host: *const c_char,
+    port: u16,
+    username: *const c_char,
+    password: *const c_char,
+    sasl_mechanism: *const c_char,
+    tls_mode: *const c_char,
+    ca_pem_path: *const c_char,
+) -> u64 {
+    ffi_guard_u64(|| {
+        clear_last_error();
+        let mode = match parse_tls_mode(&c_str_to_rust(tls_mode)) {
+            Ok(m) => m,
+            Err(e) => {
+                set_last_error(e);
+                return 0;
+            }
+        };
+        let mech = match SaslMechanism::parse(&c_str_to_rust(sasl_mechanism)) {
+            Ok(m) => m,
+            Err(e) => {
+                set_last_error(e.message());
+                return 0;
+            }
+        };
+        let Some(rt) = runtime() else {
+            set_last_error("tokio runtime unavailable");
+            return 0;
+        };
+        let h = c_str_to_rust(host);
+        let u_raw = c_str_to_rust(username);
+        let pw_raw = Zeroizing::new(c_str_to_rust(password));
+        let ca_raw = c_str_to_rust(ca_pem_path);
+
+        let connect_res = {
+            let user = if u_raw.is_empty() {
+                None
+            } else {
+                Some(u_raw.as_str())
+            };
+            let pw = if pw_raw.is_empty() {
+                None
+            } else {
+                Some(pw_raw.as_str())
+            };
+            let ca = if ca_raw.trim().is_empty() {
+                None
+            } else {
+                Some(ca_raw.as_str())
+            };
+            rt.block_on(KafkaDriver::connect_tcp_with_tls(
+                &h,
+                port,
+                user,
+                pw,
+                mech,
+                mode,
+                ca.map(Path::new),
+            ))
+        };
+        drop(pw_raw);
+
+        let driver = match connect_res {
+            Ok(d) => d,
+            Err(e) => {
+                set_last_error(e.message());
+                return 0;
+            }
+        };
+        let handle = NEXT_HANDLE.fetch_add(1, Ordering::Relaxed);
+        let state = Arc::new(Mutex::new(SessionState {
+            dialect: SqlDialect::Postgres,
+            database: "kafka".to_owned(),
+            active_schema: "kafka".to_owned(),
+            active_table: String::new(),
+            read_only: false,
+            driver: ActiveDriver::Kafka(driver),
+            ledgers: BTreeMap::new(),
+            table_column_types: HashMap::new(),
+        }));
+        if let Ok(mut map) = sessions().lock() {
+            map.insert(handle, state);
+            handle
+        } else {
+            set_last_error("session lock poisoned");
+            0
+        }
+    })
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn qb_session_close(handle: u64) {
     ffi_guard_void(|| {
@@ -926,10 +1038,10 @@ pub extern "C" fn qb_session_list_databases_json(handle: u64) -> *mut c_char {
         let Some(arc) = get_session(handle) else {
             return json_err("not_found", "invalid session handle");
         };
-        let Ok(sess) = arc.lock() else {
+        let Ok(mut sess) = arc.lock() else {
             return json_err("internal", "session lock poisoned");
         };
-        let res = match &sess.driver {
+        let res = match &mut sess.driver {
             ActiveDriver::Sqlite(d) => d.list_databases(),
             ActiveDriver::Postgres(d) => match runtime() {
                 Some(rt) => rt.block_on(d.list_databases()),
@@ -946,6 +1058,10 @@ pub extern "C" fn qb_session_list_databases_json(handle: u64) -> *mut c_char {
                     is_default: i == 0,
                 })
                 .collect()),
+            ActiveDriver::Kafka(d) => match runtime() {
+                Some(rt) => rt.block_on(d.list_databases()),
+                None => return json_err("internal", "tokio runtime unavailable"),
+            },
         };
         match res {
             Ok(dbs) => json_ok(&dbs),
@@ -980,7 +1096,7 @@ pub unsafe extern "C" fn qb_session_create_database_json(
         let Some(arc) = get_session(handle) else {
             return json_err("not_found", "invalid session handle");
         };
-        let Ok(sess) = arc.lock() else {
+        let Ok(mut sess) = arc.lock() else {
             return json_err("internal", "session lock poisoned");
         };
         if sess.read_only {
@@ -989,13 +1105,21 @@ pub unsafe extern "C" fn qb_session_create_database_json(
                 "Cannot create database on a Read-Only connection",
             );
         }
-        let res = match &sess.driver {
+        let res = match &mut sess.driver {
             ActiveDriver::Postgres(d) => match runtime() {
                 Some(rt) => rt.block_on(d.create_database(&db_name, enc_opt, col_opt)),
                 None => return json_err("internal", "tokio runtime unavailable"),
             },
             ActiveDriver::Mysql(d) => match runtime() {
                 Some(rt) => rt.block_on(d.create_database(&db_name, enc_opt, col_opt)),
+                None => return json_err("internal", "tokio runtime unavailable"),
+            },
+            ActiveDriver::Kafka(d) => match runtime() {
+                Some(rt) => {
+                    let parts = enc_opt.and_then(|s| s.parse::<i32>().ok()).unwrap_or(1);
+                    let rep = col_opt.and_then(|s| s.parse::<i16>().ok()).unwrap_or(1);
+                    rt.block_on(d.create_topic(&db_name, parts, rep))
+                }
                 None => return json_err("internal", "tokio runtime unavailable"),
             },
             ActiveDriver::Sqlite(_) => Err(qb_core::QbError::new(
@@ -1028,6 +1152,7 @@ pub extern "C" fn qb_session_server_info_json(handle: u64) -> *mut c_char {
             ActiveDriver::Mysql(d) => (d.server_version().to_owned(), d.tls_active()),
             ActiveDriver::Sqlite(_) => ("SQLite 3".to_owned(), false),
             ActiveDriver::Redis(_) => ("Redis".to_owned(), false),
+            ActiveDriver::Kafka(d) => (d.server_version().to_owned(), d.tls_active()),
         };
         json_ok(&serde_json::json!({
             "server_version": server_version,
@@ -1053,6 +1178,7 @@ pub extern "C" fn qb_session_list_schemas_json(handle: u64) -> *mut c_char {
                 None => return json_err("internal", "tokio runtime unavailable"),
             },
             ActiveDriver::Mysql(_) | ActiveDriver::Redis(_) => Ok(vec![sess.database.clone()]),
+            ActiveDriver::Kafka(_) => Ok(vec!["kafka".to_owned()]),
         };
         match res {
             Ok(schemas) => json_ok(&schemas),
@@ -1076,7 +1202,8 @@ pub unsafe extern "C" fn qb_session_introspect_schema_json(
         let Ok(mut sess) = arc.lock() else {
             return json_err("internal", "session lock poisoned");
         };
-        let res = match &sess.driver {
+        let sess_db = sess.database.clone();
+        let res = match &mut sess.driver {
             ActiveDriver::Sqlite(d) => d.introspect_schema(),
             ActiveDriver::Postgres(d) => match runtime() {
                 Some(rt) => rt.block_on(d.introspect_schema(if schema_name.is_empty() {
@@ -1088,16 +1215,20 @@ pub unsafe extern "C" fn qb_session_introspect_schema_json(
             },
             ActiveDriver::Mysql(d) => match runtime() {
                 Some(rt) => rt.block_on(d.introspect_schema(if schema_name.is_empty() {
-                    &sess.database
+                    &sess_db
                 } else {
                     &schema_name
                 })),
                 None => return json_err("internal", "tokio runtime unavailable"),
             },
+            ActiveDriver::Kafka(d) => match runtime() {
+                Some(rt) => rt.block_on(d.introspect_schema()),
+                None => return json_err("internal", "tokio runtime unavailable"),
+            },
             ActiveDriver::Redis(_) => Ok(SchemaInfo {
-                name: sess.database.clone(),
+                name: sess_db.clone(),
                 tables: vec![TableInfo {
-                    schema: sess.database.clone(),
+                    schema: sess_db.clone(),
                     name: "keys".to_owned(),
                     estimated_rows: None,
                     columns: vec![
@@ -1335,6 +1466,10 @@ pub unsafe extern "C" fn qb_session_execute_query_json(
         let dialect = sess.dialect;
         let mut selected_redis_db: Option<String> = None;
         let res = match &mut sess.driver {
+            ActiveDriver::Kafka(d) => match runtime() {
+                Some(rt) => rt.block_on(d.execute_command(&sql_str, max_rows)),
+                None => return json_err("internal", "tokio runtime unavailable"),
+            },
             ActiveDriver::Redis(d) => match execute_redis_text(d, &sql_str, max_rows) {
                 Ok((rs, is_err)) => {
                     if !is_err {
@@ -1527,6 +1662,17 @@ pub unsafe extern "C" fn qb_session_build_browse_sql_json(
         }
         sess.active_schema = sess.normalize_schema(&sc);
         sess.active_table.clone_from(&tbl);
+
+        if matches!(sess.driver, ActiveDriver::Kafka(_)) {
+            let lim = if limit == 0 { 100 } else { limit.min(5000) };
+            let escaped = tbl.replace('"', "\\\"");
+            let mut cmd = format!("CONSUME \"{escaped}\"");
+            if offset > 0 {
+                cmd.push_str(&format!(" OFFSET {offset}"));
+            }
+            cmd.push_str(&format!(" LIMIT {lim}"));
+            return json_ok(&serde_json::json!({ "sql": cmd }));
+        }
 
         let raw_filters = c_str_to_rust(filters_json);
         let filters: Vec<FilterRule> = if raw_filters.trim().is_empty() {
@@ -2175,6 +2321,12 @@ fn commit_staged_inner(
             return json_err(
                 "unsupported",
                 "SQL transactional commits are not supported on Redis key-value sessions",
+            );
+        }
+        ActiveDriver::Kafka(_) => {
+            return json_err(
+                "unsupported",
+                "Use PRODUCE <topic> KEY '...' VALUE '...' to publish messages to Apache Kafka",
             );
         }
     };

@@ -27,6 +27,7 @@ pub fn import_connection_url(raw: &str, name: Option<&str>) -> QbResult<Connecti
         "sqlite" | "sqlite3" | "file" => EngineKind::Sqlite,
         "duckdb" => EngineKind::Duckdb,
         "redis" | "rediss" | "valkey" => EngineKind::Redis,
+        "kafka" | "kafkas" | "redpanda" => EngineKind::Kafka,
         "mongodb" | "mongodb+srv" => EngineKind::Mongodb,
         "clickhouse" | "clickhouses" => EngineKind::Clickhouse,
         "mssql" | "sqlserver" => EngineKind::Mssql,
@@ -119,7 +120,7 @@ pub fn import_connection_url(raw: &str, name: Option<&str>) -> QbResult<Connecti
         None | Some("") => {
             if matches!(
                 scheme_low.as_str(),
-                "rediss" | "clickhouses" | "mongodb+srv"
+                "rediss" | "kafkas" | "clickhouses" | "mongodb+srv"
             ) {
                 TlsMode::VerifyFull
             } else {

@@ -15,6 +15,7 @@ path = "src/main.rs"
 
 [dependencies]
 qb-core.workspace = true
+qb-driver-kafka.workspace = true
 qb-driver-postgres.workspace = true
 qb-driver-sqlite.workspace = true
 qb-export.workspace = true

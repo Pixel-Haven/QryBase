@@ -430,6 +430,35 @@ public enum QryBaseCore {
         return h
     }
 
+    public static func openKafka(
+        host: String,
+        port: UInt16,
+        username: String = "",
+        password: String = "",
+        saslMechanism: String = "none",
+        tlsMode: String = "prefer",
+        caPemPath: String = ""
+    ) throws -> UInt64 {
+        let h = host.withCString { hPtr in
+            username.withCString { uPtr in
+                password.withCString { pPtr in
+                    saslMechanism.withCString { sPtr in
+                        tlsMode.withCString { tPtr in
+                            caPemPath.withCString { cPtr in
+                                qb_kafka_open_tls(hPtr, port, uPtr, pPtr, sPtr, tPtr, cPtr)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        guard h != 0 else {
+            let detail = lastError()
+            throw CoreError(message: detail.isEmpty ? "Failed to connect to Kafka \(host):\(port)" : detail)
+        }
+        return h
+    }
+
     public static func closeSession(_ handle: UInt64) {
         qb_session_close(handle)
     }
@@ -565,6 +594,15 @@ public enum QryBaseCore {
         let raw = command.withCString { cPtr in
             level.withCString { lPtr in
                 takeString(qb_sql_evaluate_redis_safe_mode_json(cPtr, lPtr))
+            }
+        }
+        return try decodeJSON(raw)
+    }
+
+    public static func evaluateKafkaSafeMode(command: String, level: String) throws -> CoreSafeModeAssessment {
+        let raw = command.withCString { cPtr in
+            level.withCString { lPtr in
+                takeString(qb_sql_evaluate_kafka_safe_mode_json(cPtr, lPtr))
             }
         }
         return try decodeJSON(raw)

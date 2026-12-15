@@ -12,6 +12,7 @@ pub enum EngineKind {
     Mssql,
     Clickhouse,
     Redis,
+    Kafka,
     Mongodb,
     Cassandra,
 }
@@ -28,6 +29,7 @@ impl EngineKind {
             Self::Mssql => "Ms",
             Self::Clickhouse => "Ch",
             Self::Redis => "Rd",
+            Self::Kafka => "Kf",
             Self::Mongodb => "Mg",
             Self::Cassandra => "Cs",
         }
@@ -37,6 +39,7 @@ impl EngineKind {
     pub const fn data_model(self) -> DataModel {
         match self {
             Self::Redis => DataModel::KeyValue,
+            Self::Kafka => DataModel::Stream,
             Self::Mongodb => DataModel::Document,
             _ => DataModel::Sql,
         }
@@ -51,6 +54,7 @@ impl EngineKind {
             Self::Mssql => 1433,
             Self::Clickhouse => 8443,
             Self::Redis => 6379,
+            Self::Kafka => 9092,
             Self::Mongodb => 27017,
             Self::Cassandra => 9042,
         }

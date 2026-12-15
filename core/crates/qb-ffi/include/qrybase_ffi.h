@@ -18,6 +18,7 @@ char *qb_sql_statement_at_cursor_json(const char *sql, size_t cursor_byte, const
 char *qb_sql_beautify(const char *sql, const char *dialect);
 char *qb_sql_evaluate_safe_mode_json(const char *sql, const char *level, const char *dialect);
 char *qb_sql_evaluate_redis_safe_mode_json(const char *command, const char *level);
+char *qb_sql_evaluate_kafka_safe_mode_json(const char *command, const char *level);
 char *qb_sql_complete_json(const char *sql, size_t cursor_byte, const char *tables_json, const char *dialect);
 
 uint64_t qb_sqlite_open(const char *path);
@@ -47,6 +48,15 @@ uint64_t qb_redis_open_tls(
     uint16_t port,
     const char *username,
     const char *password,
+    const char *tls_mode,
+    const char *ca_pem_path
+);
+uint64_t qb_kafka_open_tls(
+    const char *host,
+    uint16_t port,
+    const char *username,
+    const char *password,
+    const char *sasl_mechanism,
     const char *tls_mode,
     const char *ca_pem_path
 );

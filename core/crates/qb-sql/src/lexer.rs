@@ -2658,6 +2658,128 @@ pub fn tokenize_json_dsl(src: &str) -> Vec<SqlToken> {
     tokens
 }
 
+const KAFKA_COMMANDS: &[&str] = &[
+    "BROKERS", "CLUSTER", "CONSUME", "CREATE", "DELETE", "DESC", "DESCRIBE", "DROP", "FETCH",
+    "FROM", "GROUPS", "INFO", "LIST", "OFFSETS", "PEEK", "PRODUCE", "PUBLISH", "SELECT", "SHOW",
+    "TOPICS", "WHERE",
+];
+
+const KAFKA_OPTIONS: &[&str] = &[
+    "BEGINNING",
+    "CONSUMERS",
+    "EARLIEST",
+    "END",
+    "GROUP",
+    "HEADER",
+    "KEY",
+    "LATEST",
+    "LIMIT",
+    "MSG",
+    "OFFSET",
+    "PART",
+    "PARTITION",
+    "PARTITIONS",
+    "PAYLOAD",
+    "RECENT",
+    "REPLICAS",
+    "REPLICATION",
+    "START",
+    "TAIL",
+    "TOPIC",
+    "VALUE",
+];
+
+/// Tokenize Apache Kafka console commands for syntax highlighting with exact UTF-16 spans.
+#[must_use]
+pub fn tokenize_kafka(src: &str) -> Vec<SqlToken> {
+    let bytes = src.as_bytes();
+    let len = bytes.len();
+    let mut i = 0usize;
+    let mut utf16_pos = 0usize;
+    let mut tokens = Vec::new();
+
+    while i < len {
+        let start = i;
+        let utf16_start = utf16_pos;
+        let b = bytes[i];
+
+        let kind = if b.is_ascii_whitespace() {
+            while i < len && bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            SqlTokenKind::Whitespace
+        } else if b == b'#'
+            || (b == b'-' && i + 1 < len && bytes[i + 1] == b'-')
+            || (b == b'/' && i + 1 < len && bytes[i + 1] == b'/')
+        {
+            while i < len && bytes[i] != b'\n' {
+                i += 1;
+            }
+            SqlTokenKind::Comment
+        } else if b == b'\'' || b == b'"' {
+            let q = b;
+            i += 1;
+            while i < len {
+                if bytes[i] == b'\\' && i + 1 < len {
+                    i += 2;
+                    continue;
+                }
+                if bytes[i] == q {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            SqlTokenKind::StringLiteral
+        } else if matches!(b, b';' | b',' | b'(' | b')') {
+            i += 1;
+            SqlTokenKind::Punctuation
+        } else if matches!(b, b'=' | b'<' | b'>' | b'*') {
+            i += 1;
+            while i < len && matches!(bytes[i], b'=' | b'<' | b'>') {
+                i += 1;
+            }
+            SqlTokenKind::Operator
+        } else {
+            while i < len
+                && !bytes[i].is_ascii_whitespace()
+                && !matches!(bytes[i], b';' | b',' | b'(' | b')' | b'=' | b'<' | b'>')
+            {
+                i += 1;
+            }
+            let word = &src[start..i];
+            let upper = word.to_ascii_uppercase();
+            if KAFKA_COMMANDS.contains(&upper.as_str()) {
+                SqlTokenKind::Keyword
+            } else if KAFKA_OPTIONS.contains(&upper.as_str()) {
+                SqlTokenKind::Function
+            } else if word
+                .strip_prefix('-')
+                .unwrap_or(word)
+                .chars()
+                .all(|c| c.is_ascii_digit())
+                && word.chars().any(|c| c.is_ascii_digit())
+            {
+                SqlTokenKind::NumberLiteral
+            } else {
+                SqlTokenKind::Identifier
+            }
+        };
+
+        let slice = &src[start..i];
+        let utf16_len = slice.encode_utf16().count();
+        tokens.push(SqlToken {
+            kind,
+            byte_start: start,
+            byte_end: i,
+            utf16_start,
+            utf16_len,
+        });
+        utf16_pos += utf16_len;
+    }
+    tokens
+}
+
 #[cfg(test)]
 mod non_sql_lexer_tests {
     use super::*;
@@ -2724,6 +2846,33 @@ mod non_sql_lexer_tests {
         assert!(
             toks.iter()
                 .any(|t| t.kind == SqlTokenKind::NumberLiteral && t.slice(mql) == "30")
+        );
+    }
+
+    #[test]
+    fn tokenizes_kafka_commands_options_and_payloads() {
+        let cmd = "PRODUCE orders PARTITION 0 KEY 'ord-1' VALUE '{\"ok\":true}'\n-- tail\nCONSUME orders OFFSET earliest LIMIT 25";
+        let toks = tokenize_kafka(cmd);
+        assert!(
+            toks.iter()
+                .any(|t| t.kind == SqlTokenKind::Keyword && t.slice(cmd) == "PRODUCE")
+        );
+        assert!(
+            toks.iter()
+                .any(|t| t.kind == SqlTokenKind::Function && t.slice(cmd) == "PARTITION")
+        );
+        assert!(
+            toks.iter()
+                .any(|t| t.kind == SqlTokenKind::StringLiteral && t.slice(cmd) == "'ord-1'")
+        );
+        assert!(toks.iter().any(|t| t.kind == SqlTokenKind::Comment));
+        assert!(
+            toks.iter()
+                .any(|t| t.kind == SqlTokenKind::Keyword && t.slice(cmd) == "CONSUME")
+        );
+        assert!(
+            toks.iter()
+                .any(|t| t.kind == SqlTokenKind::NumberLiteral && t.slice(cmd) == "25")
         );
     }
 }

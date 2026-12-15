@@ -1414,6 +1414,7 @@ struct CreateConnectionSheet: View {
 
     // Authentication
     @State private var promptPasswordOnConnect: Bool = false
+    @State private var saslMechanism: String = "none"
     @State private var user: String = "postgres"
     @State private var savePasswordInKeychain: Bool = true
     @State private var password: String = ""
@@ -1509,6 +1510,7 @@ struct CreateConnectionSheet: View {
             }
             tlsMode = existing.tlsMode
             tlsCaPath = existing.tlsCaPath ?? ""
+            saslMechanism = existing.saslMechanism
             sshEnabled = existing.sshEnabled
             sshHost = existing.sshHost
             sshPort = String(existing.sshPort)
@@ -1533,6 +1535,7 @@ struct CreateConnectionSheet: View {
             user = chosen.defaultUsername
             database = chosen.defaultDatabase
             tlsMode = chosen.defaultTlsMode
+            saslMechanism = "none"
             sqlitePath = ":memory:"
             sqliteInMemory = false
         }
@@ -1569,6 +1572,8 @@ struct CreateConnectionSheet: View {
         switch engine.driverFamily {
         case .redis:
             resolvedDB = trimmedDB.isEmpty ? "db0" : trimmedDB
+        case .kafka:
+            resolvedDB = trimmedDB.isEmpty ? "kafka" : trimmedDB
         case .sqlite:
             resolvedDB = resolvedSQLitePath == ":memory:"
                 ? "main"
@@ -1584,6 +1589,9 @@ struct CreateConnectionSheet: View {
             subtitle = resolvedSQLitePath
         } else if engine.driverFamily == .redis {
             subtitle = "\(resolvedHost):\(resolvedPort) (\(resolvedDB))"
+        } else if engine.driverFamily == .kafka {
+            let mechTag = saslMechanism == "none" ? "" : " · \(saslMechanism)"
+            subtitle = "\(resolvedHost):\(resolvedPort)\(mechTag)"
         } else if resolvedDB.isEmpty {
             subtitle = "\(resolvedHost):\(resolvedPort)"
         } else {
@@ -1607,6 +1615,7 @@ struct CreateConnectionSheet: View {
             safeMode: safeMode,
             tlsMode: engine.isFileBased ? "disable" : tlsMode,
             tlsCaPath: (engine.isFileBased || trimmedCA.isEmpty) ? nil : trimmedCA,
+            saslMechanism: engine == .kafka ? saslMechanism : "none",
             savePasswordInKeychain: savePasswordInKeychain,
             promptPasswordOnConnect: promptPasswordOnConnect,
             readOnly: readOnly,
@@ -1642,6 +1651,7 @@ struct CreateConnectionSheet: View {
             case "mysql": engine = .mysql
             case "mariadb", "singlestore": engine = .mariadb
             case "redis", "valkey": engine = .redis
+            case "kafka", "redpanda": engine = .kafka
             case "sqlite", "sqlite3": engine = .sqlite
             case "libsql": engine = .libsql
             default:
@@ -2059,8 +2069,11 @@ struct CreateConnectionSheet: View {
                             .frame(width: 90)
                     }
                     settingsDivider
-                    settingsRow("Database") {
-                        TextField(engine == .redis ? "db0" : "postgres", text: $database)
+                    settingsRow(engine == .kafka ? "Cluster / Namespace" : "Database") {
+                        TextField(
+                            engine == .redis ? "db0" : (engine == .kafka ? "kafka" : "postgres"),
+                            text: $database
+                        )
                             .textFieldStyle(.plain)
                             .multilineTextAlignment(.trailing)
                             .font(.system(size: 13))
@@ -2073,7 +2086,9 @@ struct CreateConnectionSheet: View {
                         TextField(
                             engine == .redis
                                 ? "rediss://default:pass@host:6379/0"
-                                : "postgres://user:pass@host:5432/postgres?sslmode=require",
+                                : (engine == .kafka
+                                    ? "kafkas://user:pass@broker:9092?sasl=SCRAM-SHA-256"
+                                    : "postgres://user:pass@host:5432/postgres?sslmode=require"),
                             text: $connectionURLInput
                         )
                         .textFieldStyle(.plain)
@@ -2098,7 +2113,32 @@ struct CreateConnectionSheet: View {
             settingsSectionHeader("Authentication")
             settingsCard {
                 settingsRow("Method") {
-                    inlineMenuLabel("Password")
+                    if engine == .kafka {
+                        Menu {
+                            ForEach([
+                                ("none", "None (No Auth)"),
+                                ("PLAIN", "SASL / PLAIN"),
+                                ("SCRAM-SHA-256", "SASL / SCRAM-SHA-256"),
+                                ("SCRAM-SHA-512", "SASL / SCRAM-SHA-512"),
+                            ], id: \.0) { code, label in
+                                Button {
+                                    saslMechanism = code
+                                } label: {
+                                    HStack {
+                                        Text(label)
+                                        if saslMechanism == code { Image(systemName: "checkmark") }
+                                    }
+                                }
+                            }
+                        } label: {
+                            inlineMenuLabel(saslMechanism == "none" ? "None" : "SASL / \(saslMechanism)")
+                        }
+                        .menuStyle(.borderlessButton)
+                        .menuIndicator(.hidden)
+                        .fixedSize()
+                    } else {
+                        inlineMenuLabel("Password")
+                    }
                 }
                 settingsDivider
                 settingsRow("Credentials") {
@@ -2128,7 +2168,10 @@ struct CreateConnectionSheet: View {
                 }
                 settingsDivider
                 settingsRow("Username") {
-                    TextField(engine == .redis ? "default (optional)" : "postgres", text: $user)
+                    TextField(
+                        engine == .redis ? "default (optional)" : (engine == .kafka ? "SASL username (optional)" : "postgres"),
+                        text: $user
+                    )
                         .textFieldStyle(.plain)
                         .multilineTextAlignment(.trailing)
                         .font(.system(size: 13))
@@ -2462,7 +2505,7 @@ struct CreateConnectionSheet: View {
             }
         }
 
-        if engine != .redis {
+        if engine != .redis && engine != .kafka {
             settingsSectionHeader("Startup SQL (Optional)")
             VStack(spacing: 0) {
                 SyntaxHighlightedQueryEditor(

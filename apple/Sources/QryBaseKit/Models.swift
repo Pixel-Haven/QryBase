@@ -137,6 +137,7 @@ public enum EngineDriverFamily: String, Sendable {
     case mysql
     case sqlite
     case redis
+    case kafka
     case pluginPending
 }
 
@@ -158,6 +159,7 @@ public enum ConnectionEngine: String, Codable, CaseIterable, Sendable {
     case mongodb
     case snowflake
     case redis
+    case kafka
     case sqlite
     case duckdb
     case oracle
@@ -175,6 +177,8 @@ public enum ConnectionEngine: String, Codable, CaseIterable, Sendable {
             return .sqlite
         case .redis:
             return .redis
+        case .kafka:
+            return .kafka
         default:
             return .pluginPending
         }
@@ -189,7 +193,7 @@ public enum ConnectionEngine: String, Codable, CaseIterable, Sendable {
     }
 
     public var supportsCreateDatabase: Bool {
-        driverFamily == .postgres || driverFamily == .mysql
+        driverFamily == .postgres || driverFamily == .mysql || driverFamily == .kafka
     }
 
     public var badge: String {
@@ -211,6 +215,7 @@ public enum ConnectionEngine: String, Codable, CaseIterable, Sendable {
         case .mongodb:       return "Mg"
         case .snowflake:     return "Nf"
         case .redis:         return "Re"
+        case .kafka:         return "Kf"
         case .sqlite:        return "Sl"
         case .duckdb:        return "Du"
         case .oracle:        return "Oc"
@@ -239,6 +244,7 @@ public enum ConnectionEngine: String, Codable, CaseIterable, Sendable {
         case .mongodb:       return "MongoDB"
         case .snowflake:     return "Snowflake"
         case .redis:         return "Redis"
+        case .kafka:         return "Apache Kafka"
         case .sqlite:        return "SQLite"
         case .duckdb:        return "DuckDB"
         case .oracle:        return "Oracle"
@@ -262,6 +268,8 @@ public enum ConnectionEngine: String, Codable, CaseIterable, Sendable {
             return "clickhouse"
         case .redis:
             return "redis"
+        case .kafka:
+            return "kafka"
         case .mongodb:
             return "mongodb"
         case .elasticsearch:
@@ -292,6 +300,7 @@ public enum ConnectionEngine: String, Codable, CaseIterable, Sendable {
         case .mongodb:       return 0x279A43
         case .snowflake:     return 0x29B5E8
         case .redis:         return 0xC62828
+        case .kafka:         return 0x0EA5A4
         case .sqlite:        return 0x8E24AA
         case .duckdb:        return 0x111111
         case .oracle:        return 0xE51C23
@@ -314,6 +323,7 @@ public enum ConnectionEngine: String, Codable, CaseIterable, Sendable {
         case .elasticsearch:        return 9200
         case .mongodb:              return 27017
         case .redis:                return 6379
+        case .kafka:                return 9092
         case .oracle:               return 1521
         case .vertica:              return 5433
         case .sqlite, .duckdb:      return 0
@@ -344,6 +354,7 @@ public enum ConnectionEngine: String, Codable, CaseIterable, Sendable {
         case .mysql, .mariadb:      return ""
         case .mssql:                return "master"
         case .redis:                return "db0"
+        case .kafka:                return "kafka"
         case .sqlite, .duckdb, .libsql:
             return "main"
         default:
@@ -380,6 +391,7 @@ public struct SavedConnectionItem: Identifiable, Hashable, Codable, Sendable {
     public var safeMode: String
     public var tlsMode: String
     public var tlsCaPath: String?
+    public var saslMechanism: String
     public var savePasswordInKeychain: Bool
     public var promptPasswordOnConnect: Bool
     public var readOnly: Bool
@@ -402,7 +414,7 @@ public struct SavedConnectionItem: Identifiable, Hashable, Codable, Sendable {
     /// Authoritative syntax-highlighting dialect (upgrades legacy saved Redis/NoSQL entries cleanly).
     public var syntaxDialect: String {
         switch engine {
-        case .redis, .mongodb, .elasticsearch, .dynamodb:
+        case .redis, .kafka, .mongodb, .elasticsearch, .dynamodb:
             return engine.dialect
         default:
             return dialect.isEmpty ? engine.dialect : dialect
@@ -426,6 +438,7 @@ public struct SavedConnectionItem: Identifiable, Hashable, Codable, Sendable {
         safeMode: String = "alert",
         tlsMode: String? = nil,
         tlsCaPath: String? = nil,
+        saslMechanism: String = "none",
         savePasswordInKeychain: Bool = true,
         promptPasswordOnConnect: Bool = false,
         readOnly: Bool = false,
@@ -459,6 +472,7 @@ public struct SavedConnectionItem: Identifiable, Hashable, Codable, Sendable {
         self.safeMode = safeMode
         self.tlsMode = tlsMode ?? engine.defaultTlsMode
         self.tlsCaPath = tlsCaPath
+        self.saslMechanism = saslMechanism
         self.savePasswordInKeychain = savePasswordInKeychain
         self.promptPasswordOnConnect = promptPasswordOnConnect
         self.readOnly = readOnly
@@ -479,7 +493,7 @@ public struct SavedConnectionItem: Identifiable, Hashable, Codable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case id, name, engine, engineBadge, engineColorHex, dialect, environment, subtitle
-        case host, port, username, database, sqlitePath, safeMode, tlsMode, tlsCaPath
+        case host, port, username, database, sqlitePath, safeMode, tlsMode, tlsCaPath, saslMechanism
         case savePasswordInKeychain, promptPasswordOnConnect, readOnly, startupSql, preConnectScript, postDisconnectScript, preConnectTimeoutSeconds, allowAiSchema, allowMcpReadOnly
         case connectTimeoutSeconds, sshEnabled, sshHost, sshPort, sshUser, sshKeyPath, groupName
     }
@@ -502,6 +516,7 @@ public struct SavedConnectionItem: Identifiable, Hashable, Codable, Sendable {
         self.safeMode = try c.decode(String.self, forKey: .safeMode)
         self.tlsMode = try c.decodeIfPresent(String.self, forKey: .tlsMode) ?? self.engine.defaultTlsMode
         self.tlsCaPath = try c.decodeIfPresent(String.self, forKey: .tlsCaPath)
+        self.saslMechanism = try c.decodeIfPresent(String.self, forKey: .saslMechanism) ?? "none"
         self.savePasswordInKeychain = try c.decodeIfPresent(Bool.self, forKey: .savePasswordInKeychain) ?? true
         self.promptPasswordOnConnect = try c.decodeIfPresent(Bool.self, forKey: .promptPasswordOnConnect) ?? false
         self.readOnly = try c.decodeIfPresent(Bool.self, forKey: .readOnly) ?? false
@@ -1583,6 +1598,16 @@ public final class QryBaseAppState: ObservableObject {
                     tlsMode: item.tlsMode,
                     caPemPath: item.tlsCaPath ?? ""
                 )
+            case .kafka:
+                handle = try QryBaseCore.openKafka(
+                    host: item.host,
+                    port: item.port,
+                    username: item.username,
+                    password: password,
+                    saslMechanism: item.saslMechanism,
+                    tlsMode: item.tlsMode,
+                    caPemPath: item.tlsCaPath ?? ""
+                )
             case .pluginPending:
                 throw CoreError(
                     message: "\(item.engine.displayName) native driver module is not bundled in v\(QryBaseCore.coreVersion()) yet. You can save this connection profile now for the upcoming driver release."
@@ -1629,6 +1654,7 @@ public final class QryBaseAppState: ObservableObject {
         let usesNetworkAuth = item.engine.driverFamily == .postgres
             || item.engine.driverFamily == .mysql
             || item.engine.driverFamily == .redis
+            || item.engine.driverFamily == .kafka
         if usesNetworkAuth,
            item.promptPasswordOnConnect,
            password.isEmpty {
@@ -1712,6 +1738,16 @@ public final class QryBaseAppState: ObservableObject {
                     }
                     resolvedRedisDB = "db\(dbIdx)"
                 }
+            case .kafka:
+                openedHandle = try QryBaseCore.openKafka(
+                    host: item.host,
+                    port: item.port,
+                    username: item.username,
+                    password: effectivePassword,
+                    saslMechanism: item.saslMechanism,
+                    tlsMode: item.tlsMode,
+                    caPemPath: item.tlsCaPath ?? ""
+                )
             case .pluginPending:
                 throw CoreError(
                     message: "\(item.engine.displayName) native driver module is not bundled in v\(QryBaseCore.coreVersion()) yet."
@@ -1719,7 +1755,7 @@ public final class QryBaseAppState: ObservableObject {
             }
 
             let trimmedStartup = item.startupSql.trimmingCharacters(in: .whitespacesAndNewlines)
-            if item.engine.driverFamily != .redis && !trimmedStartup.isEmpty {
+            if item.engine.driverFamily != .redis && item.engine.driverFamily != .kafka && !trimmedStartup.isEmpty {
                 do {
                     let stRes = try QryBaseCore.executeQuery(handle: openedHandle, sql: trimmedStartup, maxRows: 10)
                     QryBaseCore.freeCursor(stRes.result_handle)
@@ -1746,6 +1782,9 @@ public final class QryBaseAppState: ObservableObject {
                 }
                 if item.engine.driverFamily == .redis {
                     return resolvedActiveDB
+                }
+                if item.engine.driverFamily == .kafka {
+                    return "kafka"
                 }
                 return schemaList.first(where: { $0 == "public" }) ?? schemaList.first ?? "public"
             }()
@@ -2309,12 +2348,18 @@ public final class QryBaseAppState: ObservableObject {
         let dialect = activeConnection?.dialect ?? "postgres"
         let smLevel = activeConnection?.safeMode ?? "alert"
         let isRedis = activeConnection?.engine == .redis
+        let isKafka = activeConnection?.engine == .kafka
 
         if activeConnection?.readOnly == true {
             do {
-                let roAssess = isRedis
-                    ? try QryBaseCore.evaluateRedisSafeMode(command: trimmed, level: "guarded")
-                    : try QryBaseCore.evaluateSafeMode(sql: trimmed, level: "guarded", dialect: dialect)
+                let roAssess: CoreSafeModeAssessment
+                if isRedis {
+                    roAssess = try QryBaseCore.evaluateRedisSafeMode(command: trimmed, level: "guarded")
+                } else if isKafka {
+                    roAssess = try QryBaseCore.evaluateKafkaSafeMode(command: trimmed, level: "guarded")
+                } else {
+                    roAssess = try QryBaseCore.evaluateSafeMode(sql: trimmed, level: "guarded", dialect: dialect)
+                }
                 if roAssess.safety_class != "read_only" {
                     setError("Connection is configured as Read-Only; write/DDL statements are blocked.")
                     return
@@ -2327,9 +2372,14 @@ public final class QryBaseAppState: ObservableObject {
 
         if !bypassSafeMode {
             do {
-                let assess = isRedis
-                    ? try QryBaseCore.evaluateRedisSafeMode(command: trimmed, level: smLevel)
-                    : try QryBaseCore.evaluateSafeMode(sql: trimmed, level: smLevel, dialect: dialect)
+                let assess: CoreSafeModeAssessment
+                if isRedis {
+                    assess = try QryBaseCore.evaluateRedisSafeMode(command: trimmed, level: smLevel)
+                } else if isKafka {
+                    assess = try QryBaseCore.evaluateKafkaSafeMode(command: trimmed, level: smLevel)
+                } else {
+                    assess = try QryBaseCore.evaluateSafeMode(sql: trimmed, level: smLevel, dialect: dialect)
+                }
                 if assess.action != "allow" {
                     pendingRawSQL = trimmed
                     pendingRawSafeMode = assess
@@ -2374,7 +2424,7 @@ public final class QryBaseAppState: ObservableObject {
 
         // Refresh schema ONLY after DDL statements (CREATE/ALTER/DROP/RENAME/TRUNCATE),
         // never wasting remote catalog round-trips on ordinary SELECT/INSERT/UPDATE/DELETE.
-        if ok && !isRedis && Self.isLikelyDDL(trimmed, dialect: dialect) {
+        if ok && !isRedis && (Self.isLikelyDDL(trimmed, dialect: dialect) || (isKafka && trimmed.uppercased().contains("TOPIC"))) {
             refreshSchema()
         }
     }
@@ -2394,8 +2444,8 @@ public final class QryBaseAppState: ObservableObject {
 
     public func beautifyCurrentSQL() {
         let dialect = activeConnection?.syntaxDialect ?? "postgres"
-        if ["redis", "mongodb", "elasticsearch", "dynamodb"].contains(dialect) {
-            if dialect != "redis",
+        if ["redis", "kafka", "mongodb", "elasticsearch", "dynamodb"].contains(dialect) {
+            if dialect != "redis" && dialect != "kafka",
                let data = sqlText.data(using: .utf8),
                let obj = try? JSONSerialization.jsonObject(with: data),
                let pretty = try? JSONSerialization.data(withJSONObject: obj, options: [.prettyPrinted, .sortedKeys]),
@@ -2426,7 +2476,7 @@ public final class QryBaseAppState: ObservableObject {
 
     public func runFirstStatementSQL() {
         guard sessionHandle != 0 else { return }
-        if activeConnection?.engine == .redis {
+        if activeConnection?.engine == .redis || activeConnection?.engine == .kafka {
             runCurrentSQL()
             return
         }
@@ -2470,6 +2520,7 @@ public final class QryBaseAppState: ObservableObject {
     /// Returns empty array for Redis sessions or tables without a primary key (refusing unsafe PK-less row mutations).
     public func primaryKeyColumnIndices(for tableName: String?) -> [Int] {
         guard activeConnection?.engine != .redis,
+              activeConnection?.engine != .kafka,
               let tableInfo = tableInfo(named: tableName) else {
             return []
         }
@@ -2483,6 +2534,7 @@ public final class QryBaseAppState: ObservableObject {
 
     public var canEditActiveTable: Bool {
         guard activeConnection?.engine != .redis,
+              activeConnection?.engine != .kafka,
               activeConnection?.readOnly != true,
               let tbl = activeTable,
               tableInfo(named: tbl) != nil else {
@@ -2531,8 +2583,8 @@ public final class QryBaseAppState: ObservableObject {
             setError("Connection is Read-Only; cell edits are disabled.")
             return
         }
-        guard activeConnection?.engine != .redis else {
-            setError("Inline SQL editing is not supported on Redis sessions.")
+        guard activeConnection?.engine != .redis && activeConnection?.engine != .kafka else {
+            setError("Inline SQL editing is not supported on Redis/Kafka sessions.")
             return
         }
         guard let pkInputs = pkInputsForRow(rowIndex) else {
@@ -2572,8 +2624,8 @@ public final class QryBaseAppState: ObservableObject {
             setError("Connection is Read-Only; row insertion is disabled.")
             return
         }
-        guard activeConnection?.engine != .redis else {
-            setError("Row insertion is not supported on Redis sessions.")
+        guard activeConnection?.engine != .redis && activeConnection?.engine != .kafka else {
+            setError("Row insertion is not supported on Redis/Kafka sessions; use PRODUCE for Kafka.")
             return
         }
         guard tableInfo(named: tbl) != nil else {
@@ -2666,8 +2718,8 @@ public final class QryBaseAppState: ObservableObject {
             setError("Connection is Read-Only; row deletion is disabled.")
             return
         }
-        guard activeConnection?.engine != .redis else {
-            setError("Row deletion is not supported on Redis sessions.")
+        guard activeConnection?.engine != .redis && activeConnection?.engine != .kafka else {
+            setError("Row deletion is not supported on Redis/Kafka sessions.")
             return
         }
         guard let pkInputs = pkInputsForRow(rowIndex) else {
@@ -2921,7 +2973,7 @@ public final class QryBaseAppState: ObservableObject {
                 tlsMode: conn.tlsMode,
                 caPemPath: conn.tlsCaPath ?? ""
             )
-        case .redis, .pluginPending:
+        case .redis, .kafka, .pluginPending:
             throw CoreError(message: "SQL dump backup is only supported for bundled SQL engines")
         }
         defer { QryBaseCore.closeSession(handle) }
@@ -3042,12 +3094,14 @@ public final class QryBaseAppState: ObservableObject {
             engine = .mariadb
         case "redis", "valkey":
             engine = .redis
+        case "kafka", "redpanda":
+            engine = .kafka
         case "sqlite", "sqlite3":
             engine = .sqlite
         case "libsql":
             engine = .libsql
         default:
-            throw CoreError(message: "Engine '\(item.engine)' is not yet supported for direct import in this build (supported natively: PostgreSQL, Redshift, Cockroach, Greenplum, MySQL, MariaDB, SQLite, LibSQL, Redis).")
+            throw CoreError(message: "Engine '\(item.engine)' is not yet supported for direct import in this build (supported natively: PostgreSQL, Redshift, Cockroach, Greenplum, MySQL, MariaDB, SQLite, LibSQL, Redis, Kafka).")
         }
         let env = ConnectionEnvironment(rawValue: item.environment.lowercased()) ?? .local
         let resolvedDB: String = {
@@ -3742,7 +3796,7 @@ public final class QryBaseAppState: ObservableObject {
                 explainSQL = "EXPLAIN QUERY PLAN \(cleanStmt)"
             case .mysql:
                 explainSQL = "EXPLAIN \(cleanStmt)"
-            case .redis, .pluginPending:
+            case .redis, .kafka, .pluginPending:
                 continue
             }
 
@@ -4332,6 +4386,7 @@ public final class QryBaseAppState: ObservableObject {
         let usesNetworkAuth = item.engine.driverFamily == .postgres
             || item.engine.driverFamily == .mysql
             || item.engine.driverFamily == .redis
+            || item.engine.driverFamily == .kafka
         if usesNetworkAuth,
            item.promptPasswordOnConnect,
            password.isEmpty {
@@ -4433,6 +4488,16 @@ public final class QryBaseAppState: ObservableObject {
                         }
                         resolvedRedisDB = "db\(dbIdx)"
                     }
+                case .kafka:
+                    openedHandle = try QryBaseCore.openKafka(
+                        host: item.host,
+                        port: item.port,
+                        username: item.username,
+                        password: effectivePassword,
+                        saslMechanism: item.saslMechanism,
+                        tlsMode: item.tlsMode,
+                        caPemPath: item.tlsCaPath ?? ""
+                    )
                 case .pluginPending:
                     throw CoreError(
                         message: "\(item.engine.displayName) native driver module is not bundled in v\(QryBaseCore.coreVersion()) yet."
@@ -4440,7 +4505,7 @@ public final class QryBaseAppState: ObservableObject {
                 }
 
                 let trimmedStartup = item.startupSql.trimmingCharacters(in: .whitespacesAndNewlines)
-                if item.engine.driverFamily != .redis && !trimmedStartup.isEmpty {
+                if item.engine.driverFamily != .redis && item.engine.driverFamily != .kafka && !trimmedStartup.isEmpty {
                     do {
                         let stRes = try QryBaseCore.executeQuery(handle: openedHandle, sql: trimmedStartup, maxRows: 10)
                         QryBaseCore.freeCursor(stRes.result_handle)
@@ -4465,6 +4530,9 @@ public final class QryBaseAppState: ObservableObject {
                     }
                     if item.engine.driverFamily == .redis {
                         return resolvedActiveDB
+                    }
+                    if item.engine.driverFamily == .kafka {
+                        return "kafka"
                     }
                     return schemaList.first(where: { $0 == "public" }) ?? schemaList.first ?? "public"
                 }()
@@ -4987,7 +5055,7 @@ public final class QryBaseAppState: ObservableObject {
 
     public func runFirstStatementSQLAsync() async {
         guard sessionHandle != 0 else { return }
-        if activeConnection?.engine == .redis {
+        if activeConnection?.engine == .redis || activeConnection?.engine == .kafka {
             await runCurrentSQLAsync()
             return
         }
@@ -5009,12 +5077,18 @@ public final class QryBaseAppState: ObservableObject {
         let dialect = activeConnection?.dialect ?? "postgres"
         let smLevel = activeConnection?.safeMode ?? "alert"
         let isRedis = activeConnection?.engine == .redis
+        let isKafka = activeConnection?.engine == .kafka
 
         if activeConnection?.readOnly == true {
             do {
-                let roAssess = isRedis
-                    ? try QryBaseCore.evaluateRedisSafeMode(command: trimmed, level: "guarded")
-                    : try QryBaseCore.evaluateSafeMode(sql: trimmed, level: "guarded", dialect: dialect)
+                let roAssess: CoreSafeModeAssessment
+                if isRedis {
+                    roAssess = try QryBaseCore.evaluateRedisSafeMode(command: trimmed, level: "guarded")
+                } else if isKafka {
+                    roAssess = try QryBaseCore.evaluateKafkaSafeMode(command: trimmed, level: "guarded")
+                } else {
+                    roAssess = try QryBaseCore.evaluateSafeMode(sql: trimmed, level: "guarded", dialect: dialect)
+                }
                 if roAssess.safety_class != "read_only" {
                     setError("Connection is configured as Read-Only; write/DDL statements are blocked.")
                     return
@@ -5027,9 +5101,14 @@ public final class QryBaseAppState: ObservableObject {
 
         if !bypassSafeMode {
             do {
-                let assess = isRedis
-                    ? try QryBaseCore.evaluateRedisSafeMode(command: trimmed, level: smLevel)
-                    : try QryBaseCore.evaluateSafeMode(sql: trimmed, level: smLevel, dialect: dialect)
+                let assess: CoreSafeModeAssessment
+                if isRedis {
+                    assess = try QryBaseCore.evaluateRedisSafeMode(command: trimmed, level: smLevel)
+                } else if isKafka {
+                    assess = try QryBaseCore.evaluateKafkaSafeMode(command: trimmed, level: smLevel)
+                } else {
+                    assess = try QryBaseCore.evaluateSafeMode(sql: trimmed, level: smLevel, dialect: dialect)
+                }
                 if assess.action != "allow" {
                     pendingRawSQL = trimmed
                     pendingRawSafeMode = assess
@@ -5109,7 +5188,7 @@ public final class QryBaseAppState: ObservableObject {
                         }
                     }
                 }
-            } else if Self.isLikelyDDL(trimmed, dialect: dialect) {
+            } else if Self.isLikelyDDL(trimmed, dialect: dialect) || (isKafka && trimmed.uppercased().contains("TOPIC")) {
                 // Only refresh schema catalog after actual DDL statements (CREATE/ALTER/DROP/RENAME/TRUNCATE).
                 await refreshSchemaAsync()
             }
@@ -5218,7 +5297,7 @@ public final class QryBaseAppState: ObservableObject {
                     tlsMode: conn.tlsMode,
                     caPemPath: conn.tlsCaPath ?? ""
                 )
-            case .redis, .pluginPending:
+            case .redis, .kafka, .pluginPending:
                 throw CoreError(message: "SQL dump backup is only supported for bundled SQL engines")
             }
             defer { QryBaseCore.closeSession(handle) }

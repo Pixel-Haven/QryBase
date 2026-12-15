@@ -17,6 +17,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 qb-ai.workspace = true
 qb-compare.workspace = true
 qb-core.workspace = true
+qb-driver-kafka.workspace = true
 qb-driver-mysql.workspace = true
 qb-driver-postgres.workspace = true
 qb-driver-redis.workspace = true

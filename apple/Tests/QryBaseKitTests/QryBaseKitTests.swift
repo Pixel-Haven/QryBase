@@ -227,9 +227,10 @@ final class QryBaseKitTests: XCTestCase {
         XCTAssertEqual(state.connections.first?.port, 3306)
         XCTAssertThrowsError(try state.importURLString("mongodb://admin@127.0.0.1:27017/app"))
 
-        // Verify all 23 ConnectionEngine catalog entries have distinct badges & valid driver families
-        XCTAssertEqual(ConnectionEngine.allCases.count, 23)
-        XCTAssertEqual(Set(ConnectionEngine.allCases.map(\.badge)).count, 23)
+        // Verify all 24 ConnectionEngine catalog entries have distinct badges & valid driver families
+        XCTAssertEqual(ConnectionEngine.allCases.count, 24)
+        XCTAssertEqual(Set(ConnectionEngine.allCases.map(\.badge)).count, 24)
+        XCTAssertEqual(ConnectionEngine.kafka.driverFamily, .kafka)
         XCTAssertEqual(ConnectionEngine.redshift.driverFamily, .postgres)
         XCTAssertEqual(ConnectionEngine.cockroach.driverFamily, .postgres)
         XCTAssertEqual(ConnectionEngine.greenplum.driverFamily, .postgres)
@@ -1063,5 +1064,41 @@ final class QryBaseKitTests: XCTestCase {
             from: "```sql\nSELECT 1;\n```\nFilters paid orders before aggregating per customer."
         )
         XCTAssertEqual(expl, "Filters paid orders before aggregating per customer.")
+    }
+
+    func testKafkaHighlightingSafeModeAndUrlImport() throws {
+        // 1. Multi-dialect syntax highlighting for Kafka commands
+        let cmd = "PRODUCE orders PARTITION 0 KEY 'ord-1' VALUE '{\"ok\":true}'"
+        let tokens = try QryBaseCore.highlightTokens(cmd, dialect: "kafka")
+        XCTAssertTrue(tokens.contains(where: { $0.kind == "keyword" }))
+        XCTAssertTrue(tokens.contains(where: { $0.kind == "function" }))
+        XCTAssertTrue(tokens.contains(where: { $0.kind == "string_literal" }))
+        XCTAssertTrue(tokens.contains(where: { $0.kind == "number_literal" }))
+
+        // 2. Kafka Safe Mode gating across ReadOnly, Mutating, and Destructive commands
+        let ro = try QryBaseCore.evaluateKafkaSafeMode(command: "CONSUME orders LIMIT 25", level: "guarded")
+        XCTAssertEqual(ro.safety_class, "read_only")
+        XCTAssertEqual(ro.action, "allow")
+
+        let prod = try QryBaseCore.evaluateKafkaSafeMode(command: cmd, level: "alert")
+        XCTAssertEqual(prod.safety_class, "mutating_with_where")
+        XCTAssertEqual(prod.action, "confirm")
+
+        let del = try QryBaseCore.evaluateKafkaSafeMode(command: "DELETE TOPIC orders", level: "guarded")
+        XCTAssertEqual(del.safety_class, "destructive")
+        XCTAssertEqual(del.action, "require_biometric")
+
+        // 3. kafka:// and kafkas:// URL import
+        let imported = try QryBaseCore.importConnectionURL("kafkas://alice:secret@broker.example.com:9092", name: "Prod Kafka")
+        XCTAssertEqual(imported.engine, "kafka")
+        XCTAssertEqual(imported.host, "broker.example.com")
+        XCTAssertEqual(imported.port, 9092)
+        XCTAssertEqual(imported.tls_mode, "verify_full")
+
+        // 4. ConnectionEngine catalog metadata
+        XCTAssertEqual(ConnectionEngine.kafka.driverFamily, .kafka)
+        XCTAssertEqual(ConnectionEngine.kafka.badge, "Kf")
+        XCTAssertEqual(ConnectionEngine.kafka.defaultPort, 9092)
+        XCTAssertEqual(ConnectionEngine.kafka.dialect, "kafka")
     }
 }

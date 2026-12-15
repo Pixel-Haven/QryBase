@@ -7,6 +7,7 @@ pub enum DataModel {
     Sql,
     KeyValue,
     Document,
+    Stream,
 }
 
 /// Connection environment driving dynamic workspace chrome colors (`DESIGN_SYSTEM.md`).

@@ -22,6 +22,7 @@ members = [
     "core/crates/drivers/postgres",
     "core/crates/drivers/mysql",
     "core/crates/drivers/redis",
+    "core/crates/drivers/kafka",
 ]
 
 [workspace.package]
@@ -51,9 +52,11 @@ qb-driver-sqlite = { version = "0.1.0", path = "core/crates/drivers/sqlite" }
 qb-driver-postgres = { version = "0.1.0", path = "core/crates/drivers/postgres" }
 qb-driver-mysql = { version = "0.1.0", path = "core/crates/drivers/mysql" }
 qb-driver-redis = { version = "0.1.0", path = "core/crates/drivers/redis" }
+qb-driver-kafka = { version = "0.1.0", path = "core/crates/drivers/kafka" }
 mysql_async = { version = "0.37", default-features = false, features = ["minimal-rust", "rustls-tls", "tls12", "aws-lc-rs", "client_ed25519"] }
 aws-lc-rs = "1.13"
 base64 = "0.22"
+flate2 = "1.1"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 postgres-protocol = "0.6"
 reqwest = { version = "0.12", default-features = false, features = ["json", "http2", "charset", "rustls-tls-native-roots-no-provider"] }

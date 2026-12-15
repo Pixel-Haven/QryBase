@@ -38,6 +38,9 @@ public static partial class QryBaseCoreInterop
     private static partial nint qb_sql_evaluate_redis_safe_mode_json(string command, string level);
 
     [LibraryImport(LibName, StringMarshalling = StringMarshalling.Utf8)]
+    private static partial nint qb_sql_evaluate_kafka_safe_mode_json(string command, string level);
+
+    [LibraryImport(LibName, StringMarshalling = StringMarshalling.Utf8)]
     private static partial nint qb_sql_complete_json(string sql, nuint cursorByte, string tablesJson, string dialect);
 
     [LibraryImport(LibName, StringMarshalling = StringMarshalling.Utf8)]
@@ -68,6 +71,16 @@ public static partial class QryBaseCoreInterop
         ushort port,
         string username,
         string password,
+        string tlsMode,
+        string caPemPath);
+
+    [LibraryImport(LibName, StringMarshalling = StringMarshalling.Utf8)]
+    public static partial ulong qb_kafka_open_tls(
+        string host,
+        ushort port,
+        string username,
+        string password,
+        string saslMechanism,
         string tlsMode,
         string caPemPath);
 
@@ -212,6 +225,8 @@ public static partial class QryBaseCoreInterop
         TakeUtf8(qb_sql_evaluate_safe_mode_json(sql, level, dialect));
     public static string EvaluateRedisSafeModeJson(string command, string level) =>
         TakeUtf8(qb_sql_evaluate_redis_safe_mode_json(command, level));
+    public static string EvaluateKafkaSafeModeJson(string command, string level) =>
+        TakeUtf8(qb_sql_evaluate_kafka_safe_mode_json(command, level));
     public static string CompleteSqlJson(string sql, nuint cursorByte, string tablesJson, string dialect = "postgres") =>
         TakeUtf8(qb_sql_complete_json(sql, cursorByte, tablesJson, dialect));
     public static string ListDatabasesJson(ulong handle) => TakeUtf8(qb_session_list_databases_json(handle));

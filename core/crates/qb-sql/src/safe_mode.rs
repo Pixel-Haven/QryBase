@@ -1102,6 +1102,71 @@ pub fn evaluate_redis_safe_mode(args: &[&str], level: SafeModeLevel) -> SafeMode
     make_assessment(safety_class, reason, level)
 }
 
+/// Evaluate an Apache Kafka console command against [`SafeModeLevel`].
+#[must_use]
+pub fn evaluate_kafka_safe_mode(command: &str, level: SafeModeLevel) -> SafeModeAssessment {
+    let mut words = Vec::new();
+    for line in command.lines() {
+        let stripped = line
+            .split("--")
+            .next()
+            .unwrap_or("")
+            .split('#')
+            .next()
+            .unwrap_or("")
+            .trim();
+        if stripped.is_empty() {
+            continue;
+        }
+        for w in stripped.split_whitespace() {
+            words.push(w.trim_matches(';').to_ascii_uppercase());
+            if words.len() >= 2 {
+                break;
+            }
+        }
+        if !words.is_empty() {
+            break;
+        }
+    }
+
+    let Some(cmd) = words.first().map(String::as_str) else {
+        return make_assessment(
+            StatementSafetyClass::ReadOnly,
+            "Empty Kafka command".to_owned(),
+            level,
+        );
+    };
+    let sub = words.get(1).map(String::as_str);
+
+    let (safety_class, reason) = match cmd {
+        "" | "TOPICS" | "BROKERS" | "CLUSTER" | "INFO" | "GROUPS" | "LIST" | "SHOW"
+        | "DESCRIBE" | "DESC" | "OFFSETS" | "CONSUME" | "FETCH" | "PEEK" | "SELECT" => (
+            StatementSafetyClass::ReadOnly,
+            format!("Read-only Kafka command {cmd}"),
+        ),
+        "DELETE" | "DROP" => (
+            StatementSafetyClass::Destructive,
+            format!(
+                "Destructive Kafka command {cmd}{}",
+                sub.map_or(String::new(), |s| format!(" {s}"))
+            ),
+        ),
+        "PRODUCE" | "PUBLISH" | "CREATE" => (
+            StatementSafetyClass::MutatingWithWhere,
+            format!(
+                "Mutating Kafka command {cmd}{}",
+                sub.map_or(String::new(), |s| format!(" {s}"))
+            ),
+        ),
+        _ => (
+            StatementSafetyClass::MutatingWithWhere,
+            format!("Unrecognized Kafka command {cmd} treated as mutating"),
+        ),
+    };
+
+    make_assessment(safety_class, reason, level)
+}
+
 const MAX_EXPLAIN_DEPTH: usize = 8;
 
 fn evaluate_single_statement(

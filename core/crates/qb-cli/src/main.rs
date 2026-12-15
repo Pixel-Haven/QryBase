@@ -2,13 +2,15 @@
 //! SQL formatting, TablePlus import, and MCP stdio server.
 
 use qb_core::{ColumnarResultSet, SafeModeLevel};
+use qb_driver_kafka::{KafkaDriver, sasl::SaslMechanism};
 use qb_driver_postgres::PostgresDriver;
 use qb_driver_sqlite::SqliteDriver;
 use qb_export::{ExportFormat, export_result_set};
 use qb_foreign_import::{import_connection_url, import_tableplus_plist_xml};
 use qb_mcp::{JsonRpcError, JsonRpcResponse, handle_mcp_json_value};
 use qb_sql::{
-    SqlDialect, StatementSafetyClass, beautify_sql, evaluate_safe_mode, split_statements,
+    SqlDialect, StatementSafetyClass, beautify_sql, evaluate_kafka_safe_mode, evaluate_safe_mode,
+    split_statements,
 };
 use serde_json::Value;
 use std::io::{self, BufRead, Read, Write};
@@ -231,6 +233,36 @@ fn is_postgres_target(target: &str) -> bool {
     low.starts_with("postgres://") || low.starts_with("postgresql://")
 }
 
+fn is_kafka_target(target: &str) -> bool {
+    let low = target.trim().to_ascii_lowercase();
+    low.starts_with("kafka://") || low.starts_with("kafkas://") || low.starts_with("redpanda://")
+}
+
+fn resolve_kafka_sasl_and_password(url: &str) -> (SaslMechanism, Option<Zeroizing<String>>) {
+    let pw = resolve_postgres_password(url).or_else(|| {
+        std::env::var("KAFKA_PASSWORD")
+            .ok()
+            .filter(|v| !v.is_empty())
+            .map(Zeroizing::new)
+    });
+    let mech_str = url
+        .split_once('?')
+        .map(|(_, q)| q.split('#').next().unwrap_or(q))
+        .and_then(|q| {
+            q.split('&')
+                .filter_map(|p| p.split_once('='))
+                .find(|(k, _)| {
+                    k.eq_ignore_ascii_case("sasl")
+                        || k.eq_ignore_ascii_case("sasl_mechanism")
+                        || k.eq_ignore_ascii_case("mechanism")
+                })
+                .map(|(_, v)| v.to_owned())
+        })
+        .unwrap_or_default();
+    let mech = SaslMechanism::parse(&mech_str).unwrap_or(SaslMechanism::None);
+    (mech, pw)
+}
+
 fn run_introspect(args: &[String]) -> ExitCode {
     let mut schema_name = "public".to_owned();
     let mut positionals: Vec<&str> = Vec::new();
@@ -281,7 +313,46 @@ fn run_introspect(args: &[String]) -> ExitCode {
         }
     };
 
-    if is_postgres_target(target) {
+    if is_kafka_target(target) {
+        let cfg = match import_connection_url(target, None) {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("invalid Kafka connection URL: {e}");
+                return ExitCode::from(2);
+            }
+        };
+        let (sasl_mech, pw) = resolve_kafka_sasl_and_password(target);
+        let Ok(rt) = tokio::runtime::Runtime::new() else {
+            eprintln!("failed to start async runtime");
+            return ExitCode::FAILURE;
+        };
+        let res = rt.block_on(async {
+            let mut drv = KafkaDriver::connect_tcp_with_tls(
+                &cfg.host,
+                cfg.port,
+                cfg.username.as_deref(),
+                pw.as_deref().map(String::as_str),
+                sasl_mech,
+                cfg.tls_mode,
+                cfg.tls_ca_path.as_deref().map(Path::new),
+            )
+            .await?;
+            drv.introspect_schema().await
+        });
+        match res {
+            Ok(schema) => {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&schema).unwrap_or_default()
+                );
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("introspect error: {e}");
+                ExitCode::FAILURE
+            }
+        }
+    } else if is_postgres_target(target) {
         let cfg = match import_connection_url(target, None) {
             Ok(c) => c,
             Err(e) => {
@@ -419,6 +490,7 @@ fn run_query(args: &[String]) -> ExitCode {
         }
     };
 
+    let is_kafka = is_kafka_target(target);
     let is_pg = is_postgres_target(target);
     let dialect = if is_pg {
         SqlDialect::Postgres
@@ -427,10 +499,59 @@ fn run_query(args: &[String]) -> ExitCode {
     };
 
     if safe_mode {
-        let assess = evaluate_safe_mode(sql, SafeModeLevel::Guarded, dialect);
+        let assess = if is_kafka {
+            evaluate_kafka_safe_mode(sql, SafeModeLevel::Guarded)
+        } else {
+            evaluate_safe_mode(sql, SafeModeLevel::Guarded, dialect)
+        };
         if assess.safety_class != StatementSafetyClass::ReadOnly {
             eprintln!("Safe Mode blocked write query: {}", assess.reason);
             return ExitCode::from(3);
+        }
+    }
+
+    if is_kafka {
+        let cfg = match import_connection_url(target, None) {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("invalid Kafka connection URL: {e}");
+                return ExitCode::from(2);
+            }
+        };
+        let (sasl_mech, pw) = resolve_kafka_sasl_and_password(target);
+        let Ok(rt) = tokio::runtime::Runtime::new() else {
+            eprintln!("failed to start async runtime");
+            return ExitCode::FAILURE;
+        };
+        let rs = match rt.block_on(async {
+            let mut drv = KafkaDriver::connect_tcp_with_tls(
+                &cfg.host,
+                cfg.port,
+                cfg.username.as_deref(),
+                pw.as_deref().map(String::as_str),
+                sasl_mech,
+                cfg.tls_mode,
+                cfg.tls_ca_path.as_deref().map(Path::new),
+            )
+            .await?;
+            drv.execute_command(sql, max_rows).await
+        }) {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("query error: {e}");
+                return ExitCode::FAILURE;
+            }
+        };
+        let mut stdout = io::stdout().lock();
+        match export_result_set(&rs, fmt, "kafka", SqlDialect::Postgres, &mut stdout) {
+            Ok(()) => {
+                let _ = stdout.flush();
+                return ExitCode::SUCCESS;
+            }
+            Err(e) => {
+                eprintln!("export error: {e}");
+                return ExitCode::FAILURE;
+            }
         }
     }
 
@@ -725,9 +846,9 @@ fn print_usage() {
     println!("QryBase CLI (by PixelHaven)");
     println!("Usage: qrybase <command>");
     println!(
-        "  query <sqlite-file|:memory:|postgres://...> <sql> [--format csv|tsv|json|jsonl|markdown|sql|html] [--limit N] [--safe-mode]"
+        "  query <sqlite-file|:memory:|postgres://...|kafka://...> <sql|cmd> [--format csv|tsv|json|jsonl|markdown|sql|html] [--limit N] [--safe-mode]"
     );
-    println!("  introspect <sqlite-file|postgres://...> [--schema public]");
+    println!("  introspect <sqlite-file|postgres://...|kafka://...> [--schema public]");
     println!("  beautify [<sql>|'-'] [--dialect postgres|sqlite|mysql|duckdb|mssql|clickhouse]");
     println!("  import-tableplus <Connections.plist>");
     println!("  mcp <sqlite-file|:memory:>");

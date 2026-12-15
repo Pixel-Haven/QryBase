@@ -475,7 +475,7 @@ private struct ConnectionRowView: View {
         .onTapGesture(count: 1) { onSelect() }
         .contextMenu {
             Button("Connect") { onOpen() }
-            if conn.engine.driverFamily == .postgres || conn.engine.driverFamily == .mysql || conn.engine.driverFamily == .redis {
+            if conn.engine.driverFamily == .postgres || conn.engine.driverFamily == .mysql || conn.engine.driverFamily == .redis || conn.engine.driverFamily == .kafka {
                 Button("Connect with Password…") { onOpenWithPassword() }
             }
             Button("Edit Connection…") { onEdit() }
