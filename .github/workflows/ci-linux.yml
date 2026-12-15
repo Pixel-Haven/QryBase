@@ -3,7 +3,22 @@ name: CI — Linux Native Shell (GTK 4 + libadwaita)
 on:
   push:
     branches: [main]
+    paths:
+      - "linux/**"
+      - "core/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - ".github/workflows/ci-linux.yml"
   pull_request:
+    paths:
+      - "linux/**"
+      - "core/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - ".github/workflows/ci-linux.yml"
+  workflow_dispatch:
 
 permissions:
   contents: read

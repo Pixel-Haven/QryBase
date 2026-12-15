@@ -3,7 +3,26 @@ name: CI — Web, Design Tokens & Deploy Manifests
 on:
   push:
     branches: [main]
+    paths:
+      - "web/**"
+      - "cloud/deploy/**"
+      - "brand/icons/**"
+      - "apple/Sources/**"
+      - "linux/crates/**"
+      - "windows/QryBase.App/**"
+      - "docs/**"
+      - ".github/workflows/ci-web-and-deploy.yml"
   pull_request:
+    paths:
+      - "web/**"
+      - "cloud/deploy/**"
+      - "brand/icons/**"
+      - "apple/Sources/**"
+      - "linux/crates/**"
+      - "windows/QryBase.App/**"
+      - "docs/**"
+      - ".github/workflows/ci-web-and-deploy.yml"
+  workflow_dispatch:
 
 permissions:
   contents: read

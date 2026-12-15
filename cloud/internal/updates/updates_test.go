@@ -106,3 +106,57 @@ func TestSelfHostedWithoutFeedStaysAirGapped(t *testing.T) {
 		t.Fatalf("expected updates_disabled=true, got %+v", resp)
 	}
 }
+
+func TestWindowsDesktopArchNormalizationMatchesX86_64AndAMD64(t *testing.T) {
+	manifest := Manifest{
+		Version:     "0.1.0",
+		BuildNumber: 8,
+		Commit:      "2d75704",
+		BuiltAt:     "2026-12-15T10:00:00Z",
+		Artifacts: []ManifestArtifact{
+			{
+				Filename:  "qrybase-cli-0.1.0-windows-x86_64.zip",
+				URL:       "downloads/qrybase-cli-0.1.0-windows-x86_64.zip",
+				Platform:  "windows",
+				Arch:      "x86_64",
+				Kind:      "cli",
+				SizeBytes: 10558354,
+				SizeHuman: "10.1 MB",
+				SHA256:    "1111111111111111111111111111111111111111111111111111111111111111",
+			},
+			{
+				Filename:  "QryBase-0.1.0-windows-x86_64.zip",
+				URL:       "downloads/QryBase-0.1.0-windows-x86_64.zip",
+				Platform:  "windows",
+				Arch:      "x86_64",
+				Kind:      "desktop",
+				SizeBytes: 52000000,
+				SizeHuman: "49.6 MB",
+				SHA256:    "2222222222222222222222222222222222222222222222222222222222222222",
+			},
+		},
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(manifest)
+	}))
+	defer srv.Close()
+
+	svc := New(config.Config{
+		Profile:           config.ProfileSaas,
+		UpdateManifestURL: srv.URL + "/downloads/manifest.json",
+	})
+
+	for _, qArch := range []string{"x86_64", "x64", "amd64"} {
+		resp, err := svc.Latest(context.Background(), "windows", qArch, "stable", "0.1.0", 7)
+		if err != nil {
+			t.Fatalf("Latest(windows, %s) failed: %v", qArch, err)
+		}
+		if !resp.UpdateAvailable {
+			t.Fatalf("expected update_available=true for arch=%s", qArch)
+		}
+		if resp.Artifact == nil || resp.Artifact.Filename != "QryBase-0.1.0-windows-x86_64.zip" {
+			t.Fatalf("expected Windows desktop artifact for arch=%s, got %+v", qArch, resp.Artifact)
+		}
+	}
+}

@@ -3,7 +3,20 @@ name: CI — OpenAPI /v2 Contract
 on:
   push:
     branches: [main]
+    paths:
+      - "core/openapi/**"
+      - "cloud/internal/api/**"
+      - "cloud/oapi-codegen.yaml"
+      - "scripts/validate-openapi.py"
+      - ".github/workflows/ci-openapi.yml"
   pull_request:
+    paths:
+      - "core/openapi/**"
+      - "cloud/internal/api/**"
+      - "cloud/oapi-codegen.yaml"
+      - "scripts/validate-openapi.py"
+      - ".github/workflows/ci-openapi.yml"
+  workflow_dispatch:
 
 permissions:
   contents: read

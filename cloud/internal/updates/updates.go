@@ -288,7 +288,7 @@ func selectArtifact(artifacts []ManifestArtifact, platform, arch string) *Manife
 		if !strings.EqualFold(a.Platform, platform) {
 			continue
 		}
-		if arch != "" && !strings.EqualFold(a.Arch, arch) {
+		if arch != "" && !strings.EqualFold(normalizeArch(a.Arch), arch) {
 			continue
 		}
 		if platform == "macos" && a.Kind == "desktop" && strings.HasSuffix(strings.ToLower(a.Filename), ".zip") {

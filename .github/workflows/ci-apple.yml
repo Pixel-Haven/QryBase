@@ -3,7 +3,24 @@ name: CI — Apple Native Shell (macOS + iOS)
 on:
   push:
     branches: [main]
+    paths:
+      - "apple/**"
+      - "core/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - "brand/icons/generated/QryBase.icns"
+      - ".github/workflows/ci-apple.yml"
   pull_request:
+    paths:
+      - "apple/**"
+      - "core/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - "brand/icons/generated/QryBase.icns"
+      - ".github/workflows/ci-apple.yml"
+  workflow_dispatch:
 
 permissions:
   contents: read

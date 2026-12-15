@@ -3,7 +3,24 @@ name: CI — Rust Core
 on:
   push:
     branches: [main]
+    paths:
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "deny.toml"
+      - "rust-toolchain.toml"
+      - "core/**"
+      - "apple/Sources/CQryBaseFFI/include/qrybase_ffi.h"
+      - ".github/workflows/ci-rust.yml"
   pull_request:
+    paths:
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "deny.toml"
+      - "rust-toolchain.toml"
+      - "core/**"
+      - "apple/Sources/CQryBaseFFI/include/qrybase_ffi.h"
+      - ".github/workflows/ci-rust.yml"
+  workflow_dispatch:
 
 permissions:
   contents: read

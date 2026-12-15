@@ -3,7 +3,16 @@ name: CI — qrybase-cloud (Go + PostgreSQL 18)
 on:
   push:
     branches: [main]
+    paths:
+      - "cloud/**"
+      - "core/openapi/v2.openapi.json"
+      - ".github/workflows/ci-cloud.yml"
   pull_request:
+    paths:
+      - "cloud/**"
+      - "core/openapi/v2.openapi.json"
+      - ".github/workflows/ci-cloud.yml"
+  workflow_dispatch:
 
 permissions:
   contents: read

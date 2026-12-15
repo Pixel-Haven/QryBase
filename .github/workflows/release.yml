@@ -1,0 +1,573 @@
+name: Release — Build & Publish Artifacts
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: "Version strategy (auto/patch/minor/major create a new tag; existing attaches to an existing tag)"
+        required: true
+        default: "auto"
+        type: choice
+        options:
+          - auto
+          - patch
+          - minor
+          - major
+          - existing
+      tag:
+        description: "Optional explicit tag override (e.g. v0.1.0 or v0.2.0)"
+        required: false
+        default: ""
+        type: string
+      build_number:
+        description: "Optional integer build number (auto-detected if blank)"
+        required: false
+        default: ""
+        type: string
+      platforms:
+        description: "Which platform artifacts to build & upload"
+        required: true
+        default: "all"
+        type: choice
+        options:
+          - all
+          - windows
+          - linux
+          - cloud
+          - macos
+      update_notes:
+        description: "Regenerate GitHub Release changelog from Conventional Commits"
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.event.release.tag_name || github.event.inputs.tag || github.ref_name }}
+  cancel-in-progress: true
+
+jobs:
+  prepare:
+    name: Resolve tag, generate changelog & ensure GitHub Release
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.resolve.outputs.tag }}
+      version: ${{ steps.resolve.outputs.version }}
+      build_number: ${{ steps.resolve.outputs.build_number }}
+      checkout_ref: ${{ steps.resolve.outputs.checkout_ref }}
+      commit_short: ${{ steps.resolve.outputs.commit_short }}
+      summary_line: ${{ steps.resolve.outputs.summary_line }}
+      run_windows: ${{ steps.resolve.outputs.run_windows }}
+      run_linux: ${{ steps.resolve.outputs.run_linux }}
+      run_cloud: ${{ steps.resolve.outputs.run_cloud }}
+      run_macos: ${{ steps.resolve.outputs.run_macos }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Resolve version tag, changelog & release record
+        id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_BUMP: ${{ github.event.inputs.bump || 'existing' }}
+          INPUT_TAG: ${{ github.event.inputs.tag || '' }}
+          INPUT_BUILD_NUMBER: ${{ github.event.inputs.build_number || '' }}
+          INPUT_PLATFORMS: ${{ github.event.inputs.platforms || 'all' }}
+          INPUT_UPDATE_NOTES: ${{ github.event.inputs.update_notes || 'true' }}
+          RELEASE_TAG: ${{ github.event.release.tag_name || '' }}
+        run: |
+          set -euo pipefail
+
+          CHECKOUT_REF=""
+          if [ "$EVENT_NAME" = "push" ]; then
+            TAG="${GITHUB_REF_NAME}"
+            CHECKOUT_REF="${TAG}"
+            PLATFORMS="all"
+            UPDATE_NOTES="true"
+          elif [ "$EVENT_NAME" = "release" ]; then
+            TAG="${RELEASE_TAG}"
+            CHECKOUT_REF="${TAG}"
+            PLATFORMS="all"
+            UPDATE_NOTES="true"
+          else
+            PLATFORMS="${INPUT_PLATFORMS}"
+            UPDATE_NOTES="${INPUT_UPDATE_NOTES}"
+            if [ -n "$INPUT_TAG" ]; then
+              TAG="v${INPUT_TAG#v}"
+            elif [ "$INPUT_BUMP" = "existing" ]; then
+              TAG="$(git tag --list 'v*' --sort=-v:refname | head -n 1)"
+            else
+              TAG="$(python3 scripts/release-notes.py --repo "${{ github.repository }}" --bump "$INPUT_BUMP" --print-next-tag)"
+            fi
+
+            if [ -z "$TAG" ]; then
+              echo "ERROR: could not determine release tag" >&2
+              exit 1
+            fi
+
+            if [ "$INPUT_BUMP" = "existing" ]; then
+              # Build from current branch HEAD so backporting a new platform (e.g. Windows GUI) uses latest code.
+              CHECKOUT_REF="${GITHUB_SHA}"
+            else
+              CHECKOUT_REF="${TAG}"
+              if ! git rev-parse "$TAG" >/dev/null 2>&1; then
+                git config user.name "github-actions[bot]"
+                git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+                git tag -a "$TAG" -m "QryBase ${TAG}" "${GITHUB_SHA}"
+                git push origin "$TAG"
+              fi
+            fi
+          fi
+
+          VERSION="${TAG#v}"
+          COMMIT_SHORT="$(git rev-parse --short "${CHECKOUT_REF}")"
+
+          if [ -n "$INPUT_BUILD_NUMBER" ]; then
+            BUILD_NUMBER="$INPUT_BUILD_NUMBER"
+          else
+            CURRENT_BUILD="$(python3 -c 'import json, pathlib; p = pathlib.Path("web/downloads/manifest.json"); print(json.loads(p.read_text()).get("build_number", 1) if p.exists() else 1)')"
+            if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$INPUT_BUMP" = "existing" ]; then
+              BUILD_NUMBER="$CURRENT_BUILD"
+            else
+              BUILD_NUMBER="$((CURRENT_BUILD + 1))"
+            fi
+          fi
+
+          # Generate Conventional Commits release notes
+          NOTES_TO="${TAG}"
+          if ! git rev-parse "$TAG" >/dev/null 2>&1; then
+            NOTES_TO="${CHECKOUT_REF}"
+          fi
+          python3 scripts/release-notes.py \
+            --repo "${{ github.repository }}" \
+            --version "$VERSION" \
+            --to "$NOTES_TO" \
+            --no-header \
+            --output /tmp/release-notes.md
+
+          SUMMARY_LINE="$(python3 scripts/release-notes.py \
+            --repo "${{ github.repository }}" \
+            --version "$VERSION" \
+            --to "$NOTES_TO" \
+            --summary-line)"
+
+          # Create or update GitHub Release
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            if [ "$UPDATE_NOTES" = "true" ]; then
+              gh release edit "$TAG" \
+                --title "QryBase ${TAG}" \
+                --notes-file /tmp/release-notes.md
+            fi
+          else
+            gh release create "$TAG" \
+              --title "QryBase ${TAG}" \
+              --notes-file /tmp/release-notes.md
+          fi
+
+          run_windows="false"
+          run_linux="false"
+          run_cloud="false"
+          run_macos="false"
+          case "$PLATFORMS" in
+            all)
+              run_windows="true"
+              run_linux="true"
+              run_cloud="true"
+              run_macos="true"
+              ;;
+            windows) run_windows="true" ;;
+            linux) run_linux="true" ;;
+            cloud) run_cloud="true" ;;
+            macos) run_macos="true" ;;
+          esac
+
+          {
+            echo "tag=${TAG}"
+            echo "version=${VERSION}"
+            echo "build_number=${BUILD_NUMBER}"
+            echo "checkout_ref=${CHECKOUT_REF}"
+            echo "commit_short=${COMMIT_SHORT}"
+            echo "summary_line=${SUMMARY_LINE}"
+            echo "run_windows=${run_windows}"
+            echo "run_linux=${run_linux}"
+            echo "run_cloud=${run_cloud}"
+            echo "run_macos=${run_macos}"
+          } >> "$GITHUB_OUTPUT"
+
+  build-windows:
+    name: Build Windows x64 WinUI 3 GUI + CLI (.zip)
+    needs: prepare
+    if: needs.prepare.outputs.run_windows == 'true'
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.checkout_ref }}
+
+      - name: Install pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.1"
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Setup .NET 9 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "9.0.x"
+
+      - name: Build release qb_ffi.dll and qrybase.exe
+        shell: pwsh
+        run: |
+          cargo build --release -p qb-ffi -p qb-cli
+          foreach ($f in @("target/release/qb_ffi.dll", "target/release/qrybase.exe")) {
+            if (-not (Test-Path $f)) {
+              Write-Error "Missing expected Rust build output: $f"
+              exit 1
+            }
+          }
+
+      - name: Publish portable self-contained Windows WinUI 3 GUI app (x64)
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          $stageRoot = Join-Path $env:RUNNER_TEMP "qrybase-win-stage"
+          $appDir = Join-Path $stageRoot "QryBase-$env:VERSION-windows-x86_64"
+          $cliDir = Join-Path $stageRoot "qrybase-cli-$env:VERSION-windows-x86_64"
+          Remove-Item -Recurse -Force $stageRoot -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force -Path $appDir, $cliDir | Out-Null
+
+          dotnet publish windows/QryBase.App/QryBase.App.csproj `
+            -c Release `
+            -p:Platform=x64 `
+            -p:RuntimeIdentifier=win-x64 `
+            -p:WindowsPackageType=None `
+            -p:WindowsAppSDKSelfContained=true `
+            -p:SelfContained=true `
+            -p:PublishAot=false `
+            -p:Version=$env:VERSION `
+            -p:AssemblyVersion="$env:VERSION.0" `
+            -p:FileVersion="$env:VERSION.0" `
+            -o $appDir
+
+          Copy-Item "target/release/qb_ffi.dll" (Join-Path $appDir "qb_ffi.dll") -Force
+          Copy-Item "target/release/qrybase.exe" (Join-Path $appDir "qrybase.exe") -Force
+          Copy-Item "LICENSE" (Join-Path $appDir "LICENSE") -Force
+
+          @(
+            "QryBase v$env:VERSION for Windows (x64)"
+            "======================================="
+            ""
+            "- QryBase.App.exe : Native WinUI 3 desktop database workbench (double-click to launch)"
+            "- qrybase.exe     : Headless CLI & Safe-Mode MCP server for AI coding agents"
+            "- qb_ffi.dll      : Shared Rust database core (PostgreSQL, MySQL, MariaDB, SQLite, Redis, Suite qb1 E2EE)"
+            ""
+            "This archive is self-contained (includes the .NET 9 and Windows App SDK runtimes)."
+            "Extract the entire folder before launching QryBase.App.exe."
+          ) | Set-Content -Encoding UTF8 (Join-Path $appDir "README-Windows.txt")
+
+          foreach ($required in @("QryBase.App.exe", "qb_ffi.dll", "qrybase.exe")) {
+            $p = Join-Path $appDir $required
+            if (-not (Test-Path $p) -or (Get-Item $p).Length -eq 0) {
+              Write-Error "Missing or empty staged Windows artifact file: $p"
+              exit 1
+            }
+          }
+
+          # Standalone lightweight Windows CLI + MCP + FFI archive
+          Copy-Item "target/release/qrybase.exe" (Join-Path $cliDir "qrybase.exe") -Force
+          Copy-Item "target/release/qb_ffi.dll" (Join-Path $cliDir "qb_ffi.dll") -Force
+          Copy-Item "core/crates/qb-ffi/include/qrybase_ffi.h" (Join-Path $cliDir "qrybase_ffi.h") -Force
+          Copy-Item "LICENSE" (Join-Path $cliDir "LICENSE") -Force
+
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $distDir = Join-Path $PWD "dist-windows"
+          New-Item -ItemType Directory -Force -Path $distDir | Out-Null
+
+          $appZip = Join-Path $distDir "QryBase-$env:VERSION-windows-x86_64.zip"
+          $cliZip = Join-Path $distDir "qrybase-cli-$env:VERSION-windows-x86_64.zip"
+          Remove-Item -Force $appZip, $cliZip -ErrorAction SilentlyContinue
+
+          [System.IO.Compression.ZipFile]::CreateFromDirectory($appDir, $appZip, [System.IO.Compression.CompressionLevel]::Optimal, $true)
+          [System.IO.Compression.ZipFile]::CreateFromDirectory($cliDir, $cliZip, [System.IO.Compression.CompressionLevel]::Optimal, $true)
+
+          Get-ChildItem $distDir | Format-Table Name, Length
+
+      - name: Upload Windows desktop & CLI archives to GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          gh release upload "$env:TAG" `
+            "dist-windows/QryBase-$env:VERSION-windows-x86_64.zip" `
+            "dist-windows/qrybase-cli-$env:VERSION-windows-x86_64.zip" `
+            --clobber
+
+  build-linux:
+    name: Build Linux x86_64 GTK 4 GUI + CLI (.tar.gz)
+    needs: prepare
+    if: needs.prepare.outputs.run_linux == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.checkout_ref }}
+
+      - name: Install GTK 4 & libadwaita development libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-4-dev libadwaita-1-dev pkg-config
+
+      - name: Install pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.1"
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            linux -> target
+
+      - name: Build & package Linux GTK 4 workbench and CLI
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          cargo build --manifest-path linux/Cargo.toml --release
+          cargo build --manifest-path Cargo.toml --release -p qb-cli
+
+          STAGE="$(mktemp -d)"
+          PKG="${STAGE}/QryBase-${VERSION}-linux-amd64"
+          mkdir -p "${PKG}/bin" "${PKG}/share/applications" "${PKG}/share/icons/hicolor/scalable/apps"
+          cp linux/target/release/qrybase-linux "${PKG}/bin/qrybase-linux"
+          cp target/release/qrybase "${PKG}/bin/qrybase"
+          cp linux/packaging/dev.qrybase.QryBase.desktop "${PKG}/share/applications/"
+          cp brand/icons/qrybase-icon.svg "${PKG}/share/icons/hicolor/scalable/apps/dev.qrybase.QryBase.svg"
+          cp LICENSE "${PKG}/LICENSE"
+          cat > "${PKG}/install.sh" <<'INSTALL'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          PREFIX="${HOME}/.local"
+          mkdir -p "${PREFIX}/bin" "${PREFIX}/share/applications" "${PREFIX}/share/icons/hicolor/scalable/apps"
+          cp bin/qrybase-linux bin/qrybase "${PREFIX}/bin/"
+          cp share/applications/dev.qrybase.QryBase.desktop "${PREFIX}/share/applications/"
+          cp share/icons/hicolor/scalable/apps/dev.qrybase.QryBase.svg "${PREFIX}/share/icons/hicolor/scalable/apps/"
+          echo "Installed QryBase to ${PREFIX}/bin/qrybase-linux and ${PREFIX}/bin/qrybase"
+          INSTALL
+          chmod +x "${PKG}/bin/qrybase-linux" "${PKG}/bin/qrybase" "${PKG}/install.sh"
+
+          mkdir -p dist-linux
+          tar -C "${STAGE}" -czf "dist-linux/QryBase-${VERSION}-linux-amd64.tar.gz" "QryBase-${VERSION}-linux-amd64"
+
+          CLIPKG="${STAGE}/qrybase-cli-${VERSION}-linux-amd64"
+          mkdir -p "${CLIPKG}"
+          cp target/release/qrybase "${CLIPKG}/qrybase"
+          cp LICENSE "${CLIPKG}/LICENSE"
+          tar -C "${STAGE}" -czf "dist-linux/qrybase-cli-${VERSION}-linux-amd64.tar.gz" "qrybase-cli-${VERSION}-linux-amd64"
+
+      - name: Upload Linux archives to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          gh release upload "${TAG}" \
+            "dist-linux/QryBase-${VERSION}-linux-amd64.tar.gz" \
+            "dist-linux/qrybase-cli-${VERSION}-linux-amd64.tar.gz" \
+            --clobber
+
+  build-cloud:
+    name: Build Self-Hosted qrybase-cloud (linux/amd64 & arm64)
+    needs: prepare
+    if: needs.prepare.outputs.run_cloud == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.checkout_ref }}
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: cloud/go.mod
+          cache-dependency-path: cloud/go.sum
+
+      - name: Build & package qrybase-cloud tarballs
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          STAGE="$(mktemp -d)"
+          mkdir -p dist-cloud
+          for ARCH in amd64 arm64; do
+            PKG="${STAGE}/qrybase-cloud-${VERSION}-linux-${ARCH}"
+            mkdir -p "${PKG}/deploy"
+            (
+              cd cloud
+              CGO_ENABLED=0 GOOS=linux GOARCH="${ARCH}" go build \
+                -trimpath -ldflags="-s -w" \
+                -o "${PKG}/qrybase-cloud" \
+                ./cmd/qrybase-cloud
+            )
+            cp cloud/deploy/docker-compose.yml cloud/deploy/Caddyfile cloud/deploy/.env.example "${PKG}/deploy/"
+            cp LICENSE "${PKG}/LICENSE"
+            tar -C "${STAGE}" -czf "dist-cloud/qrybase-cloud-${VERSION}-linux-${ARCH}.tar.gz" "qrybase-cloud-${VERSION}-linux-${ARCH}"
+          done
+
+      - name: Upload qrybase-cloud archives to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          gh release upload "${TAG}" \
+            "dist-cloud/qrybase-cloud-${VERSION}-linux-amd64.tar.gz" \
+            "dist-cloud/qrybase-cloud-${VERSION}-linux-arm64.tar.gz" \
+            --clobber
+
+  build-macos:
+    name: Build macOS Apple Silicon App (.dmg, .zip) + CLI
+    needs: prepare
+    if: needs.prepare.outputs.run_macos == 'true'
+    runs-on: macos-15
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "14.0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.checkout_ref }}
+
+      - name: Install pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.1"
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Import Developer ID signing certificate (if configured)
+        env:
+          MACOS_CERT_P12_B64: ${{ secrets.MACOS_CERT_P12_B64 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "${MACOS_CERT_P12_B64:-}" ]; then
+            echo "MACOS_CERT_P12_B64 secret not set; skipping Developer ID import (ad-hoc sign will be used)."
+            exit 0
+          fi
+          KEYCHAIN="${RUNNER_TEMP}/qrybase-signing.keychain-db"
+          KC_PASS="$(openssl rand -hex 24)"
+          security create-keychain -p "${KC_PASS}" "${KEYCHAIN}"
+          security set-keychain-settings -lut 21600 "${KEYCHAIN}"
+          security unlock-keychain -p "${KC_PASS}" "${KEYCHAIN}"
+          echo "${MACOS_CERT_P12_B64}" | base64 --decode > "${RUNNER_TEMP}/cert.p12"
+          security import "${RUNNER_TEMP}/cert.p12" -P "${MACOS_CERT_PASSWORD}" -A -t cert -f pkcs12 -k "${KEYCHAIN}"
+          security list-keychain -d user -s "${KEYCHAIN}" login.keychain-db
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "${KC_PASS}" "${KEYCHAIN}"
+          rm -f "${RUNNER_TEMP}/cert.p12"
+
+      - name: Build macOS .app, .dmg, .zip and CLI
+        env:
+          QRYBASE_VERSION: ${{ needs.prepare.outputs.version }}
+          QRYBASE_BUILD_NUMBER: ${{ needs.prepare.outputs.build_number }}
+        run: |
+          set -euo pipefail
+          ./apple/Scripts/bundle-macos-app.sh
+          cargo build --release -p qb-cli
+
+          mkdir -p dist-macos
+          ZIP_PATH="dist-macos/QryBase-${QRYBASE_VERSION}-macos-arm64.zip"
+          ditto -c -k --sequesterRsrc --keepParent apple/dist/QryBase.app "${ZIP_PATH}"
+
+          DMG_STAGE="$(mktemp -d)"
+          ditto apple/dist/QryBase.app "${DMG_STAGE}/QryBase.app"
+          ln -s /Applications "${DMG_STAGE}/Applications"
+          DMG_PATH="dist-macos/QryBase-${QRYBASE_VERSION}-macos-arm64.dmg"
+          hdiutil create -volname "QryBase ${QRYBASE_VERSION}" -srcfolder "${DMG_STAGE}" -ov -format UDZO "${DMG_PATH}" >/dev/null
+
+          DEV_ID_HASH="$(security find-identity -v -p codesigning 2>/dev/null | sed -n 's/^[[:space:]]*[0-9]*)[[:space:]]*\([0-9A-F]\{40\}\)[[:space:]]*"Developer ID Application:.*$/\1/p' | head -n 1 || true)"
+          if [ -n "${DEV_ID_HASH}" ]; then
+            codesign --force --timestamp --sign "${DEV_ID_HASH}" "${DMG_PATH}"
+          fi
+
+          CLI_STAGE="$(mktemp -d)"
+          CLI_DIR="${CLI_STAGE}/qrybase-cli-${QRYBASE_VERSION}-macos-arm64"
+          mkdir -p "${CLI_DIR}"
+          cp target/release/qrybase "${CLI_DIR}/qrybase"
+          if [ -n "${DEV_ID_HASH}" ]; then
+            codesign --force --options runtime --timestamp --sign "${DEV_ID_HASH}" --identifier dev.qrybase.cli "${CLI_DIR}/qrybase"
+          fi
+          cp LICENSE "${CLI_DIR}/LICENSE"
+          tar -C "${CLI_STAGE}" -czf "dist-macos/qrybase-cli-${QRYBASE_VERSION}-macos-arm64.tar.gz" "qrybase-cli-${QRYBASE_VERSION}-macos-arm64"
+
+      - name: Upload macOS archives to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          gh release upload "${TAG}" \
+            "dist-macos/QryBase-${VERSION}-macos-arm64.dmg" \
+            "dist-macos/QryBase-${VERSION}-macos-arm64.zip" \
+            "dist-macos/qrybase-cli-${VERSION}-macos-arm64.tar.gz" \
+            --clobber
+
+  finalize-manifest:
+    name: Regenerate SHA256SUMS.txt & manifest.json
+    needs: [prepare, build-windows, build-linux, build-cloud, build-macos]
+    if: >-
+      always() &&
+      needs.prepare.result == 'success' &&
+      (needs.build-windows.result == 'success' || needs.build-windows.result == 'skipped') &&
+      (needs.build-linux.result == 'success' || needs.build-linux.result == 'skipped') &&
+      (needs.build-cloud.result == 'success' || needs.build-cloud.result == 'skipped') &&
+      (needs.build-macos.result == 'success' || needs.build-macos.result == 'skipped')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.checkout_ref }}
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Download all release assets and regenerate checksums & manifest.json
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          BUILD_NUMBER: ${{ needs.prepare.outputs.build_number }}
+          COMMIT_SHORT: ${{ needs.prepare.outputs.commit_short }}
+          SUMMARY_LINE: ${{ needs.prepare.outputs.summary_line }}
+        run: |
+          set -euo pipefail
+          mkdir -p release-assets
+          gh release download "${TAG}" --dir release-assets
+          rm -f release-assets/SHA256SUMS.txt release-assets/manifest.json
+
+          python3 scripts/generate-manifest.py release-assets \
+            --version "${VERSION}" \
+            --build-number "${BUILD_NUMBER}" \
+            --commit "${COMMIT_SHORT}" \
+            --release-notes "${SUMMARY_LINE}"
+
+          gh release upload "${TAG}" \
+            release-assets/SHA256SUMS.txt \
+            release-assets/manifest.json \
+            --clobber

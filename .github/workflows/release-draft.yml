@@ -1,0 +1,84 @@
+name: Release — Auto Draft & Changelog
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-draft-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  draft-changelog:
+    name: Update rolling draft release & changelog
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Compute next semver and generate Conventional Commits changelog
+        id: notes
+        run: |
+          META="$(python3 scripts/release-notes.py --repo "${{ github.repository }}" --bump auto --json)"
+          echo "$META"
+          NEXT_TAG="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["tag"])' "$META")"
+          NEXT_VERSION="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["version"])' "$META")"
+          COMMIT_COUNT="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["commit_count"])' "$META")"
+          RELEASABLE="$(python3 -c 'import json,sys; print("true" if json.loads(sys.argv[1])["has_releasable_changes"] else "false")' "$META")"
+
+          echo "next_tag=${NEXT_TAG}" >> "$GITHUB_OUTPUT"
+          echo "next_version=${NEXT_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "commit_count=${COMMIT_COUNT}" >> "$GITHUB_OUTPUT"
+          echo "releasable=${RELEASABLE}" >> "$GITHUB_OUTPUT"
+
+          if [ "$RELEASABLE" = "true" ]; then
+            python3 scripts/release-notes.py \
+              --repo "${{ github.repository }}" \
+              --version "$NEXT_VERSION" \
+              --no-header \
+              --output /tmp/release-notes.md
+          fi
+
+      - name: Create or update GitHub Draft Release
+        if: steps.notes.outputs.releasable == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NEXT_TAG: ${{ steps.notes.outputs.next_tag }}
+        run: |
+          # Avoid overwriting a published release if the computed tag already exists.
+          if gh release view "$NEXT_TAG" >/dev/null 2>&1; then
+            IS_DRAFT="$(gh release view "$NEXT_TAG" --json isDraft --jq '.isDraft')"
+            if [ "$IS_DRAFT" != "true" ]; then
+              echo "Published release $NEXT_TAG already exists; skipping draft update."
+              exit 0
+            fi
+          fi
+
+          DRAFT_ID="$(gh api "repos/${{ github.repository }}/releases?per_page=20" \
+            --jq '[.[] | select(.draft == true)][0].id // empty')"
+
+          if [ -n "$DRAFT_ID" ]; then
+            echo "Updating existing draft release #${DRAFT_ID} -> ${NEXT_TAG}"
+            gh api -X PATCH "repos/${{ github.repository }}/releases/${DRAFT_ID}" \
+              -f tag_name="$NEXT_TAG" \
+              -f target_commitish="main" \
+              -f name="QryBase ${NEXT_TAG}" \
+              -F body=@/tmp/release-notes.md \
+              -F draft=true >/dev/null
+          else
+            echo "Creating draft release for ${NEXT_TAG}"
+            gh release create "$NEXT_TAG" \
+              --draft \
+              --target main \
+              --title "QryBase ${NEXT_TAG}" \
+              --notes-file /tmp/release-notes.md
+          fi

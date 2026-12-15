@@ -219,76 +219,10 @@ fi
 # 5. Generate SHA256SUMS.txt and manifest.json
 # ------------------------------------------------------------------------------
 echo "[5/5] Generating SHA256SUMS.txt and manifest.json..."
-python3 - "${OUT_DIR}" "${VERSION}" "${BUILD_NUMBER}" "${RELEASE_NOTES}" "$(git -C "${ROOT_DIR}" rev-parse --short HEAD 2>/dev/null || echo dev)" <<'PY'
-import hashlib, json, os, pathlib, sys
-from datetime import datetime, timezone
-
-out_dir = pathlib.Path(sys.argv[1])
-version = sys.argv[2]
-build_number = int(sys.argv[3])
-release_notes = sys.argv[4]
-commit = sys.argv[5]
-
-META = {
-    f"QryBase-{version}-macos-arm64.dmg": ("macos", "arm64", "desktop", "macOS 14+ Apple Silicon Installer (.dmg)"),
-    f"QryBase-{version}-macos-arm64.zip": ("macos", "arm64", "desktop", "macOS 14+ Apple Silicon App Archive (.zip)"),
-    f"QryBase-{version}-linux-amd64.tar.gz": ("linux", "amd64", "desktop", "Linux x86_64 GTK 4 Workbench + CLI (.tar.gz)"),
-    f"QryBase-{version}-linux-arm64.tar.gz": ("linux", "arm64", "desktop", "Linux ARM64 GTK 4 Workbench + CLI (.tar.gz)"),
-    f"qrybase-cli-{version}-macos-arm64.tar.gz": ("macos", "arm64", "cli", "macOS Apple Silicon CLI & MCP Server (.tar.gz)"),
-    f"qrybase-cli-{version}-linux-amd64.tar.gz": ("linux", "amd64", "cli", "Linux x86_64 CLI & MCP Server (.tar.gz)"),
-    f"qrybase-cli-{version}-linux-arm64.tar.gz": ("linux", "arm64", "cli", "Linux ARM64 CLI & MCP Server (.tar.gz)"),
-    f"qrybase-cli-{version}-windows-x86_64.zip": ("windows", "x86_64", "cli", "Windows x64 CLI, MCP Server & qb_ffi.dll (.zip)"),
-    f"qrybase-cloud-{version}-linux-amd64.tar.gz": ("linux", "amd64", "cloud", "Self-Hosted qrybase-cloud Server Linux x86_64 (.tar.gz)"),
-    f"qrybase-cloud-{version}-linux-arm64.tar.gz": ("linux", "arm64", "cloud", "Self-Hosted qrybase-cloud Server Linux ARM64 (.tar.gz)"),
-}
-
-def human_size(n: int) -> str:
-    for unit in ("B", "KB", "MB", "GB"):
-        if n < 1024 or unit == "GB":
-            return f"{n:.1f} {unit}" if unit != "B" else f"{n} B"
-        n /= 1024
-    return f"{n:.1f} GB"
-
-artifacts = []
-checksum_lines = []
-for name in sorted(META.keys()):
-    p = out_dir / name
-    if not p.is_file():
-        continue
-    h = hashlib.sha256()
-    with p.open("rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            h.update(chunk)
-    digest = h.hexdigest()
-    size = p.stat().st_size
-    plat, arch, kind, label = META[name]
-    artifacts.append({
-        "filename": name,
-        "url": f"downloads/{name}",
-        "platform": plat,
-        "arch": arch,
-        "kind": kind,
-        "label": label,
-        "size_bytes": size,
-        "size_human": human_size(size),
-        "sha256": digest,
-    })
-    checksum_lines.append(f"{digest}  {name}")
-
-(out_dir / "SHA256SUMS.txt").write_text("\n".join(checksum_lines) + "\n", encoding="utf-8")
-manifest = {
-    "version": version,
-    "build_number": build_number,
-    "commit": commit,
-    "built_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-    "release_notes": release_notes,
-    "checksums_url": "downloads/SHA256SUMS.txt",
-    "artifacts": artifacts,
-}
-(out_dir / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-print(f"Generated manifest.json + SHA256SUMS.txt for {len(artifacts)} artifacts.")
-for a in artifacts:
-    print(f"  - {a['filename']} ({a['size_human']}) sha256={a['sha256'][:16]}...")
-PY
+python3 "${ROOT_DIR}/scripts/generate-manifest.py" "${OUT_DIR}" \
+  --version "${VERSION}" \
+  --build-number "${BUILD_NUMBER}" \
+  --commit "$(git -C "${ROOT_DIR}" rev-parse --short HEAD 2>/dev/null || echo dev)" \
+  --release-notes "${RELEASE_NOTES}"
 
 echo "ALL_RELEASES_BUILT_OK"

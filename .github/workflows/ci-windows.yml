@@ -3,7 +3,24 @@ name: CI — Windows Native Shell (WinUI 3 + Native AOT)
 on:
   push:
     branches: [main]
+    paths:
+      - "windows/**"
+      - "core/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - "brand/icons/generated/QryBase.ico"
+      - ".github/workflows/ci-windows.yml"
   pull_request:
+    paths:
+      - "windows/**"
+      - "core/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - "brand/icons/generated/QryBase.ico"
+      - ".github/workflows/ci-windows.yml"
+  workflow_dispatch:
 
 permissions:
   contents: read

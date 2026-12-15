@@ -18,12 +18,19 @@ public partial class App : Application
         _window = new MainWindow();
         _window.Activate();
 
-        var activatedArgs = AppInstance.GetCurrent().GetActivatedEventArgs();
-        if (activatedArgs.Kind == ExtendedActivationKind.Protocol &&
-            activatedArgs.Data is IProtocolActivatedEventArgs protocolArgs &&
-            protocolArgs.Uri is Uri uri)
+        try
         {
-            _window.HandleProtocolUri(uri);
+            var activatedArgs = AppInstance.GetCurrent().GetActivatedEventArgs();
+            if (activatedArgs.Kind == ExtendedActivationKind.Protocol &&
+                activatedArgs.Data is IProtocolActivatedEventArgs protocolArgs &&
+                protocolArgs.Uri is Uri uri)
+            {
+                _window.HandleProtocolUri(uri);
+            }
+        }
+        catch
+        {
+            // Unpackaged desktop launch without protocol activation metadata.
         }
     }
 }

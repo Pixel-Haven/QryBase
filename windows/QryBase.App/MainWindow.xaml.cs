@@ -3,6 +3,7 @@ using Microsoft.UI.Xaml.Controls;
 using QryBase.App.Interop;
 using System.Buffers;
 using System.Net.Http;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using Windows.Security.Credentials.UI;
@@ -1222,7 +1223,10 @@ public sealed partial class MainWindow : Window
         try
         {
             var origin = (Environment.GetEnvironmentVariable("QRYBASE_CLOUD_ORIGIN") ?? "https://api.qrybase.dev").Trim().TrimEnd('/');
-            var url = $"{origin}/v2/updates/latest?platform=windows&arch=x86_64&current_version=0.1.0&current_build=8";
+            var asmVer = typeof(MainWindow).Assembly.GetName().Version;
+            var appVersion = asmVer is not null ? $"{asmVer.Major}.{asmVer.Minor}.{Math.Max(0, asmVer.Build)}" : "0.1.0";
+            var arch = RuntimeInformation.ProcessArchitecture == Architecture.Arm64 ? "arm64" : "x86_64";
+            var url = $"{origin}/v2/updates/latest?platform=windows&arch={arch}&current_version={appVersion}&current_build=8";
             var json = await UpdateHttp.GetStringAsync(url);
             if (_closed) return;
             using var doc = JsonDocument.Parse(json);
@@ -1236,7 +1240,7 @@ public sealed partial class MainWindow : Window
             else
             {
                 UpdateCheckButton.Content = "Check Updates";
-                FooterStatus.Text = "Up to date (v0.1.0)";
+                FooterStatus.Text = $"Up to date (v{appVersion})";
             }
         }
         catch (Exception ex)
