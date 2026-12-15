@@ -19,12 +19,22 @@
   const themeBtn = document.getElementById("theme-toggle");
   const savedTheme = safeGetStorage("qb_theme", "dark");
   function applyTheme(mode) {
-    if (mode === "light") {
+    const isLight = mode === "light";
+    if (isLight) {
       document.documentElement.setAttribute("data-theme", "light");
-      if (themeBtn) themeBtn.textContent = "Dark Mode";
     } else {
       document.documentElement.removeAttribute("data-theme");
-      if (themeBtn) themeBtn.textContent = "Light Mode";
+    }
+    if (themeBtn) {
+      const nextLabel = isLight ? "Dark Mode" : "Light Mode";
+      themeBtn.setAttribute("aria-label", `Switch to ${nextLabel}`);
+      themeBtn.setAttribute("title", `Switch to ${nextLabel}`);
+      const labelEl = themeBtn.querySelector(".icon-label");
+      if (labelEl) {
+        labelEl.textContent = nextLabel;
+      } else if (!themeBtn.querySelector("svg")) {
+        themeBtn.textContent = nextLabel;
+      }
     }
     safeSetStorage("qb_theme", mode);
   }
@@ -359,12 +369,38 @@
     btn.addEventListener("click", () => switchWbTab(btn.dataset.wbtab));
   });
 
-  // Wire interactive SQL tab buttons (Beautify & Run Current)
+  // Wire interactive SQL tab buttons (Syntax Highlighting, AI Composer, Format & Run Current)
   const demoSqlEditor = document.getElementById("demo-sql-editor");
   const demoBeautifyBtn = document.getElementById("demo-beautify");
   const demoRunBtn = document.getElementById("demo-run-sql");
+  const demoAiBtn = document.getElementById("demo-ai-btn");
+  const demoAiBar = document.getElementById("demo-ai-bar");
+  const demoAiApplyBtn = document.getElementById("demo-ai-apply");
   const demoSqlStatus = document.getElementById("demo-sql-status");
+
+  function highlightSqlHtml(sql) {
+    const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const tokenRe = /(--[^\n]*)|('(?:''|[^'])*')|\b(SELECT|FROM|JOIN|LEFT|RIGHT|INNER|ON|WHERE|AND|OR|GROUP|BY|ORDER|DESC|ASC|AS|LIMIT|INTERVAL|HAVING|BEGIN|COMMIT|UPDATE|SET|INSERT|INTO|VALUES|WITH|OVER|PARTITION)\b|\b(count|sum|coalesce|now|date_trunc|rank)\b(?=\s*\()|\b(\d+(?:\.\d+)?)\b/gi;
+    let out = "";
+    let last = 0;
+    let m;
+    while ((m = tokenRe.exec(sql)) !== null) {
+      if (m.index > last) out += esc(sql.slice(last, m.index));
+      const [full, cmt, str, kw, fn, num] = m;
+      if (cmt) out += `<span class="sql-cmt">${esc(cmt)}</span>`;
+      else if (str) out += `<span class="sql-str">${esc(str)}</span>`;
+      else if (kw) out += `<span class="sql-kw">${esc(kw)}</span>`;
+      else if (fn) out += `<span class="sql-fn">${esc(fn)}</span>`;
+      else if (num) out += `<span class="sql-num">${esc(num)}</span>`;
+      else out += esc(full);
+      last = tokenRe.lastIndex;
+    }
+    if (last < sql.length) out += esc(sql.slice(last));
+    return out;
+  }
+
   const prettyDemoSql = [
+    "-- Paid customer revenue leaderboard (PostgreSQL)",
     "SELECT",
     "  u.email,",
     "  count(o.id) AS orders,",
@@ -373,22 +409,60 @@
     "JOIN orders o ON o.customer_id = u.id",
     "WHERE o.status = 'paid'",
     "GROUP BY u.email",
-    "ORDER BY revenue DESC;",
+    "ORDER BY revenue DESC",
+    "LIMIT 25;",
   ].join("\n");
   const compactDemoSql =
+    "-- Paid customer revenue leaderboard (PostgreSQL)\n" +
     "SELECT u.email, count(o.id) AS orders, sum(o.total_cents) AS revenue\n" +
     "FROM users u\n" +
     "JOIN orders o ON o.customer_id = u.id\n" +
     "WHERE o.status = 'paid'\n" +
     "GROUP BY u.email\n" +
-    "ORDER BY revenue DESC;";
+    "ORDER BY revenue DESC\n" +
+    "LIMIT 25;";
+  const aiGeneratedDemoSql = [
+    "-- AI generated (verified via EXPLAIN · 0.9 ms est.)",
+    "SELECT",
+    "  u.email,",
+    "  count(o.id) AS paid_orders,",
+    "  sum(o.total_cents) AS revenue_cents",
+    "FROM users u",
+    "JOIN orders o ON o.customer_id = u.id",
+    "WHERE o.status = 'paid'",
+    "  AND o.created_at >= now() - INTERVAL '30 days'",
+    "GROUP BY u.email",
+    "ORDER BY revenue_cents DESC",
+    "LIMIT 10;",
+  ].join("\n");
   let demoSqlPretty = false;
   let demoRunCount = 1;
+
+  if (demoSqlEditor) {
+    demoSqlEditor.innerHTML = highlightSqlHtml(compactDemoSql);
+  }
+
+  if (demoAiBtn && demoAiBar) {
+    demoAiBtn.addEventListener("click", () => {
+      const open = demoAiBar.style.display !== "none";
+      demoAiBar.style.display = open ? "none" : "flex";
+    });
+  }
+
+  if (demoAiApplyBtn && demoSqlEditor) {
+    demoAiApplyBtn.addEventListener("click", () => {
+      demoSqlEditor.innerHTML = highlightSqlHtml(aiGeneratedDemoSql);
+      if (demoAiBar) demoAiBar.style.display = "none";
+      if (demoSqlStatus) {
+        demoSqlStatus.textContent = "Applied AI query · EXPLAIN verified (PostgreSQL)";
+      }
+    });
+  }
 
   if (demoBeautifyBtn && demoSqlEditor) {
     demoBeautifyBtn.addEventListener("click", () => {
       demoSqlPretty = !demoSqlPretty;
-      demoSqlEditor.textContent = demoSqlPretty ? prettyDemoSql : compactDemoSql;
+      demoSqlEditor.innerHTML = highlightSqlHtml(demoSqlPretty ? prettyDemoSql : compactDemoSql);
       if (demoSqlStatus) {
         demoSqlStatus.textContent = demoSqlPretty
           ? "Formatted via qb-sql · Safe Mode active"
