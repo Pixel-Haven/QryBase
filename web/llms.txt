@@ -13,18 +13,18 @@
 - [Release Manifest JSON](https://qrybase.dev/downloads/manifest.json): Machine-readable URLs, sizes, and SHA-256 checksums for all 10 release binaries.
 - [SHA-256 Checksums](https://qrybase.dev/downloads/SHA256SUMS.txt): Direct checksum verification file.
 
-## Direct Downloads (v0.1.0)
-- macOS Apple Silicon (.dmg): https://qrybase.dev/downloads/QryBase-0.1.0-macos-arm64.dmg
-- macOS Apple Silicon (.zip): https://qrybase.dev/downloads/QryBase-0.1.0-macos-arm64.zip
-- Linux x86_64 GTK 4 + CLI (.tar.gz): https://qrybase.dev/downloads/QryBase-0.1.0-linux-amd64.tar.gz
-- Linux ARM64 GTK 4 + CLI (.tar.gz): https://qrybase.dev/downloads/QryBase-0.1.0-linux-arm64.tar.gz
-- Windows x64 Native WinUI 3 App + CLI (.zip): https://qrybase.dev/downloads/QryBase-0.1.0-windows-x86_64.zip
-- macOS ARM64 CLI & MCP (.tar.gz): https://qrybase.dev/downloads/qrybase-cli-0.1.0-macos-arm64.tar.gz
-- Linux x86_64 CLI & MCP (.tar.gz): https://qrybase.dev/downloads/qrybase-cli-0.1.0-linux-amd64.tar.gz
-- Linux ARM64 CLI & MCP (.tar.gz): https://qrybase.dev/downloads/qrybase-cli-0.1.0-linux-arm64.tar.gz
-- Windows x86_64 CLI, MCP & qb_ffi.dll (.zip): https://qrybase.dev/downloads/qrybase-cli-0.1.0-windows-x86_64.zip
-- Self-Hosted qrybase-cloud Linux x86_64 (.tar.gz): https://qrybase.dev/downloads/qrybase-cloud-0.1.0-linux-amd64.tar.gz
-- Self-Hosted qrybase-cloud Linux ARM64 (.tar.gz): https://qrybase.dev/downloads/qrybase-cloud-0.1.0-linux-arm64.tar.gz
+## Direct Downloads (v0.2.0)
+- macOS Apple Silicon (.dmg): https://qrybase.dev/downloads/QryBase-0.2.0-macos-arm64.dmg
+- macOS Apple Silicon (.zip): https://qrybase.dev/downloads/QryBase-0.2.0-macos-arm64.zip
+- Linux x86_64 GTK 4 + CLI (.tar.gz): https://qrybase.dev/downloads/QryBase-0.2.0-linux-amd64.tar.gz
+- Linux ARM64 GTK 4 + CLI (.tar.gz): https://qrybase.dev/downloads/QryBase-0.2.0-linux-arm64.tar.gz
+- Windows x64 Native WinUI 3 App + CLI (.zip): https://qrybase.dev/downloads/QryBase-0.2.0-windows-x86_64.zip
+- macOS ARM64 CLI & MCP (.tar.gz): https://qrybase.dev/downloads/qrybase-cli-0.2.0-macos-arm64.tar.gz
+- Linux x86_64 CLI & MCP (.tar.gz): https://qrybase.dev/downloads/qrybase-cli-0.2.0-linux-amd64.tar.gz
+- Linux ARM64 CLI & MCP (.tar.gz): https://qrybase.dev/downloads/qrybase-cli-0.2.0-linux-arm64.tar.gz
+- Windows x86_64 CLI, MCP & qb_ffi.dll (.zip): https://qrybase.dev/downloads/qrybase-cli-0.2.0-windows-x86_64.zip
+- Self-Hosted qrybase-cloud Linux x86_64 (.tar.gz): https://qrybase.dev/downloads/qrybase-cloud-0.2.0-linux-amd64.tar.gz
+- Self-Hosted qrybase-cloud Linux ARM64 (.tar.gz): https://qrybase.dev/downloads/qrybase-cloud-0.2.0-linux-arm64.tar.gz
 
 ## Local MCP Server (Safe-Mode Read-Only)
 Configure in Claude Code, Cursor, Codex, or Antigravity:
