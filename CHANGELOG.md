@@ -3,6 +3,14 @@
 All notable changes to **QryBase** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/).
 
+## [v0.2.1](https://github.com/Pixel-Haven/QryBase/compare/v0.2.0...v0.2.1) — 2026-12-15
+
+### Added
+
+- **kafka,import:** add Import Config menu next to Test Connection and Redpanda, Lenses.io, and client.properties importers ([`d872025`](https://github.com/Pixel-Haven/QryBase/commit/d872025060a7d34ca55517c069ce7b8e81e61be2))
+
+**Full Changelog:** https://github.com/Pixel-Haven/QryBase/compare/v0.2.0...v0.2.1
+
 ## [v0.2.0](https://github.com/Pixel-Haven/QryBase/compare/v0.1.0...v0.2.0) — 2026-12-15
 
 ### Added

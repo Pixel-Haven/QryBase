@@ -601,7 +601,7 @@ dependencies = [
 
 [[package]]
 name = "qb-core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "serde",
  "thiserror",
@@ -609,7 +609,7 @@ dependencies = [
 
 [[package]]
 name = "qb-driver-sqlite"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "qb-core",
  "rusqlite",
@@ -617,7 +617,7 @@ dependencies = [
 
 [[package]]
 name = "qb-export"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "qb-core",
  "qb-sql",
@@ -627,7 +627,7 @@ dependencies = [
 
 [[package]]
 name = "qb-session"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "qb-core",
  "qb-sql",
@@ -639,7 +639,7 @@ dependencies = [
 
 [[package]]
 name = "qb-sql"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "qb-core",
  "serde",
@@ -647,7 +647,7 @@ dependencies = [
 
 [[package]]
 name = "qb-storage"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "qb-core",
  "rusqlite",
@@ -658,7 +658,7 @@ dependencies = [
 
 [[package]]
 name = "qrybase-linux"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "gtk4",
  "libadwaita",
