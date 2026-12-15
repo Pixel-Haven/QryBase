@@ -691,7 +691,7 @@ qrybase mcp ./local.sqlite`,
             heroDlBtn.textContent = `Download for Linux (${amd.size_human})`;
           }
         } else if (visitorOs === "windows") {
-          const win = pick(`qrybase-cli-${manifest.version}-windows-x86_64.zip`);
+          const win = pick(`QryBase-${manifest.version}-windows-x86_64.zip`) || pick(`qrybase-cli-${manifest.version}-windows-x86_64.zip`);
           if (win) {
             heroDlBtn.href = win.url;
             heroDlBtn.setAttribute("download", win.filename);
@@ -722,15 +722,21 @@ qrybase mcp ./local.sqlite`,
             dlRecAlt.textContent = `ARM64 (${arm.size_human})`;
           }
         } else if (visitorOs === "windows") {
-          const win = pick(`qrybase-cli-${manifest.version}-windows-x86_64.zip`);
+          const win = pick(`QryBase-${manifest.version}-windows-x86_64.zip`) || pick(`qrybase-cli-${manifest.version}-windows-x86_64.zip`);
+          const cli = pick(`qrybase-cli-${manifest.version}-windows-x86_64.zip`);
           dlRecTitle.textContent = "QryBase for Windows";
-          dlRecSub.textContent = `Windows x64 CLI & tools${win ? ` · ${win.size_human}` : ""}`;
+          dlRecSub.textContent = `Native WinUI 3 app (Windows 10/11 x64)${win ? ` · ${win.size_human}` : ""}`;
           if (win) {
             dlRecBtn.href = win.url;
             dlRecBtn.textContent = `Download Windows (.zip · ${win.size_human})`;
           }
-          dlRecAlt.href = "downloads/SHA256SUMS.txt";
-          dlRecAlt.textContent = "Checksums";
+          if (cli && cli !== win) {
+            dlRecAlt.href = cli.url;
+            dlRecAlt.textContent = `CLI (${cli.size_human})`;
+          } else {
+            dlRecAlt.href = "downloads/SHA256SUMS.txt";
+            dlRecAlt.textContent = "Checksums";
+          }
         } else {
           const dmg = pick(`QryBase-${manifest.version}-macos-arm64.dmg`);
           const zip = pick(`QryBase-${manifest.version}-macos-arm64.zip`);

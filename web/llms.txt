@@ -18,6 +18,7 @@
 - macOS Apple Silicon (.zip): https://qrybase.dev/downloads/QryBase-0.1.0-macos-arm64.zip
 - Linux x86_64 GTK 4 + CLI (.tar.gz): https://qrybase.dev/downloads/QryBase-0.1.0-linux-amd64.tar.gz
 - Linux ARM64 GTK 4 + CLI (.tar.gz): https://qrybase.dev/downloads/QryBase-0.1.0-linux-arm64.tar.gz
+- Windows x64 Native WinUI 3 App + CLI (.zip): https://qrybase.dev/downloads/QryBase-0.1.0-windows-x86_64.zip
 - macOS ARM64 CLI & MCP (.tar.gz): https://qrybase.dev/downloads/qrybase-cli-0.1.0-macos-arm64.tar.gz
 - Linux x86_64 CLI & MCP (.tar.gz): https://qrybase.dev/downloads/qrybase-cli-0.1.0-linux-amd64.tar.gz
 - Linux ARM64 CLI & MCP (.tar.gz): https://qrybase.dev/downloads/qrybase-cli-0.1.0-linux-arm64.tar.gz

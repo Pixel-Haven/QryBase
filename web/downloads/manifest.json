@@ -1,9 +1,9 @@
 {
   "version": "0.1.0",
   "build_number": 8,
-  "commit": "8e82bf0",
-  "built_at": "2026-12-15T08:40:24Z",
-  "release_notes": "Visible 'Checking for updates\u2026' progress indicators across Welcome, Workspace toolbar, and Update sheet (plus Inline SQL AI Composer \u2318\u21e7K, EXPLAIN verification, and Developer ID signing).",
+  "commit": "35e1630",
+  "built_at": "2026-12-15T10:25:29Z",
+  "release_notes": "QryBase v0.1.0: add public one-time Swipe Donate page and prominent Donate buttons; integrate Swipe Merchants API as default payment processor with Standard Webhooks & Portal checkout; inline SQL AI composer (\u2318\u21e7K), selection context...",
   "checksums_url": "downloads/SHA256SUMS.txt",
   "artifacts": [
     {
@@ -51,6 +51,17 @@
       "sha256": "89507dd0d33552e39d9d2b693d6413aed3e836580174af63d239c681c6e50b01"
     },
     {
+      "filename": "QryBase-0.1.0-windows-x86_64.zip",
+      "url": "downloads/QryBase-0.1.0-windows-x86_64.zip",
+      "platform": "windows",
+      "arch": "amd64",
+      "kind": "desktop",
+      "label": "Windows x64 Native WinUI 3 Workbench + CLI (.zip)",
+      "size_bytes": 77396042,
+      "size_human": "73.8 MB",
+      "sha256": "c0b827dfc426bc94e2dbda3a2c80d2799cc10726b5d5072f613826872bbd7a5e"
+    },
+    {
       "filename": "qrybase-cli-0.1.0-linux-amd64.tar.gz",
       "url": "downloads/qrybase-cli-0.1.0-linux-amd64.tar.gz",
       "platform": "linux",
@@ -90,9 +101,9 @@
       "arch": "x86_64",
       "kind": "cli",
       "label": "Windows x64 CLI, MCP Server & qb_ffi.dll (.zip)",
-      "size_bytes": 10558354,
-      "size_human": "10.1 MB",
-      "sha256": "e8c741d25e61cbbad3eb85f4780e38ca6c5c4393cd254161fe87bbe6315c4bbd"
+      "size_bytes": 9763793,
+      "size_human": "9.3 MB",
+      "sha256": "53af5f3fdcfb6394eb6fde1f345d05dcd933f00abb51d3dcdd2122cc4e98bfc0"
     },
     {
       "filename": "qrybase-cloud-0.1.0-linux-amd64.tar.gz",
