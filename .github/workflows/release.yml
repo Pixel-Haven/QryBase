@@ -223,6 +223,8 @@ jobs:
           toolchain: "1.100.1"
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
 
       - name: Setup .NET 9 SDK
         uses: actions/setup-dotnet@v4
@@ -245,6 +247,8 @@ jobs:
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
         run: |
+          $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
           $stageRoot = Join-Path $env:RUNNER_TEMP "qrybase-win-stage"
           $appDir = Join-Path $stageRoot "QryBase-$env:VERSION-windows-x86_64"
           $cliDir = Join-Path $stageRoot "qrybase-cli-$env:VERSION-windows-x86_64"
