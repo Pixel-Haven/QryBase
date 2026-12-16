@@ -3,21 +3,31 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>QryBase — A fast, native database client</title>
-  <meta name="description" content="Browse, edit, and query PostgreSQL, MySQL, SQLite, and Redis in one fast, open-source native app for macOS, Linux, and Windows.">
-  <link rel="stylesheet" href="/styles.css?v=14">
+  <title>QryBase — Your databases, finally instant</title>
+  <meta name="description" content="Open PostgreSQL, MySQL, SQLite, Redis, and Apache Kafka in one fast, open-source native app for macOS, Linux, and Windows.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Manrope:wght@500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/styles.css?v=16">
 </head>
 <body>
   <header class="topbar">
-    <a class="brand" href="index.html">
-      <svg width="24" height="24" viewBox="0 0 64 64" fill="none" aria-hidden="true">
-        <path d="M32 8L54 20.5L32 33L10 20.5Z" stroke="currentColor" stroke-width="4.5" stroke-linejoin="round"/>
-        <path d="M10 31.5L32 44L44.5 36.8" stroke="currentColor" stroke-width="4.5" stroke-linecap="round"/>
-        <path d="M10 42.5L32 55L40.5 50.2" stroke="currentColor" stroke-width="4.5" stroke-linecap="round"/>
-        <path d="M38 39L55 51" stroke="#22C55E" stroke-width="5.2" stroke-linecap="round"/>
-      </svg>
-      <span>QryBase</span>
-    </a>
+    <div class="brand-group">
+      <a class="brand" href="index.html">
+        <svg width="24" height="24" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+          <path d="M32 8L54 20.5L32 33L10 20.5Z" stroke="currentColor" stroke-width="4.5" stroke-linejoin="round"/>
+          <path d="M10 31.5L32 44L44.5 36.8" stroke="currentColor" stroke-width="4.5" stroke-linecap="round"/>
+          <path d="M10 42.5L32 55L40.5 50.2" stroke="currentColor" stroke-width="4.5" stroke-linecap="round"/>
+          <path d="M38 39L55 51" stroke="#22C55E" stroke-width="5.2" stroke-linecap="round"/>
+        </svg>
+        <span>QryBase</span>
+      </a>
+      <a class="live-pill mono" href="#downloads" title="Latest QryBase release">
+        <span class="live-dot" aria-hidden="true"></span>
+        <span data-live-version>v0.2.1</span>
+        <span class="live-tag">Live</span>
+      </a>
+    </div>
     <button class="nav-toggle" type="button" aria-label="Toggle navigation menu" aria-expanded="false" aria-controls="primary-nav">
       <svg class="icon-menu" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
         <line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="17" x2="20" y2="17"/>
@@ -38,38 +48,133 @@
     </nav>
   </header>
 
-  <main class="container">
-    <!-- HERO -->
-    <section class="hero">
-      <div class="hero-top">
-        <span class="badge">Free &amp; Open Source · macOS · Linux · Windows</span>
-        <h1>A fast, native<br>database client.</h1>
-        <p class="hero-sub">
-          Open PostgreSQL, MySQL, SQLite, Redis, and Apache Kafka in a clean app that feels instant.
-          No Electron bloat, no accidental production edits, and built-in safe access for your AI coding tools.
-        </p>
-        <div class="cta-row">
-          <a id="hero-dl-btn" class="btn btn-primary" href="downloads/QryBase-0.2.1-macos-arm64.dmg" download>Download for macOS</a>
-          <a class="btn" href="#downloads"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>All Downloads</a>
-          <a class="btn btn-donate" href="donate.html"><svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/></svg>Donate</a>
-          <a class="btn" href="agents.html"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2z"/></svg>AI Agents</a>
+  <!-- RIGHT-EDGE EDITORIAL CHAPTER RAIL (Desktop >= 1340px) -->
+  <aside class="chapter-rail mono" aria-label="Page sections">
+    <a class="chapter-rail-item active" href="#hero">00<span class="chapter-rail-tip">Overview</span></a>
+    <a class="chapter-rail-item" href="#workbench">01<span class="chapter-rail-tip">Live Workbench</span></a>
+    <a class="chapter-rail-item" href="#engines">02<span class="chapter-rail-tip">Engines</span></a>
+    <a class="chapter-rail-item" href="#why-native">03<span class="chapter-rail-tip">Why Native</span></a>
+    <a class="chapter-rail-item" href="#downloads">04<span class="chapter-rail-tip">Downloads</span></a>
+    <a class="chapter-rail-item" href="#pricing">05<span class="chapter-rail-tip">Pricing</span></a>
+  </aside>
+
+  <!-- FULL-BLEED INTERACTIVE 3D VOXEL HERO STAGE -->
+  <section id="hero" class="hero-stage">
+    <canvas id="hero-voxel-canvas" class="hero-canvas" aria-hidden="true"></canvas>
+
+    <div class="hero-stage-inner">
+      <div class="hero-coord-bar mono">
+        <span>QB—01</span>
+        <span class="hero-coord-mid">A PIXEL HAVEN PRODUCT</span>
+        <span>OPEN SOURCE · APACHE-2.0</span>
+      </div>
+
+      <div class="hero-grid">
+        <div class="hero-copy">
+          <div class="hero-eyebrow mono">
+            <span class="qb-brand-rule" aria-hidden="true"></span>
+            <span>QRYBASE / NATIVE WORKBENCH</span>
+          </div>
+          <h1>Your databases,<br>finally <span class="hero-accent">instant.</span></h1>
+          <p class="hero-sub">
+            Open PostgreSQL, MySQL, SQLite, Redis, and Apache Kafka in one crisp native app.
+            Zero Electron bloat, unmistakable production safety, and EXPLAIN-verified AI built in.
+          </p>
+
+          <div class="cta-row">
+            <a id="hero-dl-btn" class="btn btn-pill btn-primary" href="downloads/QryBase-0.2.1-macos-arm64.dmg" download>Download for macOS</a>
+            <a class="btn btn-pill btn-glass" href="#downloads">All Downloads <span class="btn-arrow" aria-hidden="true">↓</span></a>
+            <a class="btn btn-pill btn-glass" href="agents.html"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2z"/></svg>AI Agents</a>
+          </div>
+
+          <a class="hero-callout" href="#downloads">
+            <div class="hero-callout-left">
+              <span class="live-dot" aria-hidden="true"></span>
+              <div>
+                <div class="hero-callout-title"><span data-live-version>v0.2.1</span> is out now.</div>
+                <div class="hero-callout-sub">Native Apache Kafka + Redpanda &amp; Lenses.io config import</div>
+              </div>
+            </div>
+            <span class="btn-arrow mono" aria-hidden="true">↗</span>
+          </a>
+        </div>
+
+        <div class="hero-stage-cards">
+          <a class="hero-float-card pos-1" href="#workbench">
+            <div>
+              <div class="hero-card-title"><span class="hero-card-num mono">01</span>Live Workbench</div>
+              <div class="hero-card-sub">Try PostgreSQL, Kafka &amp; Redis right below</div>
+            </div>
+            <span class="btn-arrow mono" aria-hidden="true">↗</span>
+          </a>
+
+          <a class="hero-float-card pos-2" href="#why-native">
+            <div>
+              <div class="hero-card-title"><span class="hero-card-num mono">02</span>Native Rust Core</div>
+              <div class="hero-card-sub">10.6 MB app · macOS, Linux &amp; Windows</div>
+            </div>
+            <span class="btn-arrow mono" aria-hidden="true">↗</span>
+          </a>
+
+          <a class="hero-float-card pos-3" href="agents.html">
+            <div>
+              <div class="hero-card-title"><span class="hero-card-num mono">03</span>Built-in AI &amp; MCP</div>
+              <div class="hero-card-sub">EXPLAIN-verified SQL &amp; safe agent access</div>
+            </div>
+            <span class="btn-arrow mono" aria-hidden="true">↗</span>
+          </a>
         </div>
       </div>
 
-      <!-- INTERACTIVE WORKBENCH PREVIEW -->
-      <div id="workbench" style="margin-top: 28px;">
-        <div class="wb-controls">
+      <div class="hero-bottom-bar">
+        <span>Made by <a href="https://pixelhaven.mv/" target="_blank" rel="noopener noreferrer" style="color:var(--qb-text);text-decoration:none;font-weight:600;">Pixel Haven</a> · Zero Electron</span>
+        <a class="hero-scroll-cue" href="#workbench">
+          <span>Scroll to step inside</span>
+          <span class="hero-scroll-arrow" aria-hidden="true">↓</span>
+        </a>
+        <div class="stage-controls">
+          <span class="stage-hint">Drag to orbit · Click to ripple</span>
+          <button id="stage-rot-left" class="stage-ctrl-btn" type="button" aria-label="Rotate 3D sculpture left" title="Rotate left">↺</button>
+          <button id="stage-rot-right" class="stage-ctrl-btn" type="button" aria-label="Rotate 3D sculpture right" title="Rotate right">↻</button>
+          <button id="stage-ripple" class="stage-ctrl-btn" type="button" aria-label="Send pulse ripple" title="Send pulse ripple">✦</button>
+          <button id="stage-toggle-play" class="stage-ctrl-btn" type="button" aria-label="Pause 3D motion" title="Pause motion">⏸</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <main class="container">
+    <!-- 01: INTERACTIVE WORKBENCH PREVIEW -->
+    <section id="workbench" class="section reveal" style="padding-top: 12px;">
+      <div class="section-head">
+        <div>
+          <div class="section-eyebrow mono"><span class="section-num">01 /</span> INTERACTIVE WORKBENCH</div>
+          <h2>Feel it before you install.</h2>
+          <p>Switch environments to test Safe Mode banners, or jump live between PostgreSQL, Apache Kafka, and Redis.</p>
+        </div>
+      </div>
+
+      <div class="wb-controls">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
           <div class="seg-group" role="tablist" aria-label="Environment Color">
             <button class="seg-btn active" data-env="production" type="button">Production</button>
             <button class="seg-btn" data-env="staging" type="button">Staging</button>
             <button class="seg-btn" data-env="local" type="button">Local</button>
           </div>
-          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-            <button id="demo-preview-sql" class="btn btn-sm" type="button">Preview Changes</button>
-            <span id="demo-safe-pill" class="badge badge-danger mono">Safe Mode: GUARDED</span>
+          <div class="seg-group" role="tablist" aria-label="Database Dialect">
+            <button class="seg-btn active" data-dialect="postgres" type="button">PostgreSQL</button>
+            <button class="seg-btn" data-dialect="kafka" type="button">Kafka</button>
+            <button class="seg-btn" data-dialect="redis" type="button">Redis</button>
           </div>
         </div>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <button id="demo-preview-sql" class="btn btn-sm" type="button">Preview Changes</button>
+          <span id="demo-safe-pill" class="badge badge-danger mono">Safe Mode: GUARDED</span>
+        </div>
+      </div>
 
+      <div id="wb-stage-wrap" class="wb-stage-wrap env-production">
+        <div class="wb-aura" aria-hidden="true"></div>
         <div id="wb-frame" class="wb-frame env-production">
           <div class="wb-toolbar">
             <div class="wb-dots" aria-hidden="true">
@@ -134,7 +239,7 @@
                 </div>
                 <div class="wb-section-lbl">
                   <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
-                  <span>Tables</span>
+                  <span id="wb-section-tables-label">Tables</span>
                 </div>
                 <div class="wb-tree-row active-prod" data-table="users"><span>users</span><span class="mono" style="font-size:10px;opacity:0.85;">6</span></div>
                 <div class="wb-tree-row" data-table="orders"><span>orders</span><span class="mono" style="font-size:10px;color:var(--qb-muted);">3</span></div>
@@ -146,7 +251,7 @@
               </div>
               <div class="wb-sidebar-footer mono">
                 <span>+</span>
-                <span>4 tables</span>
+                <span id="wb-sidebar-count">4 tables</span>
               </div>
             </div>
 
@@ -154,7 +259,7 @@
               <div class="wb-tabbar">
                 <button class="wb-tab active" data-wbtab="sql" type="button">
                   <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
-                  <span>SQL Query</span>
+                  <span id="wb-tab-sql-label">SQL Query</span>
                   <span style="opacity:0.55;font-size:10px;">×</span>
                 </button>
                 <button id="wb-tab-table" class="wb-tab" data-wbtab="grid" type="button">
@@ -176,7 +281,7 @@
               <div id="wb-view-sql" style="display:flex;flex-direction:column;flex:1;">
                 <div id="demo-ai-bar" class="wb-ai-bar">
                   <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#C084FC" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2z"/></svg>
-                  <span class="wb-ai-prompt mono">Ask AI (⌘⇧K): &ldquo;Top 10 paid customers in the last 30 days&rdquo;</span>
+                  <span id="demo-ai-prompt" class="wb-ai-prompt mono">Ask AI (⌘⇧K): &ldquo;Top 10 paid customers in the last 30 days&rdquo;</span>
                   <span class="wb-ai-badge mono">EXPLAIN verified</span>
                   <button id="demo-ai-apply" class="btn btn-sm btn-ai" type="button">Apply SQL</button>
                 </div>
@@ -205,8 +310,8 @@
                 </div>
                 <div style="overflow:auto;">
                   <table class="qb-grid">
-                    <thead><tr><th>#</th><th>email</th><th>orders</th><th>revenue</th></tr></thead>
-                    <tbody>
+                    <thead id="demo-sql-result-head"><tr><th>#</th><th>email</th><th>orders</th><th>revenue</th></tr></thead>
+                    <tbody id="demo-sql-result-body">
                       <tr><td class="null">1</td><td>maya@pixelhaven.dev</td><td>1</td><td>184200</td></tr>
                       <tr><td class="null">2</td><td>liam@pixelhaven.dev</td><td>1</td><td>96500</td></tr>
                       <tr><td class="null">3</td><td>sora@pixelhaven.dev</td><td>1</td><td>54000</td></tr>
@@ -231,40 +336,110 @@
                 <span>Search for field...</span>
               </div>
               <div class="wb-field"><div class="wb-field-label mono">table</div><div id="insp-table" class="wb-field-val mono">users</div></div>
-              <div class="wb-field"><div class="wb-field-label mono">engine</div><div class="wb-field-val mono">PostgreSQL 17.9</div></div>
-              <div class="wb-field"><div class="wb-field-label mono">rows</div><div class="wb-field-val mono">5</div></div>
-              <div class="wb-field"><div class="wb-field-label mono">status</div><div class="wb-field-val mono">active</div></div>
+              <div class="wb-field"><div class="wb-field-label mono">engine</div><div id="insp-engine" class="wb-field-val mono">PostgreSQL 17.9</div></div>
+              <div class="wb-field"><div class="wb-field-label mono">rows</div><div id="insp-rows" class="wb-field-val mono">5</div></div>
+              <div class="wb-field"><div class="wb-field-label mono">status</div><div id="insp-status" class="wb-field-val mono">active</div></div>
             </div>
           </div>
         </div>
+      </div>
 
-        <div id="demo-sql-preview-box" class="card" style="display:none;margin-top:12px;">
-          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
-            <strong style="font-size:13px;">Pending Changes (Preview Before Saving)</strong>
-            <button id="demo-close-preview" class="btn btn-sm" type="button">Close</button>
-          </div>
-          <pre id="demo-preview-sql-code" class="code-box mono">BEGIN;
+      <div id="demo-sql-preview-box" class="card" style="display:none;margin-top:12px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+          <strong style="font-size:13px;">Pending Changes (Preview Before Saving)</strong>
+          <button id="demo-close-preview" class="btn btn-sm" type="button">Close</button>
+        </div>
+        <pre id="demo-preview-sql-code" class="code-box mono">BEGIN;
 UPDATE "users" SET "role" = 'principal' WHERE "id" = '019ae6e3-4f90';
 INSERT INTO "users" ("id", "name", "role", "email", "status") VALUES ('019ae6e7-2c10', 'Ari Patel', 'member', 'ari@pixelhaven.dev', 'active');
 COMMIT;</pre>
+      </div>
+
+      <!-- TELEMETRY SPEED STRIP -->
+      <div class="telemetry-strip">
+        <div class="telemetry-tile reveal" style="--reveal-delay: 40ms;">
+          <div class="telemetry-val mono"><span class="accent">&lt; 180</span>ms</div>
+          <div class="telemetry-lbl">Cold launch on Apple Silicon</div>
+        </div>
+        <div class="telemetry-tile reveal" style="--reveal-delay: 90ms;">
+          <div class="telemetry-val mono">10.6 MB</div>
+          <div class="telemetry-lbl">Native macOS app (Rust + Swift)</div>
+        </div>
+        <div class="telemetry-tile reveal" style="--reveal-delay: 140ms;">
+          <div class="telemetry-val mono"><span class="accent">0</span> MB</div>
+          <div class="telemetry-lbl">Electron or Chromium bloat</div>
+        </div>
+        <div class="telemetry-tile reveal" style="--reveal-delay: 190ms;">
+          <div class="telemetry-val mono">Suite qb1</div>
+          <div class="telemetry-lbl">Zero-knowledge E2EE sync</div>
         </div>
       </div>
     </section>
 
-    <!-- WHY QRYBASE (3 SIMPLE CARDS) -->
-    <section class="section">
+    <!-- 02: INTERACTIVE ENGINE MARQUEE -->
+    <section id="engines" class="section reveal">
+      <div class="section-head">
+        <div>
+          <div class="section-eyebrow mono"><span class="section-num">02 /</span> ENGINES</div>
+          <h2>Works with your stack.</h2>
+          <p>Native drivers compiled straight into Rust — click PostgreSQL, Kafka, or Redis to try its console above.</p>
+        </div>
+      </div>
+
+      <div class="engine-marquee-wrap" aria-label="Supported database engines">
+        <div class="engine-marquee-track">
+          <button class="engine-pill engine-interactive active-dialect" type="button" data-try-dialect="postgres"><span class="engine-dot" style="background:#1E88E5;"></span>PostgreSQL <span class="engine-try mono">Live ↗</span></button>
+          <span class="engine-pill"><span class="engine-dot" style="background:#F57C00;"></span>MySQL</span>
+          <span class="engine-pill"><span class="engine-dot" style="background:#2A9D8F;"></span>MariaDB</span>
+          <span class="engine-pill"><span class="engine-dot" style="background:#8E24AA;"></span>SQLite</span>
+          <button class="engine-pill engine-interactive" type="button" data-try-dialect="redis"><span class="engine-dot" style="background:#C62828;"></span>Redis / Valkey <span class="engine-try mono">Live ↗</span></button>
+          <button class="engine-pill engine-interactive" type="button" data-try-dialect="kafka"><span class="engine-dot" style="background:#0EA5A4;"></span>Apache Kafka <span class="engine-try mono">Live ↗</span></button>
+          <span class="engine-pill"><span class="engine-dot" style="background:#55B848;"></span>CockroachDB</span>
+          <span class="engine-pill"><span class="engine-dot" style="background:#2B5EA7;"></span>Redshift</span>
+          <span class="engine-pill"><span class="engine-dot" style="background:#38C698;"></span>LibSQL</span>
+          <span class="engine-pill"><span class="engine-dot" style="background:#EAB308;"></span>ClickHouse</span>
+          <span class="engine-pill"><span class="engine-dot" style="background:#F97316;"></span>DuckDB</span>
+          <span class="engine-pill"><span class="engine-dot" style="background:#22C55E;"></span>Redpanda &amp; Lenses.io</span>
+
+          <!-- Seamless loop clone -->
+          <button class="engine-pill engine-interactive active-dialect" type="button" data-try-dialect="postgres" aria-hidden="true" tabindex="-1"><span class="engine-dot" style="background:#1E88E5;"></span>PostgreSQL <span class="engine-try mono">Live ↗</span></button>
+          <span class="engine-pill" aria-hidden="true"><span class="engine-dot" style="background:#F57C00;"></span>MySQL</span>
+          <span class="engine-pill" aria-hidden="true"><span class="engine-dot" style="background:#2A9D8F;"></span>MariaDB</span>
+          <span class="engine-pill" aria-hidden="true"><span class="engine-dot" style="background:#8E24AA;"></span>SQLite</span>
+          <button class="engine-pill engine-interactive" type="button" data-try-dialect="redis" aria-hidden="true" tabindex="-1"><span class="engine-dot" style="background:#C62828;"></span>Redis / Valkey <span class="engine-try mono">Live ↗</span></button>
+          <button class="engine-pill engine-interactive" type="button" data-try-dialect="kafka" aria-hidden="true" tabindex="-1"><span class="engine-dot" style="background:#0EA5A4;"></span>Apache Kafka <span class="engine-try mono">Live ↗</span></button>
+          <span class="engine-pill" aria-hidden="true"><span class="engine-dot" style="background:#55B848;"></span>CockroachDB</span>
+          <span class="engine-pill" aria-hidden="true"><span class="engine-dot" style="background:#2B5EA7;"></span>Redshift</span>
+          <span class="engine-pill" aria-hidden="true"><span class="engine-dot" style="background:#38C698;"></span>LibSQL</span>
+          <span class="engine-pill" aria-hidden="true"><span class="engine-dot" style="background:#EAB308;"></span>ClickHouse</span>
+          <span class="engine-pill" aria-hidden="true"><span class="engine-dot" style="background:#F97316;"></span>DuckDB</span>
+          <span class="engine-pill" aria-hidden="true"><span class="engine-dot" style="background:#22C55E;"></span>Redpanda &amp; Lenses.io</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- 03: WHY QRYBASE (3 SPOTLIGHT CARDS) -->
+    <section id="why-native" class="section">
+      <div class="section-head reveal">
+        <div>
+          <div class="section-eyebrow mono"><span class="section-num">03 /</span> WHY NATIVE</div>
+          <h2>Built for muscle memory, not browser tabs.</h2>
+          <p>One shared Rust core powering genuine native apps on macOS, Linux, and Windows.</p>
+        </div>
+      </div>
+
       <div class="grid">
-        <div class="card">
+        <div class="card reveal" style="--reveal-delay: 40ms;">
           <div class="card-icon" aria-hidden="true"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg></div>
           <h3>Instant &amp; Native</h3>
           <p>Opens in under a second with real multi-dialect syntax highlighting across SQL, Redis, Kafka, and JSON. Zero Electron bloat.</p>
         </div>
-        <div class="card">
+        <div class="card reveal" style="--reveal-delay: 110ms;">
           <div class="card-icon card-icon-danger" aria-hidden="true"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg></div>
           <h3>Safe in Production</h3>
           <p>Color-coded environment banners keep prod unmistakable, and inline edits always stage locally until you review and save.</p>
         </div>
-        <div class="card">
+        <div class="card reveal" style="--reveal-delay: 180ms;">
           <div class="card-icon card-icon-ai" aria-hidden="true"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2z"/></svg></div>
           <h3>AI Queries &amp; MCP Built In</h3>
           <p>Press <kbd>⌘⇧K</kbd> to write or edit selected subqueries with live <code class="mono">EXPLAIN</code> verification (free daily AI included), or connect coding agents via <a href="agents.html">MCP</a>.</p>
@@ -272,56 +447,36 @@ COMMIT;</pre>
       </div>
     </section>
 
-    <!-- SUPPORTED DATABASES -->
-    <section class="section">
-      <div class="section-head">
-        <div>
-          <h2>Works with your databases</h2>
-          <p>PostgreSQL, MySQL, MariaDB, SQLite, Redis, Apache Kafka, and more — with syntax highlighting for SQL, Redis, Kafka commands, and JSON.</p>
-        </div>
-      </div>
-      <div class="engine-pills">
-        <span class="engine-pill"><span class="engine-dot" style="background:#1E88E5;"></span>PostgreSQL</span>
-        <span class="engine-pill"><span class="engine-dot" style="background:#F57C00;"></span>MySQL</span>
-        <span class="engine-pill"><span class="engine-dot" style="background:#2A9D8F;"></span>MariaDB</span>
-        <span class="engine-pill"><span class="engine-dot" style="background:#8E24AA;"></span>SQLite</span>
-        <span class="engine-pill"><span class="engine-dot" style="background:#C62828;"></span>Redis / Valkey</span>
-        <span class="engine-pill"><span class="engine-dot" style="background:#0EA5A4;"></span>Apache Kafka</span>
-        <span class="engine-pill"><span class="engine-dot" style="background:#55B848;"></span>CockroachDB</span>
-        <span class="engine-pill"><span class="engine-dot" style="background:#2B5EA7;"></span>Redshift</span>
-        <span class="engine-pill"><span class="engine-dot" style="background:#38C698;"></span>LibSQL</span>
-      </div>
-    </section>
-
-    <!-- SIMPLE DOWNLOADS -->
+    <!-- 04: DOWNLOADS -->
     <section id="downloads" class="section">
-      <div class="section-head">
+      <div class="section-head reveal">
         <div>
+          <div class="section-eyebrow mono"><span class="section-num">04 /</span> DOWNLOADS</div>
           <h2>Download QryBase <span id="dl-version-tag" class="mono">v0.2.1</span></h2>
-          <p>Free, open source, and works completely offline — no account required.</p>
+          <p>Free, open source, signed, and works completely offline — no account required.</p>
         </div>
       </div>
 
       <div class="grid">
-        <div class="card card-featured">
+        <div class="card card-featured reveal" style="--reveal-delay: 40ms;">
           <h3>macOS</h3>
-          <p>Native Apple Silicon app (macOS 14+) with familiar TablePlus shortcuts.</p>
+          <p>Native Apple Silicon app (macOS 14+) with Developer ID signing and familiar shortcuts.</p>
           <div class="dl-actions">
             <a class="btn btn-sm btn-primary" href="downloads/QryBase-0.2.1-macos-arm64.dmg" download data-artifact="QryBase-0.2.1-macos-arm64.dmg">Download .dmg</a>
             <a class="btn btn-sm" href="downloads/QryBase-0.2.1-macos-arm64.zip" download data-artifact="QryBase-0.2.1-macos-arm64.zip">.zip</a>
           </div>
         </div>
 
-        <div class="card">
+        <div class="card reveal" style="--reveal-delay: 110ms;">
           <h3>Linux</h3>
-          <p>Native GTK 4 app with CLI and one-line installer.</p>
+          <p>Native GTK 4 + libadwaita app with CLI and one-line installer.</p>
           <div class="dl-actions">
             <a class="btn btn-sm btn-primary" href="downloads/QryBase-0.2.1-linux-amd64.tar.gz" download data-artifact="QryBase-0.2.1-linux-amd64.tar.gz">x86_64</a>
             <a class="btn btn-sm" href="downloads/QryBase-0.2.1-linux-arm64.tar.gz" download data-artifact="QryBase-0.2.1-linux-arm64.tar.gz">ARM64</a>
           </div>
         </div>
 
-        <div class="card">
+        <div class="card reveal" style="--reveal-delay: 180ms;">
           <h3>Windows</h3>
           <p>Native WinUI 3 app (Windows 10/11 x64) with CLI and MCP server.</p>
           <div class="dl-actions">
@@ -331,34 +486,35 @@ COMMIT;</pre>
         </div>
       </div>
 
-      <p style="margin-top:14px;font-size:13px;color:var(--qb-muted);">
+      <p class="reveal" style="margin-top:14px;font-size:13px;color:var(--qb-muted);">
         Need the standalone CLI, self-hosted server, or SHA-256 checksums? Grab <a href="downloads/SHA256SUMS.txt" download>SHA256SUMS.txt</a>, <a href="downloads/manifest.json">manifest.json</a>, or point your coding agent to <a href="agents.html">For AI Agents</a>.
       </p>
     </section>
 
-    <!-- SIMPLE PRICING -->
+    <!-- 05: SIMPLE PRICING -->
     <section id="pricing" class="section">
-      <div class="section-head">
+      <div class="section-head reveal">
         <div>
-          <h2>Simple pricing</h2>
-          <p>The desktop app is free forever. Pay only if you want hosted cloud sync.</p>
+          <div class="section-eyebrow mono"><span class="section-num">05 /</span> PRICING</div>
+          <h2>Simple pricing.</h2>
+          <p>The desktop app is free forever. Pay only if you want managed end-to-end encrypted cloud sync.</p>
         </div>
       </div>
 
       <div class="grid">
-        <div class="card">
+        <div class="card reveal" style="--reveal-delay: 40ms;">
           <h3>Free</h3>
           <div class="price-num mono">$0</div>
           <p>Full desktop client for solo builders.</p>
           <ul class="check-list">
             <li>Unlimited local connections &amp; tabs</li>
-            <li>Safe Mode &amp; SQL syntax highlighting</li>
+            <li>Safe Mode &amp; multi-dialect highlighting</li>
             <li>No account required</li>
           </ul>
           <a class="btn" style="width:100%;" href="#downloads">Download Free</a>
         </div>
 
-        <div class="card card-featured">
+        <div class="card card-featured reveal" style="--reveal-delay: 110ms;">
           <h3>Cloud Sync</h3>
           <div class="price-num mono">$8<span> / mo</span></div>
           <p>Sync connections &amp; queries across devices and teams.</p>
@@ -370,7 +526,7 @@ COMMIT;</pre>
           <a class="btn btn-primary" style="width:100%;" href="portal.html">Sign In</a>
         </div>
 
-        <div class="card">
+        <div class="card reveal" style="--reveal-delay: 180ms;">
           <h3>Self-Hosted</h3>
           <div class="price-num mono">$0<span> / your server</span></div>
           <p>Run the exact same sync server on your own infra.</p>
@@ -383,11 +539,28 @@ COMMIT;</pre>
         </div>
       </div>
     </section>
+
+    <!-- CLOSING STUDIO CTA BAND -->
+    <section class="closing-band reveal">
+      <div>
+        <div class="hero-eyebrow mono" style="margin-bottom: 12px;">
+          <span class="qb-brand-rule" aria-hidden="true"></span>
+          <span>READY IN SECONDS</span>
+        </div>
+        <h2>Drop the bloat.<br>Keep the speed.</h2>
+        <p>Import your existing TablePlus, Redpanda, or Lenses.io connections in one click and get straight back to shipping.</p>
+      </div>
+      <div class="closing-actions">
+        <a class="btn btn-pill btn-primary" href="#downloads">Download Free <span class="btn-arrow" aria-hidden="true">↑</span></a>
+        <a class="btn btn-pill btn-glass" href="https://github.com/Pixel-Haven/QryBase" target="_blank" rel="noopener noreferrer">GitHub <span class="btn-arrow" aria-hidden="true">↗</span></a>
+        <a class="btn btn-pill btn-glass" href="https://pixelhaven.mv/" target="_blank" rel="noopener noreferrer">Pixel Haven <span class="btn-arrow" aria-hidden="true">↗</span></a>
+      </div>
+    </section>
   </main>
 
   <footer class="footer">
     <div class="footer-inner">
-      <div><strong>QryBase</strong> by PixelHaven · Apache-2.0 Open Source</div>
+      <div><strong>QryBase</strong> by <a href="https://pixelhaven.mv/" target="_blank" rel="noopener noreferrer" style="color:var(--qb-text-strong);text-decoration:none;">Pixel Haven</a> · Apache-2.0 Open Source</div>
       <div class="footer-links">
         <a href="pricing.html">Pricing</a>
         <a href="docs.html">Docs</a>
@@ -400,6 +573,6 @@ COMMIT;</pre>
     </div>
   </footer>
 
-  <script src="/site.js?v=15"></script>
+  <script src="/site.js?v=16"></script>
 </body>
 </html>
