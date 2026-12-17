@@ -8,7 +8,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Manrope:wght@500;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/styles.css?v=16">
+  <link rel="stylesheet" href="/styles.css?v=17">
 </head>
 <body>
   <header class="topbar">
@@ -116,6 +116,26 @@
         MCP tools exposed: <code>list_tables</code>, <code>describe_table</code>, and <code>read_query</code> (write/DDL queries are automatically blocked by Safe Mode).
       </p>
 
+      <div class="mcp-playground">
+        <div class="wb-field-label mono" style="margin-bottom:8px;">INTERACTIVE MCP TOOL-CALL INSPECTOR</div>
+        <div class="mcp-tools-row" role="tablist" aria-label="MCP Tools">
+          <button class="mcp-tool-btn active" type="button" data-mcp-tool="list_tables">list_tables</button>
+          <button class="mcp-tool-btn" type="button" data-mcp-tool="describe_table">describe_table</button>
+          <button class="mcp-tool-btn" type="button" data-mcp-tool="read_query">read_query</button>
+          <button class="mcp-tool-btn danger-tool" type="button" data-mcp-tool="blocked_drop">DROP TABLE (Safe Mode)</button>
+        </div>
+        <div class="mcp-panes">
+          <div>
+            <div class="wb-field-label mono" style="margin-bottom:5px;">AGENT REQUEST (JSON-RPC 2.0)</div>
+            <pre id="mcp-live-req" class="code-box mono" style="font-size:11.5px;min-height:142px;"></pre>
+          </div>
+          <div>
+            <div class="wb-field-label mono" style="margin-bottom:5px;">QRYBASE MCP RESPONSE</div>
+            <pre id="mcp-live-res" class="code-box mono" style="font-size:11.5px;min-height:142px;"></pre>
+          </div>
+        </div>
+      </div>
+
       <h2 id="cli">3. CLI Quick Reference</h2>
       <pre class="code-box mono"># Run a Safe-Mode-gated query and output JSON
 qrybase query postgres://user@127.0.0.1:5432/app "SELECT count(*) FROM users;" --safe-mode --format json
@@ -187,6 +207,6 @@ qrybase mcp /path/to/local.sqlite</pre>
     </div>
   </footer>
 
-  <script src="/site.js?v=16"></script>
+  <script src="/site.js?v=17"></script>
 </body>
 </html>

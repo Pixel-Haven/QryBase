@@ -8,7 +8,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Manrope:wght@500;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/styles.css?v=16">
+  <link rel="stylesheet" href="/styles.css?v=17">
 </head>
 <body>
   <header class="topbar">
@@ -50,10 +50,14 @@
 
   <div class="docs-layout">
     <aside id="docs-sidebar" class="docs-nav" aria-label="Documentation sections">
+      <div class="docs-filter-wrap">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="var(--qb-muted)" stroke-width="2.2" style="position:absolute;left:9px;top:50%;transform:translateY(-50%);pointer-events:none;" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+        <input id="docs-filter-input" class="docs-filter-input" type="search" placeholder="Filter sections…" aria-label="Filter documentation sections">
+      </div>
       <div id="docs-toc-links" class="docs-nav-links">
         <h4>Basics</h4>
         <a href="#install" class="active">Install &amp; Connect</a>
-        <a href="#import">Import from TablePlus</a>
+        <a href="#import">Import Connections</a>
         <a href="#shortcuts">Keyboard Shortcuts</a>
         <h4>Power Features</h4>
         <a href="#scripts">Before / After Scripts</a>
@@ -183,6 +187,6 @@ docker compose up -d --build</pre>
     </div>
   </footer>
 
-  <script src="/site.js?v=16"></script>
+  <script src="/site.js?v=17"></script>
 </body>
 </html>

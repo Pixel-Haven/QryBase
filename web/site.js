@@ -430,6 +430,7 @@
   };
 
   let triggerHeroRipple = null;
+  const stagedEdits = [];
 
   function renderDemoWorkbench() {
     if (!banner || !gridBody) return;
@@ -520,6 +521,79 @@
       thead.appendChild(tr);
     }
 
+    const footerStatusEl = document.getElementById("demo-footer-status");
+    const safeOverlay = document.getElementById("wb-safe-overlay");
+    const safeOverlaySql = document.getElementById("wb-safe-overlay-sql");
+    const safeOverlayTitle = document.getElementById("wb-safe-overlay-title");
+    const safeOverlaySub = document.getElementById("wb-safe-overlay-sub");
+
+    function buildStagedSqlText() {
+      const lines = ["BEGIN;"];
+      if (data.stagedEdit) {
+        const col = data.cols[data.stagedEdit.col] || "role";
+        const val = data.rows[data.stagedEdit.row][data.stagedEdit.col] ?? "";
+        const idVal = data.rows[data.stagedEdit.row][0] || "019ae6e3-4f90";
+        lines.push(`UPDATE "${currentTable}" SET "${col}" = '${String(val).replace(/'/g, "''")}' WHERE "id" = '${idVal}';`);
+      }
+      for (const ed of stagedEdits) {
+        lines.push(`UPDATE "${ed.table}" SET "${ed.col}" = '${String(ed.val).replace(/'/g, "''")}' WHERE "id" = '${ed.rowId}';`);
+      }
+      if (data.stagedInsertRow !== undefined && data.stagedInsertRow !== null) {
+        lines.push(`INSERT INTO "users" ("id", "name", "role", "email", "status") VALUES ('019ae6e7-2c10', 'Ari Patel', 'member', 'ari@pixelhaven.dev', 'active');`);
+      }
+      lines.push("COMMIT;");
+      return lines.join("\n");
+    }
+
+    function syncStagedCounters() {
+      const baseCount = (data.stagedEdit ? 1 : 0) + (data.stagedInsertRow !== undefined && data.stagedInsertRow !== null ? 1 : 0);
+      const total = baseCount + stagedEdits.length;
+      const commitCountEl = document.getElementById("wb-commit-count");
+      if (commitCountEl) commitCountEl.textContent = String(total);
+      if (footerStatusEl) {
+        footerStatusEl.textContent = total > 0
+          ? `${total} unsaved edit${total === 1 ? "" : "s"} · ⌘S to save`
+          : "All changes committed cleanly ✓";
+      }
+      const previewEl = document.getElementById("demo-preview-sql-code");
+      const sqlTxt = buildStagedSqlText();
+      if (previewEl) previewEl.innerHTML = highlightSqlHtml(sqlTxt);
+      if (safeOverlaySql) safeOverlaySql.innerHTML = highlightSqlHtml(sqlTxt);
+      return total;
+    }
+
+    window.__qbOpenSafeCommit = () => {
+      const total = syncStagedCounters();
+      if (!safeOverlay) return;
+      if (safeOverlayTitle) {
+        safeOverlayTitle.textContent = currentEnv === "production"
+          ? `Production Safe Mode Guard (${total} staged)`
+          : currentEnv === "staging"
+            ? `Staging Confirmation (${total} staged)`
+            : `Commit ${total} Local Change${total === 1 ? "" : "s"}`;
+      }
+      if (safeOverlaySub) {
+        safeOverlaySub.textContent = currentEnv === "production"
+          ? "PRODUCTION connection — review the exact transaction diff before committing."
+          : currentEnv === "staging"
+            ? "STAGING alert — verify transaction diff before applying."
+            : "LOCAL connection — ready to commit transaction.";
+      }
+      safeOverlay.classList.add("open");
+    };
+
+    window.__qbCommitStaged = () => {
+      data.stagedEdit = null;
+      data.stagedInsertRow = null;
+      stagedEdits.length = 0;
+      if (safeOverlay) safeOverlay.classList.remove("open");
+      renderDemoWorkbench();
+      syncStagedCounters();
+      if (demoSqlStatus) {
+        demoSqlStatus.textContent = `Committed cleanly in 1.4 ms (${envMeta[currentEnv].label})`;
+      }
+    };
+
     gridBody.innerHTML = "";
     data.rows.forEach((row, rIdx) => {
       const tr = document.createElement("tr");
@@ -540,10 +614,49 @@
         } else {
           td.textContent = cell;
         }
+        if (cIdx > 0) {
+          td.classList.add("qb-editable-cell");
+          td.title = "Click to edit cell inline (stages locally until ⌘S)";
+          td.addEventListener("click", () => {
+            if (td.querySelector("input")) return;
+            const prevVal = row[cIdx] === null ? "" : String(row[cIdx]);
+            const inp = document.createElement("input");
+            inp.type = "text";
+            inp.className = "qb-cell-input";
+            inp.value = prevVal;
+            td.textContent = "";
+            td.appendChild(inp);
+            inp.focus();
+            inp.select();
+            const finishEdit = (cancel) => {
+              const nextVal = cancel ? prevVal : inp.value.trim();
+              if (!cancel && nextVal !== prevVal) {
+                row[cIdx] = nextVal || null;
+                td.classList.remove("null");
+                td.classList.add("diff-edit");
+                stagedEdits.push({
+                  table: currentTable,
+                  col: data.cols[cIdx],
+                  rowId: row[0],
+                  val: nextVal,
+                });
+                syncStagedCounters();
+              }
+              td.textContent = row[cIdx] === null ? "NULL" : String(row[cIdx]);
+              if (row[cIdx] === null) td.classList.add("null");
+            };
+            inp.addEventListener("keydown", (ev) => {
+              if (ev.key === "Enter") { ev.preventDefault(); finishEdit(false); }
+              else if (ev.key === "Escape") { ev.preventDefault(); finishEdit(true); }
+            });
+            inp.addEventListener("blur", () => finishEdit(false));
+          });
+        }
         tr.appendChild(td);
       });
       gridBody.appendChild(tr);
     });
+    syncStagedCounters();
   }
 
   document.querySelectorAll("[data-env]").forEach((btn) => {
@@ -693,14 +806,30 @@
   }
   const wbToolbarPreview = document.getElementById("wb-toolbar-preview");
   const wbToolbarCommit = document.getElementById("wb-toolbar-commit");
-  [wbToolbarPreview, wbToolbarCommit].forEach((b) => {
-    if (b) {
-      b.addEventListener("click", () => {
-        const box = document.getElementById("demo-sql-preview-box");
-        if (box) box.style.display = box.style.display === "none" ? "block" : "none";
-      });
-    }
-  });
+  if (wbToolbarPreview) {
+    wbToolbarPreview.addEventListener("click", () => {
+      const box = document.getElementById("demo-sql-preview-box");
+      if (box) box.style.display = box.style.display === "none" ? "block" : "none";
+    });
+  }
+  if (wbToolbarCommit) {
+    wbToolbarCommit.addEventListener("click", () => {
+      if (typeof window.__qbOpenSafeCommit === "function") window.__qbOpenSafeCommit();
+    });
+  }
+  const safeCancelBtn = document.getElementById("wb-safe-cancel");
+  const safeConfirmBtn = document.getElementById("wb-safe-confirm");
+  if (safeCancelBtn) {
+    safeCancelBtn.addEventListener("click", () => {
+      const ov = document.getElementById("wb-safe-overlay");
+      if (ov) ov.classList.remove("open");
+    });
+  }
+  if (safeConfirmBtn) {
+    safeConfirmBtn.addEventListener("click", () => {
+      if (typeof window.__qbCommitStaged === "function") window.__qbCommitStaged();
+    });
+  }
 
   if (demoAiBtn && demoAiBar) {
     demoAiBtn.addEventListener("click", () => {
@@ -1022,134 +1151,49 @@ qrybase mcp ./local.sqlite`,
     }
   }
 
-  // ================= Interactive 3D Isometric Voxel Stage (Pixel Haven Inspired) =================
-  function initHeroVoxelWorld() {
-    const canvas = document.getElementById("hero-voxel-canvas");
+  // ================= Original QryBase Living Schema & Query-Flow Canvas =================
+  function initSchemaPulseCanvas() {
+    const canvas = document.getElementById("schema-pulse-canvas");
     if (!canvas) return;
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
 
     const prefersReduced = Boolean(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
 
-    // Build 3D isometric stacked data layers (echoing QryBase's 3-tier diamond logo) + orbiting query stream cubes
-    const paletteDark = [
-      { top: "#4ADE80", left: "#22C55E", right: "#15803D" }, // QryBase Emerald
-      { top: "#2DD4BF", left: "#0EA5A4", right: "#0F766E" }, // Kafka Teal
-      { top: "#60A5FA", left: "#2563EB", right: "#1D4ED8" }, // Postgres Blue
-      { top: "#FBBF24", left: "#D97706", right: "#B45309" }, // Staging Amber
-      { top: "#F87171", left: "#E5484D", right: "#B91C1C" }, // Prod Crimson
-      { top: "#C084FC", left: "#9333EA", right: "#7E22CE" }, // AI Violet
-      { top: "#E5E5E5", left: "#A3A3A3", right: "#666666" }, // Pure Neutral Silver
-      { top: "#666666", left: "#444444", right: "#2A2A2A" }, // Pure Neutral Charcoal
+    // Architectural relational + streaming schema nodes flanking the hero cleanly
+    const nodeDefs = [
+      { id: "users",    rx: 0.09, ry: 0.17, badge: "Pg", accent: "#1E88E5", title: "users",            cols: ["id uuid PK", "email text", "role text"] },
+      { id: "orders",   rx: 0.14, ry: 0.44, badge: "Pg", accent: "#1E88E5", title: "orders",           cols: ["id bigint PK", "customer_id FK", "total_cents int"] },
+      { id: "invoices", rx: 0.08, ry: 0.72, badge: "Pg", accent: "#1E88E5", title: "invoices",         cols: ["id text PK", "status text"] },
+      { id: "events",   rx: 0.86, ry: 0.18, badge: "Kf", accent: "#0EA5A4", title: "orders.events",    cols: ["partition 0..5", "CRC32C · v2"] },
+      { id: "settled",  rx: 0.89, ry: 0.46, badge: "Kf", accent: "#0EA5A4", title: "payments.settled", cols: ["offset 481920", "ISR 3/3"] },
+      { id: "sessions", rx: 0.84, ry: 0.74, badge: "Rd", accent: "#E5484D", title: "sessions:prod",    cols: ["RESP3 · 0.4ms", "TTL 3600s"] },
     ];
 
-    const paletteLight = [
-      { top: "#4ADE80", left: "#16A34A", right: "#15803D" },
-      { top: "#2DD4BF", left: "#0D9488", right: "#115E59" },
-      { top: "#60A5FA", left: "#2563EB", right: "#1E40AF" },
-      { top: "#FBBF24", left: "#D97706", right: "#92400E" },
-      { top: "#F87171", left: "#DC2626", right: "#991B1B" },
-      { top: "#C084FC", left: "#7C3AED", right: "#5B21B6" },
-      { top: "#525252", left: "#383838", right: "#1F1F1F" },
-      { top: "#A3A3A3", left: "#737373", right: "#525252" },
+    const edges = [
+      { from: 0, to: 1, color: "#22C55E" },
+      { from: 1, to: 2, color: "#38BDF8" },
+      { from: 1, to: 3, color: "#0EA5A4" },
+      { from: 3, to: 4, color: "#0EA5A4" },
+      { from: 0, to: 5, color: "#F59E0B" },
+      { from: 4, to: 5, color: "#22C55E" },
     ];
 
-    // Deterministic pseudo-random generator for stable, balanced cluster layout
-    let seed = 42071;
-    function rand() {
-      seed = (seed * 1664525 + 1013904223) >>> 0;
-      return seed / 4294967296;
-    }
+    const packets = edges.map((e, i) => ({
+      edgeIdx: i,
+      t: (i * 0.19) % 1,
+      speed: 0.14 + (i % 3) * 0.045,
+      color: e.color,
+    }));
 
-    const voxels = [];
-    // 1. Core 3 stacked diamond planes (QryBase stacked data layers)
-    const layerY = [-86, 0, 86];
-    const layerColors = [
-      [0, 1, 6, 0, 2], // Top layer: emerald / teal / silver
-      [2, 3, 5, 0, 6], // Mid layer: postgres / amber / AI violet
-      [4, 3, 7, 1, 0], // Bottom layer: crimson / amber / charcoal
-    ];
-
-    layerY.forEach((ly, li) => {
-      const gridSpan = li === 1 ? 4 : 3;
-      const step = 30;
-      for (let gx = -gridSpan; gx <= gridSpan; gx++) {
-        for (let gz = -gridSpan; gz <= gridSpan; gz++) {
-          const manhattan = Math.abs(gx) + Math.abs(gz);
-          if (manhattan > gridSpan + 1) continue;
-          // Create crisp diamond silhouette with subtle organic gaps
-          if (manhattan < gridSpan - 1 && rand() < 0.22) continue;
-          const colors = layerColors[li];
-          const colorIdx = colors[Math.floor(rand() * colors.length)];
-          voxels.push({
-            bx: gx * step + (rand() - 0.5) * 6,
-            by: ly + (rand() - 0.5) * 10,
-            bz: gz * step + (rand() - 0.5) * 6,
-            size: 6.5 + rand() * 4.5,
-            colorIdx,
-            orbitSpeed: 0,
-            orbitRadius: 0,
-            orbitAngle: 0,
-            phase: rand() * Math.PI * 2,
-            bobAmp: 3.5 + rand() * 5,
-            kind: "core",
-          });
-        }
-      }
-    });
-
-    // 2. Orbiting colorful floating query/data cubes around the sculpture
-    for (let i = 0; i < 95; i++) {
-      const radius = 140 + rand() * 190;
-      const angle = rand() * Math.PI * 2;
-      const y = (rand() - 0.5) * 260;
-      voxels.push({
-        bx: Math.cos(angle) * radius,
-        by: y,
-        bz: Math.sin(angle) * radius,
-        size: 3.6 + rand() * 5.2,
-        colorIdx: Math.floor(rand() * 7),
-        orbitSpeed: (0.08 + rand() * 0.16) * (rand() < 0.5 ? 1 : -1),
-        orbitRadius: radius,
-        orbitAngle: angle,
-        phase: rand() * Math.PI * 2,
-        bobAmp: 6 + rand() * 10,
-        kind: "orbit",
-      });
-    }
-
-    // 3. Ambient starfield dust points
-    const stars = [];
-    for (let i = 0; i < 85; i++) {
-      stars.push({
-        x: rand(),
-        y: rand(),
-        r: 0.7 + rand() * 1.4,
-        a: 0.14 + rand() * 0.4,
-        phase: rand() * Math.PI * 2,
-      });
-    }
-
+    const ripples = [];
     let width = 0;
     let height = 0;
     let dpr = 1;
-    let rotY = -0.42;
-    let rotX = 0.34;
-    let velY = 0;
-    let velX = 0;
-    let targetTiltX = 0;
-    let targetTiltY = 0;
-    let isDragging = false;
-    let dragStartX = 0;
-    let dragStartY = 0;
-    let lastPtrX = 0;
-    let lastPtrY = 0;
-    let dragMoved = false;
-    let paused = prefersReduced;
+    let ptrX = -9999;
+    let ptrY = -9999;
     let inView = true;
     let lastTime = performance.now();
-    let simTime = 0;
-    const ripples = [];
 
     function resize() {
       const rect = canvas.getBoundingClientRect();
@@ -1161,336 +1205,711 @@ qrybase mcp ./local.sqlite`,
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     }
 
-    function launchRipple(nx, ny, hexColor) {
-      ripples.push({
-        x: nx,
-        y: ny,
-        radius: 0,
-        maxRadius: Math.max(width, height) * 0.72,
-        color: hexColor || "#22C55E",
-        alpha: 0.9,
-      });
-    }
-
     triggerHeroRipple = (hexColor) => {
-      const cx = width >= 960 ? width * 0.67 : width * 0.5;
-      const cy = height * 0.52;
-      launchRipple(cx, cy, hexColor || "#22C55E");
+      ripples.push({ x: width * 0.5, y: height * 0.28, r: 0, maxR: Math.max(width, height) * 0.72, color: hexColor || "#22C55E", a: 0.85 });
     };
 
-    function hexToRgba(hex, alpha) {
-      const clean = hex.replace("#", "");
-      const n = parseInt(clean, 16);
-      const r = (n >> 16) & 255;
-      const g = (n >> 8) & 255;
-      const b = n & 255;
-      return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+    function bezierPoint(p0, p1, p2, p3, t) {
+      const u = 1 - t;
+      const tt = t * t;
+      const uu = u * u;
+      return {
+        x: uu * u * p0.x + 3 * uu * t * p1.x + 3 * u * tt * p2.x + tt * t * p3.x,
+        y: uu * u * p0.y + 3 * uu * t * p1.y + 3 * u * tt * p2.y + tt * t * p3.y,
+      };
     }
 
-    // Draw a crisp shaded 3D isometric cube centered at screen (sx, sy) with half-size s
-    function drawIsoCube(sx, sy, s, colors, alpha) {
-      const dx = s * 0.866;
-      const dy = s * 0.5;
-      ctx.globalAlpha = alpha;
-
-      // Top face
-      ctx.fillStyle = colors.top;
+    function drawRoundRect(x, y, w, h, r) {
       ctx.beginPath();
-      ctx.moveTo(sx, sy - s);
-      ctx.lineTo(sx + dx, sy - dy);
-      ctx.lineTo(sx, sy);
-      ctx.lineTo(sx - dx, sy - dy);
+      ctx.moveTo(x + r, y);
+      ctx.lineTo(x + w - r, y);
+      ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+      ctx.lineTo(x + w, y + h - r);
+      ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+      ctx.lineTo(x + r, y + h);
+      ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+      ctx.lineTo(x, y + r);
+      ctx.quadraticCurveTo(x, y, x + r, y);
       ctx.closePath();
-      ctx.fill();
-
-      // Left face
-      ctx.fillStyle = colors.left;
-      ctx.beginPath();
-      ctx.moveTo(sx - dx, sy - dy);
-      ctx.lineTo(sx, sy);
-      ctx.lineTo(sx, sy + s);
-      ctx.lineTo(sx - dx, sy + dy);
-      ctx.closePath();
-      ctx.fill();
-
-      // Right face
-      ctx.fillStyle = colors.right;
-      ctx.beginPath();
-      ctx.moveTo(sx + dx, sy - dy);
-      ctx.lineTo(sx + dx, sy + dy);
-      ctx.lineTo(sx, sy + s);
-      ctx.lineTo(sx, sy);
-      ctx.closePath();
-      ctx.fill();
     }
 
-    function renderFrame(now) {
+    function drawFrame(now) {
       const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
       lastTime = now;
-
-      if (!paused) {
-        simTime += dt;
-        if (!isDragging) {
-          rotY += 0.17 * dt + velY;
-          rotX += velX;
-          velY *= 0.93;
-          velX *= 0.93;
-          // Gently relax vertical pitch back toward pleasant isometric viewing angle
-          rotX += (0.34 + targetTiltX - rotX) * 0.04;
-        }
-      }
-
       const isLight = document.documentElement.getAttribute("data-theme") === "light";
-      const palette = isLight ? paletteLight : paletteDark;
 
       ctx.clearRect(0, 0, width, height);
 
-      // Anchor 3D sculpture on the right half on desktop so left headline breathes cleanly
-      const cx = width >= 960 ? width * 0.71 : width * 0.54;
-      const cy = width >= 960 ? height * 0.50 : height * 0.44;
-      const scaleFactor = Math.min(width, height) / 680;
-      const fov = 720;
-
-      // 1. Subtle ambient starfield
-      for (const st of stars) {
-        const twinkle = 0.65 + 0.35 * Math.sin(simTime * 1.4 + st.phase);
-        ctx.globalAlpha = st.a * twinkle * (isLight ? 0.55 : 0.85);
-        ctx.fillStyle = isLight ? "#444444" : "#E5E5E5";
-        ctx.beginPath();
-        ctx.arc(st.x * width, st.y * height, st.r, 0, Math.PI * 2);
-        ctx.fill();
-      }
-
-      // 2. Crisp orbital hairline rings (signature Pixel Haven stage depth)
-      ctx.save();
-      ctx.translate(cx, cy);
-      const ringAlpha = isLight ? 0.14 : 0.12;
-      ctx.strokeStyle = isLight ? `rgba(0, 0, 0, ${ringAlpha})` : `rgba(255, 255, 255, ${ringAlpha})`;
+      // Subtle architectural engineering grid lines
+      const gridStep = 44;
+      ctx.strokeStyle = isLight ? "rgba(0, 0, 0, 0.045)" : "rgba(255, 255, 255, 0.032)";
       ctx.lineWidth = 1;
-      [
-        { rx: 235 * scaleFactor, ry: 72 * scaleFactor, tilt: -0.14 },
-        { rx: 310 * scaleFactor, ry: 96 * scaleFactor, tilt: 0.18 },
-      ].forEach((ring, idx) => {
-        ctx.save();
-        ctx.rotate(ring.tilt + targetTiltY * 0.15);
-        ctx.beginPath();
-        ctx.ellipse(0, 0, Math.max(40, ring.rx), Math.max(14, ring.ry), 0, 0, Math.PI * 2);
-        ctx.stroke();
+      ctx.beginPath();
+      for (let x = gridStep; x < width; x += gridStep) {
+        ctx.moveTo(x, 0);
+        ctx.lineTo(x, height);
+      }
+      for (let y = gridStep; y < height; y += gridStep) {
+        ctx.moveTo(0, y);
+        ctx.lineTo(width, y);
+      }
+      ctx.stroke();
 
-        // Traveling luminous data packet along each orbital ring
-        const a = simTime * (idx === 0 ? 0.65 : -0.45) + idx * 2.1;
-        const px = Math.cos(a) * Math.max(40, ring.rx);
-        const py = Math.sin(a) * Math.max(14, ring.ry);
-        ctx.globalAlpha = 0.9;
-        ctx.fillStyle = idx === 0 ? "#22C55E" : "#0EA5A4";
+      // Hide flanking schema cards on very narrow phones so hero stays clean
+      const showNodes = width >= 860;
+      const cardW = 148;
+      const nodes = nodeDefs.map((n) => {
+        const x = n.rx * width;
+        const y = n.ry * height;
+        const h = 28 + n.cols.length * 16 + 6;
+        const dist = Math.hypot(ptrX - x, ptrY - y);
+        const proximity = Math.max(0, 1 - dist / 240);
+        return { ...n, x, y, w: cardW, h, proximity };
+      });
+
+      // Draw connecting foreign-key & streaming bezier edges
+      edges.forEach((e) => {
+        const a = nodes[e.from];
+        const b = nodes[e.to];
+        const midX = (a.x + b.x) * 0.5;
+        const p0 = { x: a.x, y: a.y };
+        const p1 = { x: midX, y: a.y };
+        const p2 = { x: midX, y: b.y };
+        const p3 = { x: b.x, y: b.y };
+        const boost = Math.max(a.proximity, b.proximity);
+
+        ctx.save();
+        ctx.strokeStyle = boost > 0.1
+          ? e.color
+          : (isLight ? "rgba(0, 0, 0, 0.14)" : "rgba(255, 255, 255, 0.10)");
+        ctx.globalAlpha = boost > 0.1 ? 0.35 + boost * 0.45 : 0.7;
+        ctx.lineWidth = 1 + boost * 1.1;
+        ctx.setLineDash([4, 5]);
         ctx.beginPath();
-        ctx.arc(px, py, 3, 0, Math.PI * 2);
-        ctx.fill();
+        ctx.moveTo(p0.x, p0.y);
+        ctx.bezierCurveTo(p1.x, p1.y, p2.x, p2.y, p3.x, p3.y);
+        ctx.stroke();
         ctx.restore();
       });
-      ctx.restore();
 
-      // 3. Advance active click/env ripples
+      // Animate luminous query packets traveling along edges
+      for (const pk of packets) {
+        if (!prefersReduced) {
+          pk.t = (pk.t + pk.speed * dt) % 1;
+        }
+        const e = edges[pk.edgeIdx];
+        const a = nodes[e.from];
+        const b = nodes[e.to];
+        const midX = (a.x + b.x) * 0.5;
+        const pt = bezierPoint(
+          { x: a.x, y: a.y },
+          { x: midX, y: a.y },
+          { x: midX, y: b.y },
+          { x: b.x, y: b.y },
+          pk.t
+        );
+
+        ctx.save();
+        ctx.fillStyle = pk.color;
+        ctx.shadowColor = pk.color;
+        ctx.shadowBlur = 12;
+        ctx.globalAlpha = 0.92;
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, 3.2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+
+      // Draw active click/env INDEX SCAN ripples
       for (let i = ripples.length - 1; i >= 0; i--) {
         const rp = ripples[i];
-        rp.radius += 460 * dt;
-        rp.alpha = Math.max(0, 1 - rp.radius / rp.maxRadius);
-        if (rp.alpha <= 0.01) {
+        rp.r += 480 * dt;
+        rp.a = Math.max(0, 1 - rp.r / rp.maxR);
+        if (rp.a <= 0.01) {
           ripples.splice(i, 1);
           continue;
         }
         ctx.save();
-        ctx.globalAlpha = rp.alpha * 0.55;
-        ctx.strokeStyle = hexToRgba(rp.color, rp.alpha);
-        ctx.lineWidth = 2;
+        ctx.strokeStyle = rp.color;
+        ctx.globalAlpha = rp.a * 0.45;
+        ctx.lineWidth = 1.8;
         ctx.beginPath();
-        ctx.arc(rp.x, rp.y, rp.radius, 0, Math.PI * 2);
+        ctx.arc(rp.x, rp.y, rp.r, 0, Math.PI * 2);
         ctx.stroke();
         ctx.restore();
       }
 
-      // 4. Project & depth-sort all 3D voxels
-      const cosY = Math.cos(rotY + targetTiltY);
-      const sinY = Math.sin(rotY + targetTiltY);
-      const cosX = Math.cos(rotX);
-      const sinX = Math.sin(rotX);
+      // Draw crisp pure-neutral schema table cards on desktop flanks
+      if (showNodes) {
+        for (const n of nodes) {
+          const lx = n.x - n.w * 0.5;
+          const ly = n.y - n.h * 0.5;
 
-      const projected = [];
-      for (const v of voxels) {
-        let vx = v.bx;
-        let vy = v.by + Math.sin(simTime * 1.35 + v.phase) * v.bobAmp;
-        let vz = v.bz;
+          ctx.save();
+          ctx.globalAlpha = 0.52 + n.proximity * 0.42;
+          drawRoundRect(lx, ly, n.w, n.h, 8);
+          ctx.fillStyle = isLight ? "rgba(255, 255, 255, 0.86)" : "rgba(26, 26, 26, 0.86)";
+          ctx.fill();
+          ctx.strokeStyle = n.proximity > 0.15 ? n.accent : (isLight ? "rgba(0,0,0,0.14)" : "rgba(255,255,255,0.12)");
+          ctx.lineWidth = 1;
+          ctx.stroke();
 
-        if (v.kind === "orbit") {
-          const ang = v.orbitAngle + simTime * v.orbitSpeed;
-          vx = Math.cos(ang) * v.orbitRadius;
-          vz = Math.sin(ang) * v.orbitRadius;
+          // Tiny engine color badge + table title
+          drawRoundRect(lx + 7, ly + 6, 18, 16, 4);
+          ctx.fillStyle = n.accent;
+          ctx.fill();
+          ctx.fillStyle = "#FFFFFF";
+          ctx.font = '700 9px "JetBrains Mono", monospace';
+          ctx.fillText(n.badge, lx + 10.5, ly + 17);
+
+          ctx.fillStyle = isLight ? "#141414" : "#F5F5F5";
+          ctx.font = '600 10.5px "JetBrains Mono", monospace';
+          ctx.fillText(n.title, lx + 30, ly + 17);
+
+          // Divider
+          ctx.strokeStyle = isLight ? "rgba(0,0,0,0.08)" : "rgba(255,255,255,0.08)";
+          ctx.beginPath();
+          ctx.moveTo(lx, ly + 26);
+          ctx.lineTo(lx + n.w, ly + 26);
+          ctx.stroke();
+
+          // Column rows
+          ctx.fillStyle = isLight ? "#666666" : "#8E8E8E";
+          ctx.font = '500 9.5px "JetBrains Mono", monospace';
+          n.cols.forEach((col, ci) => {
+            ctx.fillText(col, lx + 9, ly + 40 + ci * 15);
+          });
+          ctx.restore();
         }
-
-        // Rotate around Y then X
-        const x1 = vx * cosY - vz * sinY;
-        const z1 = vx * sinY + vz * cosY;
-        const y2 = vy * cosX - z1 * sinX;
-        const z2 = vy * sinX + z1 * cosX;
-
-        const depth = fov / Math.max(120, fov + z2);
-        let sx = cx + x1 * depth * scaleFactor;
-        let sy = cy + y2 * depth * scaleFactor;
-        let sz = v.size * depth * scaleFactor;
-
-        // Apply interactive shockwave lift from any active ripple
-        let boostAlpha = 0;
-        for (const rp of ripples) {
-          const dist = Math.hypot(sx - rp.x, sy - rp.y);
-          const band = Math.abs(dist - rp.radius);
-          if (band < 64) {
-            const wave = (1 - band / 64) * rp.alpha;
-            sy -= wave * 18;
-            sz *= 1 + wave * 0.42;
-            boostAlpha = Math.max(boostAlpha, wave);
-          }
-        }
-
-        let baseAlpha = Math.max(0.24, Math.min(0.98, (depth - 0.5) * 1.45));
-        // Gently fade orbiting cubes if they drift behind the left-column hero text on desktop
-        if (width >= 960 && sx < width * 0.48) {
-          const fade = Math.max(0.14, (sx - width * 0.26) / (width * 0.22));
-          baseAlpha *= Math.min(1, fade);
-        }
-        projected.push({
-          sx,
-          sy,
-          sz: Math.max(2.2, sz),
-          z: z2,
-          colorIdx: v.colorIdx,
-          alpha: Math.min(1, baseAlpha + boostAlpha * 0.35),
-        });
       }
-
-      projected.sort((a, b) => b.z - a.z);
-
-      for (const p of projected) {
-        drawIsoCube(p.sx, p.sy, p.sz, palette[p.colorIdx % palette.length], p.alpha);
-      }
-
-      ctx.globalAlpha = 1;
     }
 
     function loop(now) {
-      if (inView) {
-        renderFrame(now);
-      } else {
-        lastTime = now;
-      }
-      if (!prefersReduced) {
-        window.requestAnimationFrame(loop);
-      }
+      if (inView) drawFrame(now);
+      else lastTime = now;
+      if (!prefersReduced) window.requestAnimationFrame(loop);
     }
-
-    // Pointer interaction (drag to orbit + click to send ripple + subtle hover tilt)
-    canvas.addEventListener("pointerdown", (ev) => {
-      isDragging = true;
-      dragMoved = false;
-      dragStartX = ev.clientX;
-      dragStartY = ev.clientY;
-      lastPtrX = ev.clientX;
-      lastPtrY = ev.clientY;
-      canvas.setPointerCapture(ev.pointerId);
-    });
 
     canvas.addEventListener("pointermove", (ev) => {
       const rect = canvas.getBoundingClientRect();
-      if (isDragging) {
-        const dx = ev.clientX - lastPtrX;
-        const dy = ev.clientY - lastPtrY;
-        lastPtrX = ev.clientX;
-        lastPtrY = ev.clientY;
-        if (Math.hypot(ev.clientX - dragStartX, ev.clientY - dragStartY) > 5) {
-          dragMoved = true;
-        }
-        rotY += dx * 0.0085;
-        rotX = Math.max(-0.85, Math.min(1.05, rotX + dy * 0.0065));
-        velY = dx * 0.0028;
-        velX = dy * 0.0018;
-        if (prefersReduced || paused) renderFrame(performance.now());
-      } else {
-        const nx = (ev.clientX - rect.left) / Math.max(1, rect.width) - 0.5;
-        const ny = (ev.clientY - rect.top) / Math.max(1, rect.height) - 0.5;
-        targetTiltY = nx * 0.24;
-        targetTiltX = ny * 0.16;
-      }
+      ptrX = ev.clientX - rect.left;
+      ptrY = ev.clientY - rect.top;
+    });
+    canvas.addEventListener("pointerleave", () => { ptrX = -9999; ptrY = -9999; });
+    canvas.addEventListener("click", (ev) => {
+      const rect = canvas.getBoundingClientRect();
+      ripples.push({
+        x: ev.clientX - rect.left,
+        y: ev.clientY - rect.top,
+        r: 0,
+        maxR: Math.max(width, height) * 0.65,
+        color: "#22C55E",
+        a: 0.8,
+      });
+      if (prefersReduced) drawFrame(performance.now());
     });
 
-    function endDrag(ev) {
-      if (!isDragging) return;
-      isDragging = false;
-      if (!dragMoved) {
-        const rect = canvas.getBoundingClientRect();
-        launchRipple(ev.clientX - rect.left, ev.clientY - rect.top, "#22C55E");
-        if (prefersReduced) renderFrame(performance.now());
-      }
-    }
-    canvas.addEventListener("pointerup", endDrag);
-    canvas.addEventListener("pointercancel", () => { isDragging = false; });
-
-    // Corner stage control buttons (Rotate Left / Rotate Right / Ripple / Play-Pause)
-    const rotLeftBtn = document.getElementById("stage-rot-left");
-    const rotRightBtn = document.getElementById("stage-rot-right");
-    const rippleBtn = document.getElementById("stage-ripple");
-    const playToggleBtn = document.getElementById("stage-toggle-play");
-
-    if (rotLeftBtn) {
-      rotLeftBtn.addEventListener("click", () => {
-        velY -= 0.065;
-        if (paused || prefersReduced) { rotY -= 0.35; renderFrame(performance.now()); }
-      });
-    }
-    if (rotRightBtn) {
-      rotRightBtn.addEventListener("click", () => {
-        velY += 0.065;
-        if (paused || prefersReduced) { rotY += 0.35; renderFrame(performance.now()); }
-      });
-    }
-    if (rippleBtn) {
-      rippleBtn.addEventListener("click", () => {
-        if (triggerHeroRipple) triggerHeroRipple("#22C55E");
-      });
-    }
-    if (playToggleBtn) {
-      const syncPlayIcon = () => {
-        playToggleBtn.setAttribute("aria-label", paused ? "Resume 3D motion" : "Pause 3D motion");
-        playToggleBtn.setAttribute("title", paused ? "Resume motion" : "Pause motion");
-        playToggleBtn.textContent = paused ? "▶" : "⏸";
-      };
-      syncPlayIcon();
-      playToggleBtn.addEventListener("click", () => {
-        paused = !paused;
-        syncPlayIcon();
-      });
-    }
-
-    // Pause rendering automatically when scrolled out of the hero viewport
     if ("IntersectionObserver" in window) {
-      const heroObserver = new IntersectionObserver(
-        (entries) => {
-          inView = Boolean(entries[0] && entries[0].isIntersecting);
-        },
-        { threshold: 0.02 }
-      );
-      heroObserver.observe(canvas);
+      const io = new IntersectionObserver((entries) => {
+        inView = Boolean(entries[0] && entries[0].isIntersecting);
+      }, { threshold: 0.02 });
+      io.observe(canvas);
     }
 
     resize();
     window.addEventListener("resize", resize);
-    renderFrame(performance.now());
-    if (!prefersReduced) {
-      window.requestAnimationFrame(loop);
+    drawFrame(performance.now());
+    if (!prefersReduced) window.requestAnimationFrame(loop);
+  }
+
+  // ================= Kinetic Rotating Engine Pill in Hero Headline =================
+  function initEngineCyclePill() {
+    const btn = document.getElementById("hero-engine-cycle");
+    const badgeEl = document.getElementById("hero-engine-badge");
+    const nameEl = document.getElementById("hero-engine-name");
+    if (!btn || !badgeEl || !nameEl) return;
+
+    const engines = [
+      { badge: "Pg", name: "PostgreSQL", solid: "#1E88E5", color: "#60A5FA", bg: "rgba(30, 136, 229, 0.14)", border: "rgba(59, 130, 246, 0.45)", dialect: "postgres" },
+      { badge: "Kf", name: "Apache Kafka", solid: "#0EA5A4", color: "#2DD4BF", bg: "rgba(14, 165, 164, 0.14)", border: "rgba(45, 212, 191, 0.45)", dialect: "kafka" },
+      { badge: "Rd", name: "Redis", solid: "#C62828", color: "#F87171", bg: "rgba(229, 72, 77, 0.14)", border: "rgba(248, 113, 113, 0.45)", dialect: "redis" },
+      { badge: "My", name: "MySQL", solid: "#F57C00", color: "#FBBF24", bg: "rgba(245, 124, 0, 0.14)", border: "rgba(251, 191, 36, 0.45)", dialect: "postgres" },
+      { badge: "Sq", name: "SQLite", solid: "#8E24AA", color: "#C084FC", bg: "rgba(142, 36, 170, 0.15)", border: "rgba(192, 132, 252, 0.45)", dialect: "postgres" },
+    ];
+
+    let idx = 0;
+    function renderEngine(i, animate) {
+      const e = engines[i];
+      badgeEl.textContent = e.badge;
+      nameEl.textContent = e.name;
+      btn.style.setProperty("--cycle-solid", e.solid);
+      btn.style.setProperty("--cycle-color", e.color);
+      btn.style.setProperty("--cycle-bg", e.bg);
+      btn.style.setProperty("--cycle-border", e.border);
+      if (animate) {
+        btn.classList.remove("anim-pop");
+        void btn.offsetWidth;
+        btn.classList.add("anim-pop");
+      }
+    }
+
+    renderEngine(0, false);
+    const prefersReduced = Boolean(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+    let timer = prefersReduced ? null : setInterval(() => {
+      idx = (idx + 1) % engines.length;
+      renderEngine(idx, true);
+    }, 3000);
+
+    btn.addEventListener("click", () => {
+      idx = (idx + 1) % engines.length;
+      renderEngine(idx, true);
+      if (engines[idx].dialect) setDialect(engines[idx].dialect);
+      if (timer) {
+        clearInterval(timer);
+        timer = setInterval(() => {
+          idx = (idx + 1) % engines.length;
+          renderEngine(idx, true);
+        }, 3800);
+      }
+    });
+  }
+
+  // ================= Bento Tile 1: Native vs Electron Speed Race =================
+  function initSpeedRace() {
+    const raceEl = document.getElementById("bento-speed-race");
+    if (!raceEl) return;
+    const bars = Array.from(raceEl.querySelectorAll(".race-fill[data-target-w]"));
+    const replayBtn = document.getElementById("replay-speed-race");
+
+    function runRace() {
+      bars.forEach((b) => {
+        b.style.transition = "none";
+        b.style.width = "0%";
+      });
+      void raceEl.offsetWidth;
+      bars.forEach((b) => {
+        b.style.transition = "";
+        b.style.width = `${b.dataset.targetW}%`;
+      });
+    }
+
+    if (replayBtn) replayBtn.addEventListener("click", runRace);
+    window.__qbReplayRace = runRace;
+
+    if ("IntersectionObserver" in window) {
+      const io = new IntersectionObserver((entries) => {
+        if (entries[0] && entries[0].isIntersecting) {
+          runRace();
+          io.disconnect();
+        }
+      }, { threshold: 0.25 });
+      io.observe(raceEl);
+    } else {
+      runRace();
     }
   }
 
-  // ================= Pointer-Tracking Card Spotlight =================
+  // ================= Bento Tile 2: Safe Mode Interception Sandbox =================
+  function initSafeModeSim() {
+    const box = document.getElementById("safe-sim-result");
+    const titleEl = document.getElementById("safe-sim-title");
+    const descEl = document.getElementById("safe-sim-desc");
+    const btns = document.querySelectorAll("[data-sim-safe]");
+    if (!box || !btns.length) return;
+
+    const states = {
+      guarded: {
+        cls: "safe-sim-result",
+        title: "BLOCKED · Destructive statement without WHERE",
+        desc: "Production Guard requires Touch ID / password & staged preview before executing.",
+      },
+      alert: {
+        cls: "safe-sim-result mode-alert",
+        title: "CONFIRM · Review affected rows before running",
+        desc: "Staging Alert pauses destructive SQL and prompts you with an explicit diff confirmation.",
+      },
+      off: {
+        cls: "safe-sim-result mode-off",
+        title: "LOCAL · Executes immediately without prompt",
+        desc: "Safe Mode off for local scratch databases so fast iteration never gets slowed down.",
+      },
+    };
+
+    btns.forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const mode = btn.dataset.simSafe;
+        const st = states[mode] || states.guarded;
+        btns.forEach((b) => b.classList.toggle("active", b === btn));
+        box.className = st.cls;
+        if (titleEl) titleEl.textContent = st.title;
+        if (descEl) descEl.textContent = st.desc;
+      });
+    });
+  }
+
+  // ================= Bento Tile 3: Live AI + EXPLAIN Verifier =================
+  function initAiSim() {
+    const codeEl = document.getElementById("ai-sim-code");
+    const badgeEl = document.getElementById("ai-sim-explain");
+    const chips = document.querySelectorAll("[data-ai-preset]");
+    if (!codeEl || !chips.length) return;
+
+    const presets = {
+      revenue: {
+        sql: "SELECT u.email, sum(o.total_cents) AS rev\nFROM users u JOIN orders o ON o.customer_id = u.id\nWHERE o.status = 'paid'\nGROUP BY u.email ORDER BY rev DESC LIMIT 10;",
+        explain: "EXPLAIN ✓ Index Scan on orders_status_idx · 0.8 ms",
+      },
+      kafka: {
+        sql: "CONSUME payments.settled\n  PARTITION 0\n  OFFSET LATEST\n  LIMIT 25;",
+        explain: "Safe Mode ✓ READ_ONLY Kafka fetch · CRC32C ok",
+      },
+      redis: {
+        sql: "SCAN 0 MATCH 'rate:api:*' COUNT 100\nZREVRANGE leaderboard:revenue 0 9 WITHSCORES",
+        explain: "Safe Mode ✓ Non-blocking SCAN (no KEYS *) · 0.4 ms",
+      },
+    };
+
+    function showPreset(key) {
+      const p = presets[key] || presets.revenue;
+      codeEl.innerHTML = highlightSqlHtml(p.sql);
+      if (badgeEl) badgeEl.textContent = p.explain;
+      chips.forEach((c) => c.classList.toggle("active", c.dataset.aiPreset === key));
+    }
+
+    chips.forEach((c) => c.addEventListener("click", () => showPreset(c.dataset.aiPreset)));
+    showPreset("revenue");
+  }
+
+  // ================= Bento Tile 4: 1-Click Config Importer Visualizer =================
+  function initImportSim() {
+    const rawEl = document.getElementById("import-sim-raw");
+    const badgeEl = document.getElementById("import-sim-badge");
+    const titleEl = document.getElementById("import-sim-title");
+    const hostEl = document.getElementById("import-sim-host");
+    const authEl = document.getElementById("import-sim-auth");
+    const tlsEl = document.getElementById("import-sim-tls");
+    const tabs = document.querySelectorAll("[data-import-src]");
+    if (!rawEl || !tabs.length) return;
+
+    const sources = {
+      redpanda: {
+        raw: "kafka:\n  brokers:\n    - seed-1.cloud.redpanda.com:9092\n  tls:\n    enabled: true\n  sasl:\n    username: rp-prod\n    password: [REDACTED]\n    mechanism: SCRAM-SHA-256",
+        badge: "Kf",
+        color: "#0EA5A4",
+        title: "Redpanda Prod",
+        host: "seed-1.cloud.redpanda.com:9092",
+        auth: "SCRAM-SHA-256 (rp-prod)",
+        tls: "verify_full (TLS)",
+      },
+      lenses: {
+        raw: '{\n  "name": "lenses-kafka",\n  "templateName": "Kafka",\n  "configuration": [\n    {"key": "kafkaBootstrapServers", "value": "kafka.staging:9094"},\n    {"key": "protocol", "value": "SASL_SSL"},\n    {"key": "saslMechanism", "value": "PLAIN"}\n  ]\n}',
+        badge: "Kf",
+        color: "#0EA5A4",
+        title: "lenses-kafka",
+        host: "kafka.staging:9094",
+        auth: "PLAIN (lenses-bot)",
+        tls: "verify_full (SASL_SSL)",
+      },
+      properties: {
+        raw: "bootstrap.servers=pkc-01.confluent.cloud:9092\nsecurity.protocol=SASL_SSL\nsasl.mechanism=SCRAM-SHA-512\nsasl.username=cf-api-key",
+        badge: "Kf",
+        color: "#0EA5A4",
+        title: "Confluent Cloud",
+        host: "pkc-01.confluent.cloud:9092",
+        auth: "SCRAM-SHA-512 (cf-api-key)",
+        tls: "verify_full (SASL_SSL)",
+      },
+      tableplus: {
+        raw: "<dict>\n  <key>ConnectionName</key><string>Billing Prod</string>\n  <key>Driver</key><string>PostgreSQL</string>\n  <key>ServerAddress</key><string>db.internal:5432</string>\n  <key>Enviroment</key><string>production</string>\n</dict>",
+        badge: "Pg",
+        color: "#1E88E5",
+        title: "Billing Prod",
+        host: "db.internal:5432",
+        auth: "postgres (Keychain)",
+        tls: "require (SSL)",
+      },
+    };
+
+    function selectSrc(key) {
+      const s = sources[key] || sources.redpanda;
+      rawEl.textContent = s.raw;
+      if (badgeEl) {
+        badgeEl.textContent = s.badge;
+        badgeEl.style.background = s.color;
+      }
+      if (titleEl) titleEl.textContent = s.title;
+      if (hostEl) hostEl.textContent = s.host;
+      if (authEl) authEl.textContent = s.auth;
+      if (tlsEl) tlsEl.textContent = s.tls;
+      tabs.forEach((t) => t.classList.toggle("active", t.dataset.importSrc === key));
+    }
+
+    tabs.forEach((t) => t.addEventListener("click", () => selectSrc(t.dataset.importSrc)));
+    selectSrc("redpanda");
+  }
+
+  // ================= Interactive Engine Deck Filter =================
+  function initEngineDeck() {
+    const filterBtns = document.querySelectorAll("[data-deck-cat]");
+    const tiles = document.querySelectorAll(".engine-tile[data-cat]");
+    if (!filterBtns.length || !tiles.length) return;
+
+    filterBtns.forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const cat = btn.dataset.deckCat;
+        filterBtns.forEach((b) => b.classList.toggle("active", b === btn));
+        tiles.forEach((tile) => {
+          tile.style.display = cat === "all" || tile.dataset.cat === cat ? "flex" : "none";
+        });
+      });
+    });
+  }
+
+  // ================= Interactive Zero-Knowledge Suite qb1 E2EE Inspector =================
+  function initE2eePipeline() {
+    const codeEl = document.getElementById("e2ee-payload-code");
+    const statusEl = document.getElementById("e2ee-payload-badge");
+    const btns = document.querySelectorAll("[data-e2ee-view]");
+    if (!codeEl || !btns.length) return;
+
+    const payloads = {
+      server: {
+        badge: "SERVER SEES OPAQUE CIPHERTEXT ONLY",
+        badgeCls: "badge mono",
+        json: '{\n  "suite": "qb1",\n  "alg": "AES-256-GCM + HPKE-X25519 + Ed25519",\n  "ciphertext": "qb1.v1.9f8a3c41e09b72d8...88a1c04fe71b",\n  "plaintext_secrets_stored": false\n}',
+      },
+      local: {
+        badge: "DECRYPTED IN MEMORY ON YOUR DEVICE",
+        badgeCls: "badge badge-warn mono",
+        json: '{\n  "name": "PixelHaven Prod",\n  "host": "db.pixelhaven.internal:5432",\n  "password": "•••••••••••••••• (OS Keychain only)",\n  "ssh_key": "ed25519_prod (never leaves device unencrypted)"\n}',
+      },
+    };
+
+    function setView(view) {
+      const p = payloads[view] || payloads.server;
+      codeEl.textContent = p.json;
+      if (statusEl) {
+        statusEl.textContent = p.badge;
+        statusEl.className = p.badgeCls;
+      }
+      btns.forEach((b) => b.classList.toggle("active", b.dataset.e2eeView === view));
+    }
+
+    btns.forEach((b) => b.addEventListener("click", () => setView(b.dataset.e2eeView)));
+    window.__qbSetE2eeView = setView;
+    setView("server");
+  }
+
+  // ================= Interactive OS-Aware Download Hub =================
+  function initDownloadHub() {
+    const tabs = document.querySelectorAll("[data-dl-tab]");
+    const panes = document.querySelectorAll("[data-dl-pane]");
+    if (!tabs.length || !panes.length) return;
+
+    function selectOs(os) {
+      tabs.forEach((t) => t.classList.toggle("active", t.dataset.dlTab === os));
+      panes.forEach((p) => p.classList.toggle("active", p.dataset.dlPane === os));
+    }
+
+    tabs.forEach((t) => t.addEventListener("click", () => selectOs(t.dataset.dlTab)));
+    const detected = detectVisitorPlatform();
+    selectOs(detected);
+  }
+
+  // ================= Interactive Homepage Pricing Billing & Currency Toggle =================
+  function initHomePricing() {
+    const billBtns = document.querySelectorAll("[data-home-billing]");
+    const currBtns = document.querySelectorAll("[data-home-currency]");
+    const amounts = document.querySelectorAll("[data-home-usd-annual]");
+    if (!billBtns.length || !amounts.length) return;
+
+    let billing = "annual";
+    let currency = "USD";
+
+    function renderPrices() {
+      billBtns.forEach((b) => b.classList.toggle("active", b.dataset.homeBilling === billing));
+      currBtns.forEach((b) => b.classList.toggle("active", b.dataset.homeCurrency === currency));
+      const key = `home${currency === "MVR" ? "Mvr" : "Usd"}${billing === "monthly" ? "Monthly" : "Annual"}`;
+      amounts.forEach((el) => {
+        const val = el.dataset[key];
+        if (val) {
+          el.textContent = val;
+          el.classList.remove("price-pop");
+          void el.offsetWidth;
+          el.classList.add("price-pop");
+        }
+      });
+      document.querySelectorAll("[data-home-period-annual]").forEach((el) => {
+        el.textContent = billing === "monthly" ? el.dataset.homePeriodMonthly : el.dataset.homePeriodAnnual;
+      });
+    }
+
+    billBtns.forEach((b) => b.addEventListener("click", () => { billing = b.dataset.homeBilling; renderPrices(); }));
+    currBtns.forEach((b) => b.addEventListener("click", () => { currency = b.dataset.homeCurrency; renderPrices(); }));
+    renderPrices();
+  }
+
+  // ================= Interactive Global ⌘K Command Palette =================
+  function initCommandPalette() {
+    const backdrop = document.getElementById("qb-cmdk-backdrop");
+    const input = document.getElementById("qb-cmdk-input");
+    const list = document.getElementById("qb-cmdk-list");
+    if (!backdrop || !input || !list) return;
+
+    const commands = [
+      { title: "Switch Workbench to Apache Kafka", sub: "Try native Kafka binary protocol & console", kbd: "Kf", run: () => { setDialect("kafka"); document.getElementById("workbench")?.scrollIntoView({ behavior: "smooth" }); } },
+      { title: "Switch Workbench to Redis / Valkey", sub: "Try native RESP3 console & key TTLs", kbd: "Rd", run: () => { setDialect("redis"); document.getElementById("workbench")?.scrollIntoView({ behavior: "smooth" }); } },
+      { title: "Switch Workbench to PostgreSQL", sub: "Try SQL syntax highlighting & inline cell edits", kbd: "Pg", run: () => { setDialect("postgres"); document.getElementById("workbench")?.scrollIntoView({ behavior: "smooth" }); } },
+      { title: "Test Production Safe Mode Guard", sub: "Open staged transaction diff & biometric guard", kbd: "⌘S", run: () => { document.getElementById("workbench")?.scrollIntoView({ behavior: "smooth" }); if (window.__qbOpenSafeCommit) window.__qbOpenSafeCommit(); } },
+      { title: "Replay Native vs. Electron Speed Race", sub: "160ms cold start · 10.6 MB native binary", kbd: "⚡", run: () => { document.getElementById("bento-speed-race")?.scrollIntoView({ behavior: "smooth", block: "center" }); if (window.__qbReplayRace) setTimeout(window.__qbReplayRace, 260); } },
+      { title: "Inspect Zero-Knowledge Suite qb1 E2EE", sub: "Toggle Local Plaintext vs. Server Ciphertext", kbd: "🔒", run: () => { document.getElementById("e2ee")?.scrollIntoView({ behavior: "smooth", block: "center" }); if (window.__qbSetE2eeView) window.__qbSetE2eeView("server"); } },
+      { title: "Download QryBase (macOS / Windows / Linux)", sub: "Jump to signed v0.2.1 downloads & checksums", kbd: "↓", run: () => { const el = document.getElementById("downloads"); if (el) el.scrollIntoView({ behavior: "smooth" }); else window.location.href = "index.html#downloads"; } },
+      { title: "Toggle Dark / Light Theme", sub: "Pure-neutral charcoal or pure-neutral light mode", kbd: "◐", run: () => { const next = document.documentElement.getAttribute("data-theme") === "light" ? "dark" : "light"; applyTheme(next); } },
+      { title: "Open Pricing & Swipe Plans", sub: "Free local app, Pro, Team, or Self-Hosted", kbd: "↗", run: () => { window.location.href = "pricing.html"; } },
+      { title: "Open QryBase for AI Agents (MCP & llms.txt)", sub: "Safe read-only MCP server & CLI guide", kbd: "✦", run: () => { window.location.href = "agents.html"; } },
+      { title: "Open Documentation", sub: "Install, shortcuts, Kafka import & self-hosting", kbd: "↗", run: () => { window.location.href = "docs.html"; } },
+    ];
+
+    let filtered = commands;
+    let selected = 0;
+
+    function render() {
+      list.innerHTML = "";
+      filtered.forEach((cmd, idx) => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "cmdk-item" + (idx === selected ? " selected" : "");
+        const left = document.createElement("div");
+        const t = document.createElement("div");
+        t.textContent = cmd.title;
+        const s = document.createElement("div");
+        s.className = "cmdk-item-sub";
+        s.textContent = cmd.sub;
+        left.appendChild(t);
+        left.appendChild(s);
+        const cap = document.createElement("span");
+        cap.className = "kbd-cap";
+        cap.textContent = cmd.kbd;
+        btn.appendChild(left);
+        btn.appendChild(cap);
+        btn.addEventListener("click", () => { close(); cmd.run(); });
+        list.appendChild(btn);
+      });
+    }
+
+    function open() {
+      backdrop.classList.add("open");
+      input.value = "";
+      filtered = commands;
+      selected = 0;
+      render();
+      setTimeout(() => input.focus(), 20);
+    }
+
+    function close() {
+      backdrop.classList.remove("open");
+    }
+
+    document.querySelectorAll("[data-open-cmdk]").forEach((el) => {
+      el.addEventListener("click", open);
+    });
+
+    backdrop.addEventListener("click", (ev) => {
+      if (ev.target === backdrop) close();
+    });
+
+    input.addEventListener("input", () => {
+      const q = input.value.trim().toLowerCase();
+      filtered = q
+        ? commands.filter((c) => c.title.toLowerCase().includes(q) || c.sub.toLowerCase().includes(q))
+        : commands;
+      selected = 0;
+      render();
+    });
+
+    input.addEventListener("keydown", (ev) => {
+      if (ev.key === "ArrowDown") {
+        ev.preventDefault();
+        selected = Math.min(filtered.length - 1, selected + 1);
+        render();
+      } else if (ev.key === "ArrowUp") {
+        ev.preventDefault();
+        selected = Math.max(0, selected - 1);
+        render();
+      } else if (ev.key === "Enter" && filtered[selected]) {
+        ev.preventDefault();
+        const chosen = filtered[selected];
+        close();
+        chosen.run();
+      } else if (ev.key === "Escape") {
+        close();
+      }
+    });
+
+    document.addEventListener("keydown", (ev) => {
+      if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === "k") {
+        ev.preventDefault();
+        if (backdrop.classList.contains("open")) close();
+        else open();
+      }
+    });
+  }
+
+  // ================= Interactive MCP Playground (agents.html) =================
+  function initMcpPlayground() {
+    const reqEl = document.getElementById("mcp-live-req");
+    const resEl = document.getElementById("mcp-live-res");
+    const btns = document.querySelectorAll("[data-mcp-tool]");
+    if (!reqEl || !resEl || !btns.length) return;
+
+    const examples = {
+      list_tables: {
+        req: '{\n  "jsonrpc": "2.0",\n  "id": 1,\n  "method": "tools/call",\n  "params": { "name": "list_tables", "arguments": {} }\n}',
+        res: '{\n  "ok": true,\n  "safe_mode": "read_only",\n  "tables": [\n    { "name": "users", "rows": 14820 },\n    { "name": "orders", "rows": 92410 },\n    { "name": "invoices", "rows": 41200 }\n  ]\n}',
+      },
+      describe_table: {
+        req: '{\n  "jsonrpc": "2.0",\n  "id": 2,\n  "method": "tools/call",\n  "params": { "name": "describe_table", "arguments": { "table": "orders" } }\n}',
+        res: '{\n  "table": "orders",\n  "columns": [\n    { "name": "id", "type": "bigint", "pk": true },\n    { "name": "customer_id", "type": "uuid", "fk": "users.id" },\n    { "name": "total_cents", "type": "integer" },\n    { "name": "status", "type": "text" }\n  ]\n}',
+      },
+      read_query: {
+        req: '{\n  "jsonrpc": "2.0",\n  "id": 3,\n  "method": "tools/call",\n  "params": {\n    "name": "read_query",\n    "arguments": { "sql": "SELECT status, count(*) FROM orders GROUP BY 1;" }\n  }\n}',
+        res: '{\n  "ok": true,\n  "elapsed_ms": 1.1,\n  "rows": [\n    { "status": "paid", "count": 88920 },\n    { "status": "pending", "count": 3490 }\n  ]\n}',
+      },
+      blocked_drop: {
+        req: '{\n  "jsonrpc": "2.0",\n  "id": 4,\n  "method": "tools/call",\n  "params": {\n    "name": "read_query",\n    "arguments": { "sql": "DROP TABLE users;" }\n  }\n}',
+        res: '{\n  "error": {\n    "code": "QB_SAFE_MODE_BLOCKED",\n    "message": "Destructive DDL rejected by QryBase MCP Safe Mode (read-only enforced)."\n  }\n}',
+      },
+    };
+
+    function showTool(key) {
+      const ex = examples[key] || examples.list_tables;
+      reqEl.textContent = ex.req;
+      resEl.textContent = ex.res;
+      btns.forEach((b) => b.classList.toggle("active", b.dataset.mcpTool === key));
+    }
+
+    btns.forEach((b) => b.addEventListener("click", () => showTool(b.dataset.mcpTool)));
+    showTool("list_tables");
+  }
+
+  // ================= Live Docs Sidebar Filter (docs.html) =================
+  function initDocsFilter() {
+    const input = document.getElementById("docs-filter-input");
+    const links = document.querySelectorAll("#docs-toc-links a");
+    if (!input || !links.length) return;
+
+    input.addEventListener("input", () => {
+      const q = input.value.trim().toLowerCase();
+      links.forEach((a) => {
+        const text = (a.textContent || "").toLowerCase();
+        a.style.display = !q || text.includes(q) ? "" : "none";
+      });
+    });
+  }
+
+  // ================= Pointer-Tracking Card & Bento Spotlight =================
   function initCardSpotlights() {
-    document.querySelectorAll(".card, .pricing-card").forEach((card) => {
+    document.querySelectorAll(".card, .pricing-card, .bento-tile").forEach((card) => {
       card.addEventListener("pointermove", (ev) => {
         const rect = card.getBoundingClientRect();
         card.style.setProperty("--mx", `${ev.clientX - rect.left}px`);
@@ -1516,45 +1935,26 @@ qrybase mcp ./local.sqlite`,
           }
         }
       },
-      { threshold: 0.08, rootMargin: "0px 0px -30px 0px" }
+      { threshold: 0.06, rootMargin: "0px 0px -24px 0px" }
     );
     items.forEach((el) => io.observe(el));
   }
 
-  // ================= Right-Edge Editorial Chapter Rail Scrollspy =================
-  function initChapterRail() {
-    const railItems = Array.from(document.querySelectorAll(".chapter-rail-item"));
-    if (!railItems.length || !("IntersectionObserver" in window)) return;
-    const sections = railItems
-      .map((item) => {
-        const id = (item.getAttribute("href") || "").replace("#", "");
-        const el = id ? document.getElementById(id) : null;
-        return el ? { item, el } : null;
-      })
-      .filter(Boolean);
-
-    const setActive = (activeEl) => {
-      sections.forEach(({ item, el }) => {
-        item.classList.toggle("active", el === activeEl);
-      });
-    };
-
-    const observer = new IntersectionObserver(
-      (entries) => {
-        const visible = entries.filter((e) => e.isIntersecting).sort((a, b) => b.intersectionRatio - a.intersectionRatio);
-        if (visible[0]) {
-          setActive(visible[0].target);
-        }
-      },
-      { rootMargin: "-25% 0px -55% 0px", threshold: [0.05, 0.25, 0.5] }
-    );
-    sections.forEach(({ el }) => observer.observe(el));
-  }
-
   renderDemoWorkbench();
   loadReleaseDownloads();
-  initHeroVoxelWorld();
+  initSchemaPulseCanvas();
+  initEngineCyclePill();
+  initSpeedRace();
+  initSafeModeSim();
+  initAiSim();
+  initImportSim();
+  initEngineDeck();
+  initE2eePipeline();
+  initDownloadHub();
+  initHomePricing();
+  initCommandPalette();
+  initMcpPlayground();
+  initDocsFilter();
   initCardSpotlights();
   initScrollReveals();
-  initChapterRail();
 })();

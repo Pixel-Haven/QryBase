@@ -8,7 +8,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Manrope:wght@500;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/styles.css?v=16">
+  <link rel="stylesheet" href="/styles.css?v=17">
 </head>
 <body>
   <header class="topbar">
@@ -69,6 +69,10 @@
         </div>
 
         <div id="donate-presets" class="donate-preset-grid"></div>
+        <div id="donate-impact-pill" class="donate-impact-pill">
+          <span class="live-dot" aria-hidden="true"></span>
+          <span id="donate-impact-text">Covers a month of cross-platform CI runners for macOS, Linux &amp; Windows.</span>
+        </div>
 
         <div style="display:flex;flex-wrap:wrap;gap:12px;align-items:flex-end;">
           <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--qb-muted);flex:1;min-width:150px;">
@@ -130,7 +134,7 @@
     </section>
 
     <section class="section" style="padding-top:24px;">
-      <div class="features-grid" style="grid-template-columns:repeat(auto-fit,minmax(220px,1fr));">
+      <div class="grid-2">
         <div class="card">
           <h3>Zero Lock-In</h3>
           <p>Every donation is a one-time Swipe transfer — no recurring bills, no account required, no spam.</p>
@@ -157,7 +161,7 @@
     </div>
   </footer>
 
-  <script src="/site.js?v=16"></script>
+  <script src="/site.js?v=17"></script>
   <script>
     (function () {
       const API_ORIGIN = "https://api.qrybase.dev";
@@ -202,6 +206,19 @@
         const v = parseFloat(amountInput.value);
         const label = Number.isFinite(v) && v > 0 ? formatAmt(v, currency) : currency;
         submitBtn.textContent = `♥ Donate ${label} with Swipe`;
+        const impactEl = document.getElementById("donate-impact-text");
+        if (impactEl && Number.isFinite(v)) {
+          const usdEq = currency === "USD" ? v : v / 15.42;
+          if (usdEq < 8) {
+            impactEl.textContent = "Fuels a strong coffee & keeps open-source bugfixes shipping fast.";
+          } else if (usdEq < 20) {
+            impactEl.textContent = "Covers a month of cross-platform CI runners for macOS, Linux & Windows.";
+          } else if (usdEq < 45) {
+            impactEl.textContent = "Funds Apple Developer ID & Windows native signing infrastructure.";
+          } else {
+            impactEl.textContent = "Supercharges new native Rust database & streaming wire drivers!";
+          }
+        }
       }
 
       function renderPresets() {
