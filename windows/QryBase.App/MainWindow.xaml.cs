@@ -1,5 +1,6 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
 using QryBase.App.Interop;
 using System.Buffers;
 using System.Net.Http;
@@ -48,6 +49,7 @@ public sealed partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        UpdateSqlLineGutter();
         Closed += OnWindowClosed;
         RootGrid.Loaded += OnRootGridLoaded;
         _ = InitializeSessionAsync();
@@ -454,8 +456,12 @@ public sealed partial class MainWindow : Window
 
             UpdateStagedButtons(syncedPending);
             EnvironmentBanner.Text = string.IsNullOrWhiteSpace(_activeTable)
-                ? "LOCAL | SQLite : QryBase Windows : main : (none)"
-                : $"LOCAL | SQLite : QryBase Windows : main : {_activeTable}";
+                ? "LOCAL  |  SQLite : QryBase Windows : main : (none)"
+                : $"LOCAL  |  SQLite : QryBase Windows : main : {_activeTable}";
+            TableTabLabel.Text = string.IsNullOrWhiteSpace(_activeTable) ? "table" : _activeTable;
+            InspectorTableVal.Text = string.IsNullOrWhiteSpace(_activeTable) ? "(none)" : _activeTable;
+            var tableCount = _allItems.Count(i => !i.IsView);
+            SidebarTableCount.Text = $"{tableCount} tables";
             AddRowButton.IsEnabled = !_activeIsView && !string.IsNullOrEmpty(_activeTable);
             ApplySidebarFilter(ItemSearchBox.Text ?? "");
             UpdateInspectorStats(doc.RootElement);
@@ -530,13 +536,17 @@ public sealed partial class MainWindow : Window
     {
         if (string.IsNullOrWhiteSpace(_activeTable))
         {
-            EnvironmentBanner.Text = "LOCAL | SQLite : QryBase Windows : main : (none)";
+            EnvironmentBanner.Text = "LOCAL  |  SQLite : QryBase Windows : main : (none)";
+            TableTabLabel.Text = "table";
+            InspectorTableVal.Text = "(none)";
             ResultPreview.Text = "(no table or view selected)";
             if (statusOverride is not null) FooterStatus.Text = statusOverride;
             return;
         }
 
-        EnvironmentBanner.Text = $"LOCAL | SQLite : QryBase Windows : main : {_activeTable}";
+        EnvironmentBanner.Text = $"LOCAL  |  SQLite : QryBase Windows : main : {_activeTable}";
+        TableTabLabel.Text = _activeTable;
+        InspectorTableVal.Text = _activeTable;
         AddRowButton.IsEnabled = !_activeIsView;
 
         string browseJson;
@@ -665,8 +675,102 @@ public sealed partial class MainWindow : Window
         DiscardButton.IsEnabled = pendingCount > 0;
     }
 
+    private static Brush? ThemeBrush(string key) =>
+        Application.Current.Resources.TryGetValue(key, out var val) ? val as Brush : null;
+
+    private void SetActiveCenterTab(bool sqlActive)
+    {
+        var panel = ThemeBrush("QbDarkPanelBrush");
+        var border = ThemeBrush("QbDarkBorderBrush");
+        var clear = ThemeBrush("QbTransparentBrush");
+        var strong = ThemeBrush("QbDarkTextStrongBrush");
+        var muted = ThemeBrush("QbDarkMutedBrush");
+
+        SqlTabBorder.Background = sqlActive ? panel : clear;
+        SqlTabBorder.BorderBrush = sqlActive ? border : clear;
+        SqlTabUnderline.Visibility = sqlActive ? Visibility.Visible : Visibility.Collapsed;
+        SqlTabLabel.Foreground = sqlActive ? strong : muted;
+
+        TableTabBorder.Background = sqlActive ? clear : panel;
+        TableTabBorder.BorderBrush = sqlActive ? clear : border;
+        TableTabUnderline.Visibility = sqlActive ? Visibility.Collapsed : Visibility.Visible;
+        TableTabLabel.Foreground = sqlActive ? muted : strong;
+
+        SqlTopPane.Visibility = sqlActive ? Visibility.Visible : Visibility.Collapsed;
+        SqlTopRow.Height = sqlActive ? new GridLength(2, GridUnitType.Star) : new GridLength(0, GridUnitType.Pixel);
+    }
+
+    private void SetActiveFooterMode(Button activeBtn)
+    {
+        var emerald = ThemeBrush("QbBrandEmeraldBrush");
+        var primaryText = ThemeBrush("QbPrimaryTextBrush");
+        var clear = ThemeBrush("QbTransparentBrush");
+        var muted = ThemeBrush("QbDarkMutedBrush");
+
+        foreach (var btn in new[] { DataModeButton, StructureModeButton, IndexModeButton })
+        {
+            var isAct = ReferenceEquals(btn, activeBtn);
+            btn.Background = isAct ? emerald : clear;
+            btn.Foreground = isAct ? primaryText : muted;
+        }
+    }
+
+    private void UpdateSqlLineGutter()
+    {
+        var txt = SqlEditor.Text ?? "";
+        int lines = 1;
+        foreach (var ch in txt)
+        {
+            if (ch == '\n' || ch == '\r') lines++;
+        }
+        if (txt.Contains("\r\n", StringComparison.Ordinal))
+        {
+            lines = txt.Split("\r\n").Length;
+        }
+        var sb = new StringBuilder();
+        for (int i = 1; i <= Math.Max(1, lines); i++)
+        {
+            if (i > 1) sb.Append('\n');
+            sb.Append(i);
+        }
+        SqlLineGutter.Text = sb.ToString();
+    }
+
+    private void OnSqlEditorTextChanged(object sender, TextChangedEventArgs e) => UpdateSqlLineGutter();
+
+    private void OnSqlTabClick(object sender, RoutedEventArgs e)
+    {
+        SetActiveCenterTab(true);
+        SqlEditor.Focus(FocusState.Programmatic);
+    }
+
+    private void OnTableTabClick(object sender, RoutedEventArgs e)
+    {
+        SetActiveCenterTab(false);
+    }
+
+    private void OnToggleSidebarClick(object sender, RoutedEventArgs e)
+    {
+        var show = SidebarPane.Visibility != Visibility.Visible;
+        SidebarPane.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        SidebarColumn.Width = show ? new GridLength(220) : new GridLength(0);
+    }
+
+    private void OnToggleInspectorClick(object sender, RoutedEventArgs e)
+    {
+        var show = InspectorPane.Visibility != Visibility.Visible;
+        InspectorPane.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        InspectorColumn.Width = show ? new GridLength(215) : new GridLength(0);
+    }
+
+    private void OnToggleAiBarClick(object sender, RoutedEventArgs e)
+    {
+        AiHintBar.Visibility = AiHintBar.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible;
+    }
+
     private void OnNewSqlClick(object sender, RoutedEventArgs e)
     {
+        SetActiveCenterTab(true);
         SqlEditor.Focus(FocusState.Programmatic);
     }
 
@@ -805,6 +909,7 @@ public sealed partial class MainWindow : Window
 
     private async void OnDataModeClick(object sender, RoutedEventArgs e)
     {
+        SetActiveFooterMode(DataModeButton);
         try
         {
             await LoadActiveTableDataAsync();
@@ -817,6 +922,7 @@ public sealed partial class MainWindow : Window
 
     private async void OnStructureModeClick(object sender, RoutedEventArgs e)
     {
+        SetActiveFooterMode(StructureModeButton);
         try
         {
             string json;
@@ -885,6 +991,7 @@ public sealed partial class MainWindow : Window
 
     private async void OnIndexModeClick(object sender, RoutedEventArgs e)
     {
+        SetActiveFooterMode(IndexModeButton);
         try
         {
             if (_activeIsView)

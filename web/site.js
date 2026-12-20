@@ -1474,14 +1474,64 @@ qrybase mcp ./local.sqlite`,
     });
   }
 
-  // ================= Bento Tile 1: Native vs Electron Speed Race =================
+  // ================= Bento Tile 1: Real Database Client Comparison (DBeaver, DataGrip, TablePlus, TablePro) =================
   function initSpeedRace() {
     const raceEl = document.getElementById("bento-speed-race");
     if (!raceEl) return;
-    const bars = Array.from(raceEl.querySelectorAll(".race-fill[data-target-w]"));
     const replayBtn = document.getElementById("replay-speed-race");
+    const cmpBtns = Array.from(raceEl.querySelectorAll("[data-cmp]"));
 
-    function runRace() {
+    const competitors = {
+      dbeaver: {
+        who: "DBeaver",
+        title: "QryBase vs. DBeaver",
+        subtitle: "Compiled native Rust + native OS shells vs. Eclipse Java/JVM runtime.",
+        noteHtml: "<span><strong>Native Rust vs. Eclipse JVM:</strong> instant cold start with zero Java heap tuning required.</span><span class=\"mono\" style=\"color:var(--qb-emerald);\">Apache-2.0 Free</span>",
+        metrics: [
+          { label: "Cold Launch Time", diff: "17× faster", qbVal: "160 ms", qbW: 10, otherVal: "~2,800 ms", otherW: 92 },
+          { label: "Idle Memory Footprint", diff: "12× lighter", qbVal: "38 MB", qbW: 10, otherVal: "~480 MB", otherW: 90 },
+          { label: "macOS Installer Size", diff: "15× smaller", qbVal: "10.6 MB", qbW: 8, otherVal: "~165 MB", otherW: 88 },
+        ],
+      },
+      datagrip: {
+        who: "DataGrip",
+        title: "QryBase vs. DataGrip",
+        subtitle: "Focused native workbench vs. full JetBrains JVM database IDE.",
+        noteHtml: "<span><strong>Instant standalone client:</strong> free forever under Apache-2.0 vs. paid JetBrains subscription.</span><span class=\"mono\" style=\"color:var(--qb-emerald);\">Free Forever</span>",
+        metrics: [
+          { label: "Cold Launch Time", diff: "22× faster", qbVal: "160 ms", qbW: 8, otherVal: "~3,600 ms", otherW: 96 },
+          { label: "Idle Memory Footprint", diff: "22× lighter", qbVal: "38 MB", qbW: 7, otherVal: "~850 MB", otherW: 96 },
+          { label: "macOS Installer Size", diff: "43× smaller", qbVal: "10.6 MB", qbW: 5, otherVal: "~460 MB", otherW: 96 },
+        ],
+      },
+      tableplus: {
+        who: "TablePlus",
+        title: "QryBase vs. TablePlus",
+        subtitle: "Both are fast native apps — QryBase stays open source, uncapped, and adds Kafka + E2EE sync.",
+        noteHtml: "<span><strong>Same native speed &amp; muscle memory:</strong> no 2-tab free cap, native Kafka + Redpanda/Lenses import, self-hostable E2EE.</span><span class=\"mono\" style=\"color:var(--qb-emerald);\">No Paywalls</span>",
+        metrics: [
+          { label: "macOS Installer Size", diff: "16× smaller", qbVal: "10.6 MB", qbW: 10, otherVal: "~170 MB", otherW: 92 },
+          { label: "Free Concurrent Tabs", diff: "Uncapped", qbVal: "Unlimited", qbW: 96, otherVal: "2-tab limit", otherW: 16 },
+          { label: "Native Speed (Cold Start)", diff: "Native parity", qbVal: "160 ms", qbW: 18, otherVal: "~180 ms", otherW: 20 },
+        ],
+      },
+      tablepro: {
+        who: "TablePro",
+        title: "QryBase vs. TablePro",
+        subtitle: "Fellow Rust + native client — QryBase ships Windows WinUI 3, native Kafka, and permissive Apache-2.0.",
+        noteHtml: "<span><strong>Cross-platform &amp; permissive:</strong> Apache-2.0 (not AGPL), native Windows WinUI 3 ready today, Kafka + self-hosted sync.</span><span class=\"mono\" style=\"color:var(--qb-emerald);\">Apache-2.0</span>",
+        metrics: [
+          { label: "Native Desktop OS Coverage", diff: "mac + Lin + Win", qbVal: "3 / 3 stable", qbW: 96, otherVal: "Win in dev", otherW: 64 },
+          { label: "Kafka / Redpanda / Lenses", diff: "Built-in wire", qbVal: "Native", qbW: 96, otherVal: "Not bundled", otherW: 10 },
+          { label: "Self-Hosted E2EE Sync", diff: "Any OS + VPC", qbVal: "Go + PG18", qbW: 96, otherVal: "iCloud only", otherW: 32 },
+        ],
+      },
+    };
+
+    let activeKey = "dbeaver";
+
+    function animateBars() {
+      const bars = Array.from(raceEl.querySelectorAll(".race-fill"));
       bars.forEach((b) => {
         b.style.transition = "none";
         b.style.width = "0%";
@@ -1489,23 +1539,59 @@ qrybase mcp ./local.sqlite`,
       void raceEl.offsetWidth;
       bars.forEach((b) => {
         b.style.transition = "";
-        b.style.width = `${b.dataset.targetW}%`;
+        b.style.width = `${b.dataset.targetW || 0}%`;
       });
     }
 
-    if (replayBtn) replayBtn.addEventListener("click", runRace);
-    window.__qbReplayRace = runRace;
+    function selectCompetitor(key, animate) {
+      const c = competitors[key] || competitors.dbeaver;
+      activeKey = key;
+      cmpBtns.forEach((b) => b.classList.toggle("active", b.dataset.cmp === key));
+
+      const titleEl = document.getElementById("cmp-title");
+      const subEl = document.getElementById("cmp-subtitle");
+      const noteEl = document.getElementById("cmp-note");
+      if (titleEl) titleEl.textContent = c.title;
+      if (subEl) subEl.textContent = c.subtitle;
+      if (noteEl) noteEl.innerHTML = c.noteHtml;
+
+      c.metrics.forEach((m, idx) => {
+        const n = idx + 1;
+        const lbl = document.getElementById(`cmp-m${n}-label`);
+        const diff = document.getElementById(`cmp-m${n}-diff`);
+        const qbBar = document.getElementById(`cmp-m${n}-qb-bar`);
+        const qbVal = document.getElementById(`cmp-m${n}-qb-val`);
+        const otWho = document.getElementById(`cmp-m${n}-other-who`);
+        const otBar = document.getElementById(`cmp-m${n}-other-bar`);
+        const otVal = document.getElementById(`cmp-m${n}-other-val`);
+        if (lbl) lbl.textContent = m.label;
+        if (diff) diff.textContent = m.diff;
+        if (qbVal) qbVal.textContent = m.qbVal;
+        if (otWho) otWho.textContent = c.who;
+        if (otVal) otVal.textContent = m.otherVal;
+        if (qbBar) qbBar.dataset.targetW = String(m.qbW);
+        if (otBar) otBar.dataset.targetW = String(m.otherW);
+      });
+
+      if (animate) animateBars();
+    }
+
+    cmpBtns.forEach((b) => b.addEventListener("click", () => selectCompetitor(b.dataset.cmp, true)));
+    if (replayBtn) replayBtn.addEventListener("click", animateBars);
+    window.__qbReplayRace = () => selectCompetitor(activeKey, true);
+
+    selectCompetitor("dbeaver", false);
 
     if ("IntersectionObserver" in window) {
       const io = new IntersectionObserver((entries) => {
         if (entries[0] && entries[0].isIntersecting) {
-          runRace();
+          animateBars();
           io.disconnect();
         }
       }, { threshold: 0.25 });
       io.observe(raceEl);
     } else {
-      runRace();
+      animateBars();
     }
   }
 
@@ -1761,7 +1847,7 @@ qrybase mcp ./local.sqlite`,
       { title: "Switch Workbench to Redis / Valkey", sub: "Try native RESP3 console & key TTLs", kbd: "Rd", run: () => { setDialect("redis"); document.getElementById("workbench")?.scrollIntoView({ behavior: "smooth" }); } },
       { title: "Switch Workbench to PostgreSQL", sub: "Try SQL syntax highlighting & inline cell edits", kbd: "Pg", run: () => { setDialect("postgres"); document.getElementById("workbench")?.scrollIntoView({ behavior: "smooth" }); } },
       { title: "Test Production Safe Mode Guard", sub: "Open staged transaction diff & biometric guard", kbd: "⌘S", run: () => { document.getElementById("workbench")?.scrollIntoView({ behavior: "smooth" }); if (window.__qbOpenSafeCommit) window.__qbOpenSafeCommit(); } },
-      { title: "Replay Native vs. Electron Speed Race", sub: "160ms cold start · 10.6 MB native binary", kbd: "⚡", run: () => { document.getElementById("bento-speed-race")?.scrollIntoView({ behavior: "smooth", block: "center" }); if (window.__qbReplayRace) setTimeout(window.__qbReplayRace, 260); } },
+      { title: "Compare vs. DBeaver, DataGrip, TablePlus & TablePro", sub: "Interactive native speed, RAM & feature breakdown", kbd: "⚡", run: () => { document.getElementById("bento-speed-race")?.scrollIntoView({ behavior: "smooth", block: "center" }); if (window.__qbReplayRace) setTimeout(window.__qbReplayRace, 260); } },
       { title: "Inspect Zero-Knowledge Suite qb1 E2EE", sub: "Toggle Local Plaintext vs. Server Ciphertext", kbd: "🔒", run: () => { document.getElementById("e2ee")?.scrollIntoView({ behavior: "smooth", block: "center" }); if (window.__qbSetE2eeView) window.__qbSetE2eeView("server"); } },
       { title: "Download QryBase (macOS / Windows / Linux)", sub: "Jump to signed v0.2.1 downloads & checksums", kbd: "↓", run: () => { const el = document.getElementById("downloads"); if (el) el.scrollIntoView({ behavior: "smooth" }); else window.location.href = "index.html#downloads"; } },
       { title: "Toggle Dark / Light Theme", sub: "Pure-neutral charcoal or pure-neutral light mode", kbd: "◐", run: () => { const next = document.documentElement.getAttribute("data-theme") === "light" ? "dark" : "light"; applyTheme(next); } },

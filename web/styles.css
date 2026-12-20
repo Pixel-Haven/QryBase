@@ -2264,23 +2264,37 @@ html[data-theme="light"] .qb-hero-scrim {
   line-height: 1.08;
   letter-spacing: -0.045em;
   color: var(--qb-text-strong);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.12em;
+}
+
+.hero-h1-row {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 0.24em;
+  line-height: 1.04;
 }
 
 .engine-cycle-btn {
   display: inline-flex;
   align-items: center;
-  gap: 9px;
-  padding: 2px 16px 4px 12px;
-  margin: 0 4px;
-  border-radius: 14px;
+  gap: 0.22em;
+  padding: 0.1em 0.34em 0.12em 0.2em;
+  margin: 0;
+  border-radius: 0.24em;
   border: 1px solid var(--cycle-border, rgba(30, 136, 229, 0.45));
   background: var(--cycle-bg, rgba(30, 136, 229, 0.14));
   color: var(--cycle-color, #60A5FA);
   font: inherit;
-  font-size: 0.9em;
+  font-size: 0.86em;
   font-weight: 800;
+  line-height: 1;
   letter-spacing: -0.04em;
-  vertical-align: baseline;
+  vertical-align: middle;
   cursor: pointer;
   transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.25s ease, background 0.25s ease, color 0.25s ease;
 }
@@ -2297,15 +2311,16 @@ html[data-theme="light"] .qb-hero-scrim {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 30px;
-  height: 30px;
-  border-radius: 8px;
+  width: 2.15em;
+  height: 2.15em;
+  border-radius: 0.55em;
   background: var(--cycle-solid, #1E88E5);
   color: #FFFFFF;
   font-family: var(--font-mono);
-  font-size: 13px;
+  font-size: 0.28em;
   font-weight: 800;
   letter-spacing: -0.02em;
+  line-height: 1;
   flex-shrink: 0;
 }
 
@@ -2603,11 +2618,30 @@ html[data-theme="light"] .qb-hero-scrim {
 
 .race-row {
   display: grid;
-  grid-template-columns: 76px 1fr 64px;
+  grid-template-columns: 80px 1fr 94px;
   align-items: center;
   gap: 10px;
   margin-bottom: 5px;
   font-size: 11.5px;
+}
+
+.race-note {
+  margin-top: 2px;
+  padding: 8px 11px;
+  border-radius: 8px;
+  border: 1px solid var(--qb-border);
+  background: var(--qb-canvas);
+  font-size: 11.5px;
+  color: var(--qb-muted);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.race-note strong {
+  color: var(--qb-text-strong);
 }
 
 .race-who {
@@ -3374,14 +3408,8 @@ html[data-theme="light"] .qb-hero-scrim {
   }
 
   .engine-cycle-btn {
-    padding: 2px 12px 3px 8px;
-    border-radius: 10px;
-  }
-
-  .engine-cycle-badge {
-    width: 24px;
-    height: 24px;
-    font-size: 11px;
+    padding: 0.1em 0.28em 0.12em 0.18em;
+    border-radius: 0.24em;
   }
 
   .import-flow-grid {

@@ -4,15 +4,15 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     Title="QryBase">
 
-    <!-- Exact 5-Zone TablePlus Spatial Layout (Pure Neutral Charcoal) -->
+    <!-- Unified Cross-Platform QryBase Workbench (1:1 Parity with macOS, Linux & Web — Pure Neutral Charcoal) -->
     <Grid x:Name="RootGrid" Background="{StaticResource QbDarkCanvasBrush}">
         <Grid.RowDefinitions>
-            <RowDefinition Height="40" />
+            <RowDefinition Height="42" />
             <RowDefinition Height="*" />
             <RowDefinition Height="32" />
         </Grid.RowDefinitions>
 
-        <!-- ZONE 1: Single-Row Toolbar + Wide Environment Banner -->
+        <!-- ZONE 1: Single-Row Unified Pill Toolbar + Left-Aligned Rounded Environment Banner -->
         <Grid Grid.Row="0" Background="{StaticResource QbDarkToolbarBrush}" BorderBrush="{StaticResource QbDarkBorderBrush}" BorderThickness="0,0,0,1" Padding="10,0">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="Auto" />
@@ -20,122 +20,270 @@
                 <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
 
-            <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                <Button Content="SQL" Click="OnNewSqlClick">
-                    <Button.KeyboardAccelerators>
-                        <KeyboardAccelerator Modifiers="Control" Key="E" />
-                    </Button.KeyboardAccelerators>
-                </Button>
-                <Button x:Name="DiscardButton" Content="Discard" Click="OnDiscardClick" IsEnabled="False" />
-                <Button x:Name="CommitButton" Content="Commit (0)" Click="OnCommitClick" IsEnabled="False">
-                    <Button.KeyboardAccelerators>
-                        <KeyboardAccelerator Modifiers="Control" Key="S" />
-                    </Button.KeyboardAccelerators>
-                </Button>
+            <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                <!-- Pill 1: Sidebar + Safe Mode Shield -->
+                <Border CornerRadius="14" Height="28" Padding="4,0" Background="{StaticResource QbDarkPanelBrush}" BorderBrush="{StaticResource QbDarkBorderBrush}" BorderThickness="1">
+                    <StackPanel Orientation="Horizontal" Spacing="2" VerticalAlignment="Center">
+                        <Button Content="◧" Click="OnToggleSidebarClick" Padding="7,2" FontSize="11.5" Background="{StaticResource QbTransparentBrush}" BorderThickness="0" ToolTipService.ToolTip="Toggle Left Sidebar" />
+                        <TextBlock Text="🛡" FontSize="11.5" Foreground="{StaticResource QbBrandEmeraldBrush}" VerticalAlignment="Center" Margin="4,0,6,0" ToolTipService.ToolTip="Safe Mode: ALERT" />
+                    </StackPanel>
+                </Border>
+
+                <!-- Pill 2: Staged Actions (Discard / Commit) -->
+                <Border CornerRadius="14" Height="28" Padding="4,0" Background="{StaticResource QbDarkPanelBrush}" BorderBrush="{StaticResource QbDarkBorderBrush}" BorderThickness="1">
+                    <StackPanel Orientation="Horizontal" Spacing="2" VerticalAlignment="Center">
+                        <Button x:Name="DiscardButton" Content="Discard" Click="OnDiscardClick" IsEnabled="False" Padding="8,2" FontSize="11" Background="{StaticResource QbTransparentBrush}" BorderThickness="0" />
+                        <Button x:Name="CommitButton" Content="Commit (0)" Click="OnCommitClick" IsEnabled="False" Padding="8,2" FontSize="11" Foreground="{StaticResource QbBrandEmeraldBrush}" Background="{StaticResource QbTransparentBrush}" BorderThickness="0">
+                            <Button.KeyboardAccelerators>
+                                <KeyboardAccelerator Modifiers="Control" Key="S" />
+                            </Button.KeyboardAccelerators>
+                        </Button>
+                    </StackPanel>
+                </Border>
+
+                <!-- Pill 3: SQL Tab -->
+                <Border CornerRadius="14" Height="28" Padding="4,0" Background="{StaticResource QbDarkPanelBrush}" BorderBrush="{StaticResource QbDarkBorderBrush}" BorderThickness="1">
+                    <Button Content="SQL" Click="OnNewSqlClick" Padding="8,2" FontSize="11" FontWeight="Bold" FontFamily="Cascadia Mono, Consolas" Background="{StaticResource QbTransparentBrush}" BorderThickness="0" ToolTipService.ToolTip="Focus SQL Query Tab (Ctrl+E)">
+                        <Button.KeyboardAccelerators>
+                            <KeyboardAccelerator Modifiers="Control" Key="E" />
+                        </Button.KeyboardAccelerators>
+                    </Button>
+                </Border>
             </StackPanel>
 
-            <Border Grid.Column="1" Margin="16,6" CornerRadius="6" Background="{StaticResource QbEnvLocalBannerBrush}" BorderBrush="{StaticResource QbEnvLocalAccentBrush}" BorderThickness="1">
+            <!-- Center Full-Width Left-Aligned Rounded Environment Banner -->
+            <Border Grid.Column="1" Margin="12,7" CornerRadius="9" Height="28" Padding="12,0" Background="{StaticResource QbEnvLocalBannerBrush}" BorderBrush="{StaticResource QbEnvLocalAccentBrush}" BorderThickness="1">
                 <TextBlock x:Name="EnvironmentBanner"
-                           Text="LOCAL | SQLite : QryBase Windows : main : users"
+                           Text="LOCAL  |  SQLite : QryBase Windows : main : users"
                            FontFamily="Cascadia Mono, Consolas"
-                           FontSize="12"
+                           FontSize="11.5"
                            Foreground="White"
-                           HorizontalAlignment="Center"
-                           VerticalAlignment="Center" />
+                           HorizontalAlignment="Left"
+                           VerticalAlignment="Center"
+                           TextTrimming="CharacterEllipsis" />
             </Border>
 
+            <!-- Right Pill: Inspector Toggle -->
             <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                <Button Content="Beautify (Ctrl+I)" Click="OnBeautifyClick">
-                    <Button.KeyboardAccelerators>
-                        <KeyboardAccelerator Modifiers="Control" Key="I" />
-                    </Button.KeyboardAccelerators>
-                </Button>
-                <Button Content="Run (Ctrl+Enter)" Click="OnRunQueryClick">
-                    <Button.KeyboardAccelerators>
-                        <KeyboardAccelerator Modifiers="Control" Key="Enter" />
-                    </Button.KeyboardAccelerators>
-                </Button>
+                <Border CornerRadius="14" Height="28" Padding="4,0" Background="{StaticResource QbDarkPanelBrush}" BorderBrush="{StaticResource QbDarkBorderBrush}" BorderThickness="1">
+                    <Button Content="◨" Click="OnToggleInspectorClick" Padding="7,2" FontSize="11.5" Background="{StaticResource QbTransparentBrush}" BorderThickness="0" ToolTipService.ToolTip="Toggle Right Inspector" />
+                </Border>
             </StackPanel>
         </Grid>
 
-        <!-- ZONES 2-5 -->
+        <!-- ZONES 2-4: Unified 3-Column Body (Sidebar | Center Tabs + SQL/Grid | Right Inspector) -->
         <Grid Grid.Row="1">
             <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="46" />
-                <ColumnDefinition Width="215" />
+                <ColumnDefinition x:Name="SidebarColumn" Width="220" />
                 <ColumnDefinition Width="*" />
-                <ColumnDefinition Width="215" />
+                <ColumnDefinition x:Name="InspectorColumn" Width="215" />
             </Grid.ColumnDefinitions>
 
-            <!-- ZONE 2: Vertical DB Rail -->
-            <StackPanel Grid.Column="0" Background="{StaticResource QbDarkRailBrush}" BorderBrush="{StaticResource QbDarkBorderBrush}" BorderThickness="0,0,1,0" Padding="4,10" Spacing="10">
-                <TextBlock Text="main" FontSize="10" Foreground="{StaticResource QbBrandEmeraldBrush}" HorizontalAlignment="Center" />
-            </StackPanel>
-
-            <!-- ZONE 3: Left Sidebar (Items | Queries | History) -->
-            <Grid Grid.Column="1" Background="{StaticResource QbDarkPanelBrush}" BorderBrush="{StaticResource QbDarkBorderBrush}" BorderThickness="0,0,1,0" Padding="8">
+            <!-- Left Sidebar (Items | Queries | History) -->
+            <Grid x:Name="SidebarPane" Grid.Column="0" Background="{StaticResource QbDarkPanelBrush}" BorderBrush="{StaticResource QbDarkBorderBrush}" BorderThickness="0,0,1,0">
                 <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="*" />
+                    <RowDefinition Height="28" />
                 </Grid.RowDefinitions>
-                <TextBlock Grid.Row="0" Text="Items | Queries | History" FontSize="12" Foreground="{StaticResource QbDarkTextBrush}" Margin="0,0,0,6" />
-                <TextBox x:Name="ItemSearchBox" Grid.Row="1" PlaceholderText="Search for item..." TextChanged="OnItemSearchChanged" Margin="0,0,0,8" />
-                <ListView x:Name="TablesList" Grid.Row="2" SelectionChanged="OnTableSelectionChanged" />
+
+                <StackPanel Grid.Row="0" Orientation="Horizontal" Spacing="4" Margin="8,8,8,6">
+                    <Border CornerRadius="6" Padding="8,3" Background="{StaticResource QbDarkHoverBrush}">
+                        <TextBlock Text="Items" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource QbDarkTextStrongBrush}" />
+                    </Border>
+                    <Border CornerRadius="6" Padding="8,3">
+                        <TextBlock Text="Queries" FontSize="11" Foreground="{StaticResource QbDarkMutedBrush}" />
+                    </Border>
+                    <Border CornerRadius="6" Padding="8,3">
+                        <TextBlock Text="History" FontSize="11" Foreground="{StaticResource QbDarkMutedBrush}" />
+                    </Border>
+                </StackPanel>
+
+                <TextBox x:Name="ItemSearchBox" Grid.Row="1" PlaceholderText="Search for item..." TextChanged="OnItemSearchChanged" Margin="8,0,8,8" CornerRadius="13" FontSize="11.5" />
+
+                <TextBlock Grid.Row="2" Text="▾ Tables" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource QbDarkMutedBrush}" Margin="10,0,8,4" />
+
+                <ListView x:Name="TablesList" Grid.Row="3" SelectionChanged="OnTableSelectionChanged" Padding="4,0" />
+
+                <Grid Grid.Row="4" BorderBrush="{StaticResource QbDarkBorderBrush}" BorderThickness="0,1,0,0" Padding="10,0">
+                    <TextBlock Text="+" FontSize="12" Foreground="{StaticResource QbDarkMutedBrush}" VerticalAlignment="Center" />
+                    <TextBlock x:Name="SidebarTableCount" Text="2 tables" FontFamily="Cascadia Mono, Consolas" FontSize="10.5" Foreground="{StaticResource QbDarkMutedBrush}" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                </Grid>
             </Grid>
 
-            <!-- ZONE 4: Center SQL / Data Grid Canvas -->
-            <Grid Grid.Column="2" Background="{StaticResource QbDarkCanvasBrush}" Padding="10">
+            <!-- Center Canvas: 34px Rounded Pill Tab Bar + SQL Editor (Line Gutter & Action Bar) + Results -->
+            <Grid Grid.Column="1" Background="{StaticResource QbDarkCanvasBrush}">
                 <Grid.RowDefinitions>
-                    <RowDefinition Height="2*" />
+                    <RowDefinition Height="34" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition x:Name="SqlTopRow" Height="2*" />
                     <RowDefinition Height="3*" />
                 </Grid.RowDefinitions>
-                <TextBox x:Name="SqlEditor"
-                         Grid.Row="0"
-                         AcceptsReturn="True"
-                         TextWrapping="NoWrap"
-                         ScrollViewer.HorizontalScrollBarVisibility="Auto"
-                         ScrollViewer.VerticalScrollBarVisibility="Auto"
-                         FontFamily="Cascadia Mono, Consolas"
-                         FontSize="12.5"
-                         Text="SELECT id, name, role, email, status FROM users ORDER BY id;" />
+
+                <!-- Unified 34px Rounded Pill Tab Bar (Active Tab Card + 2px Env-Accent Bottom Underline) -->
+                <Grid Grid.Row="0" Background="{StaticResource QbDarkToolbarBrush}" BorderBrush="{StaticResource QbDarkBorderBrush}" BorderThickness="0,0,0,1" Padding="8,0">
+                    <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                        <!-- SQL Query Tab -->
+                        <Border x:Name="SqlTabBorder" CornerRadius="7" Height="25" Background="{StaticResource QbDarkPanelBrush}" BorderBrush="{StaticResource QbDarkBorderBrush}" BorderThickness="1">
+                            <Grid>
+                                <Button x:Name="SqlTabButton" Click="OnSqlTabClick" Padding="10,0" Height="25" Background="{StaticResource QbTransparentBrush}" BorderThickness="0">
+                                    <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                        <TextBlock Text="&gt;_" FontFamily="Cascadia Mono, Consolas" FontSize="10.5" FontWeight="Bold" Foreground="{StaticResource QbBrandEmeraldBrush}" />
+                                        <TextBlock x:Name="SqlTabLabel" Text="SQL Query" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource QbDarkTextStrongBrush}" />
+                                    </StackPanel>
+                                </Button>
+                                <Border x:Name="SqlTabUnderline" Height="2" VerticalAlignment="Bottom" Background="{StaticResource QbBrandEmeraldBrush}" />
+                            </Grid>
+                        </Border>
+
+                        <!-- Active Table Tab -->
+                        <Border x:Name="TableTabBorder" CornerRadius="7" Height="25" Background="{StaticResource QbTransparentBrush}" BorderBrush="{StaticResource QbTransparentBrush}" BorderThickness="1">
+                            <Grid>
+                                <Button x:Name="TableTabButton" Click="OnTableTabClick" Padding="10,0" Height="25" Background="{StaticResource QbTransparentBrush}" BorderThickness="0">
+                                    <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                        <TextBlock Text="⊞" FontSize="10.5" Foreground="{StaticResource QbDarkMutedBrush}" />
+                                        <TextBlock x:Name="TableTabLabel" Text="users" FontSize="11.5" Foreground="{StaticResource QbDarkMutedBrush}" />
+                                    </StackPanel>
+                                </Button>
+                                <Border x:Name="TableTabUnderline" Height="2" VerticalAlignment="Bottom" Background="{StaticResource QbBrandEmeraldBrush}" Visibility="Collapsed" />
+                            </Grid>
+                        </Border>
+                    </StackPanel>
+                </Grid>
+
+                <!-- Subtle Violet Collapsible AI Hint Strip -->
+                <Border x:Name="AiHintBar" Grid.Row="1" Visibility="Collapsed" Background="{StaticResource QbAiBarBgBrush}" BorderBrush="{StaticResource QbAiBorderBrush}" BorderThickness="0,0,0,1" Padding="10,6">
+                    <TextBlock Text="✦ AI Assistant — Connect via qrybase MCP or press Beautify / Run Current (Safe Mode active)" FontFamily="Cascadia Mono, Consolas" FontSize="11" Foreground="{StaticResource QbDarkTextStrongBrush}" TextWrapping="Wrap" />
+                </Border>
+
+                <!-- SQL Editor with Line-Number Gutter + Middle Action Bar -->
+                <Grid x:Name="SqlTopPane" Grid.Row="2">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="*" />
+                        <RowDefinition Height="34" />
+                    </Grid.RowDefinitions>
+
+                    <Grid Grid.Row="0" Background="{StaticResource QbDarkCanvasBrush}">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="36" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+
+                        <Border Grid.Column="0" Background="{StaticResource QbDarkCanvasBrush}" BorderBrush="{StaticResource QbDarkBorderBrush}" BorderThickness="0,0,1,0" Padding="0,9,8,9">
+                            <TextBlock x:Name="SqlLineGutter"
+                                       Text="1"
+                                       FontFamily="Cascadia Mono, Consolas"
+                                       FontSize="11"
+                                       LineHeight="19"
+                                       Foreground="{StaticResource QbDarkMutedBrush}"
+                                       HorizontalAlignment="Right" />
+                        </Border>
+
+                        <TextBox x:Name="SqlEditor"
+                                 Grid.Column="1"
+                                 AcceptsReturn="True"
+                                 TextWrapping="NoWrap"
+                                 BorderThickness="0"
+                                 Background="{StaticResource QbDarkCanvasBrush}"
+                                 Foreground="{StaticResource QbDarkTextStrongBrush}"
+                                 ScrollViewer.HorizontalScrollBarVisibility="Auto"
+                                 ScrollViewer.VerticalScrollBarVisibility="Auto"
+                                 FontFamily="Cascadia Mono, Consolas"
+                                 FontSize="12.5"
+                                 Padding="10,8"
+                                 TextChanged="OnSqlEditorTextChanged"
+                                 Text="SELECT id, name, role, email, status FROM users ORDER BY id;" />
+                    </Grid>
+
+                    <!-- Middle SQL Action Bar matching Website & macOS -->
+                    <Grid Grid.Row="1" Background="{StaticResource QbDarkToolbarBrush}" BorderBrush="{StaticResource QbDarkBorderBrush}" BorderThickness="0,1,0,1" Padding="10,0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+
+                        <TextBlock Grid.Column="0" Text="Limit 500 · Safe Mode: ALERT" FontFamily="Cascadia Mono, Consolas" FontSize="11" Foreground="{StaticResource QbDarkMutedBrush}" VerticalAlignment="Center" />
+
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                            <Button Content="✦ AI" Click="OnToggleAiBarClick" Padding="9,3" FontSize="11.5" FontWeight="SemiBold" Background="{StaticResource QbAiBgBrush}" BorderBrush="{StaticResource QbAiBorderBrush}" Foreground="{StaticResource QbAiTextBrush}" CornerRadius="6" />
+                            <Button Content="Beautify Ctrl+I" Click="OnBeautifyClick" Padding="9,3" FontSize="11.5" Background="{StaticResource QbDarkPanelBrush}" BorderBrush="{StaticResource QbDarkBorderBrush}" CornerRadius="6">
+                                <Button.KeyboardAccelerators>
+                                    <KeyboardAccelerator Modifiers="Control" Key="I" />
+                                </Button.KeyboardAccelerators>
+                            </Button>
+                            <Button Content="Run Current Ctrl+Enter" Click="OnRunQueryClick" Padding="10,3" FontSize="11.5" FontWeight="Bold" Background="{StaticResource QbBrandEmeraldBrush}" BorderBrush="{StaticResource QbBrandEmeraldBrush}" Foreground="{StaticResource QbPrimaryTextBrush}" CornerRadius="6">
+                                <Button.KeyboardAccelerators>
+                                    <KeyboardAccelerator Modifiers="Control" Key="Enter" />
+                                </Button.KeyboardAccelerators>
+                            </Button>
+                        </StackPanel>
+                    </Grid>
+                </Grid>
+
+                <!-- Query & Table Results -->
                 <TextBox x:Name="ResultPreview"
-                         Grid.Row="1"
+                         Grid.Row="3"
                          IsReadOnly="True"
                          AcceptsReturn="True"
                          TextWrapping="NoWrap"
+                         BorderThickness="0"
+                         Background="{StaticResource QbDarkZebraBrush}"
+                         Foreground="{StaticResource QbDarkTextBrush}"
                          ScrollViewer.HorizontalScrollBarVisibility="Auto"
                          ScrollViewer.VerticalScrollBarVisibility="Auto"
                          FontFamily="Cascadia Mono, Consolas"
                          FontSize="12"
-                         Margin="0,8,0,0" />
+                         Padding="12,10" />
             </Grid>
 
-            <!-- ZONE 5: Right Inspector (Details | Assistant) -->
-            <StackPanel Grid.Column="3" Background="{StaticResource QbDarkPanelBrush}" BorderBrush="{StaticResource QbDarkBorderBrush}" BorderThickness="1,0,0,0" Padding="10" Spacing="8">
-                <TextBlock Text="Details | Assistant" FontSize="12" Foreground="{StaticResource QbDarkTextBrush}" />
-                <TextBlock x:Name="InspectorDetails"
-                           Text="Loading table metadata..."
-                           FontFamily="Cascadia Mono, Consolas"
-                           FontSize="11.5"
-                           Foreground="{StaticResource QbDarkMutedBrush}"
-                           TextWrapping="Wrap" />
+            <!-- Right Inspector (Details | Assistant pill header + bordered mono field boxes) -->
+            <StackPanel x:Name="InspectorPane" Grid.Column="2" Background="{StaticResource QbDarkPanelBrush}" BorderBrush="{StaticResource QbDarkBorderBrush}" BorderThickness="1,0,0,0" Padding="10" Spacing="6">
+                <StackPanel Orientation="Horizontal" Spacing="4" Margin="0,0,0,4">
+                    <Border CornerRadius="6" Padding="8,3" Background="{StaticResource QbDarkHoverBrush}">
+                        <TextBlock Text="Details" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource QbDarkTextStrongBrush}" />
+                    </Border>
+                    <Border CornerRadius="6" Padding="8,3">
+                        <TextBlock Text="Assistant" FontSize="11" Foreground="{StaticResource QbDarkMutedBrush}" />
+                    </Border>
+                </StackPanel>
+
+                <TextBlock Text="table" FontFamily="Cascadia Mono, Consolas" FontSize="10.5" Foreground="{StaticResource QbDarkMutedBrush}" />
+                <Border CornerRadius="5" Padding="7,5" Background="{StaticResource QbDarkCanvasBrush}" BorderBrush="{StaticResource QbDarkBorderBrush}" BorderThickness="1">
+                    <TextBlock x:Name="InspectorTableVal" Text="users" FontFamily="Cascadia Mono, Consolas" FontSize="11" Foreground="{StaticResource QbDarkTextStrongBrush}" TextTrimming="CharacterEllipsis" />
+                </Border>
+
+                <TextBlock Text="engine" FontFamily="Cascadia Mono, Consolas" FontSize="10.5" Foreground="{StaticResource QbDarkMutedBrush}" Margin="0,4,0,0" />
+                <Border CornerRadius="5" Padding="7,5" Background="{StaticResource QbDarkCanvasBrush}" BorderBrush="{StaticResource QbDarkBorderBrush}" BorderThickness="1">
+                    <TextBlock Text="SQLite (qrybase-core)" FontFamily="Cascadia Mono, Consolas" FontSize="11" Foreground="{StaticResource QbDarkTextBrush}" />
+                </Border>
+
+                <TextBlock Text="metadata" FontFamily="Cascadia Mono, Consolas" FontSize="10.5" Foreground="{StaticResource QbDarkMutedBrush}" Margin="0,4,0,0" />
+                <Border CornerRadius="5" Padding="7,5" Background="{StaticResource QbDarkCanvasBrush}" BorderBrush="{StaticResource QbDarkBorderBrush}" BorderThickness="1">
+                    <TextBlock x:Name="InspectorDetails"
+                               Text="Loading table metadata..."
+                               FontFamily="Cascadia Mono, Consolas"
+                               FontSize="11"
+                               Foreground="{StaticResource QbDarkMutedBrush}"
+                               TextWrapping="Wrap" />
+                </Border>
             </StackPanel>
         </Grid>
 
-        <!-- Bottom Footer Bar -->
+        <!-- Bottom Footer Bar ([ Data ] Structure Index + Row | Check Updates | Status) -->
         <Grid Grid.Row="2" Background="{StaticResource QbDarkRailBrush}" BorderBrush="{StaticResource QbDarkBorderBrush}" BorderThickness="0,1,0,0" Padding="10,0">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="*" />
             </Grid.ColumnDefinitions>
             <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                <Button Content="Data" Click="OnDataModeClick" Padding="8,2" FontSize="11" />
-                <Button Content="Structure" Click="OnStructureModeClick" Padding="8,2" FontSize="11" />
-                <Button Content="Index" Click="OnIndexModeClick" Padding="8,2" FontSize="11" />
-                <Button x:Name="AddRowButton" Content="+ Row" Click="OnStageInsertClick" Padding="8,2" FontSize="11" />
+                <Button x:Name="DataModeButton" Content="Data" Click="OnDataModeClick" Padding="8,2" FontSize="11" FontWeight="SemiBold" Background="{StaticResource QbBrandEmeraldBrush}" Foreground="{StaticResource QbPrimaryTextBrush}" BorderThickness="0" CornerRadius="5" />
+                <Button x:Name="StructureModeButton" Content="Structure" Click="OnStructureModeClick" Padding="8,2" FontSize="11" Background="{StaticResource QbTransparentBrush}" Foreground="{StaticResource QbDarkMutedBrush}" BorderThickness="0" CornerRadius="5" />
+                <Button x:Name="IndexModeButton" Content="Index" Click="OnIndexModeClick" Padding="8,2" FontSize="11" Background="{StaticResource QbTransparentBrush}" Foreground="{StaticResource QbDarkMutedBrush}" BorderThickness="0" CornerRadius="5" />
+                <Button x:Name="AddRowButton" Content="+ Row" Click="OnStageInsertClick" Padding="8,2" FontSize="11" Background="{StaticResource QbDarkPanelBrush}" BorderBrush="{StaticResource QbDarkBorderBrush}" CornerRadius="5" />
                 <ProgressRing x:Name="UpdateProgressRing" Width="13" Height="13" IsActive="False" Visibility="Collapsed" Margin="6,0,0,0" />
-                <Button x:Name="UpdateCheckButton" Content="Check Updates" Click="OnCheckUpdatesClick" Padding="8,2" FontSize="11" />
+                <Button x:Name="UpdateCheckButton" Content="Check Updates" Click="OnCheckUpdatesClick" Padding="8,2" FontSize="11" Background="{StaticResource QbDarkPanelBrush}" BorderBrush="{StaticResource QbDarkBorderBrush}" CornerRadius="5" />
             </StackPanel>
             <TextBlock x:Name="FooterStatus"
                        Grid.Column="1"

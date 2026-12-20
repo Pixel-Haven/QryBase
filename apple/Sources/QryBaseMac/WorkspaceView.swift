@@ -16,6 +16,94 @@ private struct TitlebarDragRegion: NSViewRepresentable {
     func updateNSView(_ nsView: DragView, context: Context) {}
 }
 
+/// Clean-room hover-aware rounded pill tab matching the unified QryBase workbench design.
+private struct WorkspaceTabPill: View {
+    let title: String
+    let isSqlTab: Bool
+    let isActive: Bool
+    let envAccent: Color
+    let theme: QryBaseTheme
+    let onSelect: () -> Void
+    let onClose: () -> Void
+    @State private var isHovered: Bool = false
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: isSqlTab ? "terminal" : "tablecells")
+                .font(.system(size: 10.5, weight: isActive ? .semibold : .regular))
+                .foregroundStyle(isActive ? envAccent : theme.muted.opacity(0.85))
+            Text(title)
+                .font(.system(size: 11.5, weight: isActive ? .semibold : .regular))
+                .foregroundStyle(isActive ? (theme.isDark ? Color.white : Color.black) : (isHovered ? theme.text : theme.muted))
+                .lineLimit(1)
+            Button(action: onClose) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 8.5, weight: .semibold))
+                    .foregroundStyle(isActive ? theme.text.opacity(0.65) : theme.muted.opacity(isHovered ? 0.85 : 0.55))
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 10)
+        .frame(height: 25)
+        .background(
+            isActive
+                ? (theme.isDark ? theme.panel : Color.white)
+                : (isHovered ? theme.hover : Color.clear)
+        )
+        .overlay(alignment: .bottom) {
+            if isActive {
+                Rectangle()
+                    .fill(envAccent)
+                    .frame(height: 2)
+            }
+        }
+        .overlay(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .stroke(isActive ? theme.border : Color.clear, lineWidth: 1)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+        .contentShape(Rectangle())
+        .onHover { hovering in isHovered = hovering }
+        .onTapGesture(perform: onSelect)
+    }
+}
+
+/// Emerald primary button style for `Run Current ⌘↩` matching the unified workbench design.
+private struct PrimaryEmeraldButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 11.5, weight: .semibold))
+            .foregroundStyle(Color(hex: 0x0D0D0D))
+            .padding(.horizontal, 10)
+            .frame(height: 24)
+            .background(QryBasePalette.brandEmerald.opacity(configuration.isPressed ? 0.82 : 1.0))
+            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+    }
+}
+
+/// Subtle violet button style for `✦ AI ⌘⇧K` matching the unified workbench design.
+private struct VioletAiButtonStyle: ButtonStyle {
+    let isDark: Bool
+    let isActive: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        let fg = isDark ? Color(hex: 0xDDD6FE) : Color(hex: 0x5B21B6)
+        let bgAlpha: Double = configuration.isPressed ? 0.28 : (isActive ? 0.22 : (isDark ? 0.14 : 0.09))
+        let borderAlpha: Double = isActive ? 0.8 : (isDark ? 0.45 : 0.35)
+        configuration.label
+            .font(.system(size: 11.5, weight: .semibold))
+            .foregroundStyle(fg)
+            .padding(.horizontal, 9)
+            .frame(height: 24)
+            .background(Color(hex: 0xA78BFA).opacity(bgAlpha))
+            .overlay(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .stroke(Color(hex: 0xA78BFA).opacity(borderAlpha), lineWidth: 1)
+            )
+            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+    }
+}
+
 /// Clean-room PixelHaven Concept B stacked-layers isometric emblem for the calm empty workspace canvas.
 private struct EmptyCanvasEmblem: View {
     let color: Color
@@ -709,6 +797,12 @@ struct WorkspaceView: View {
                             .lineLimit(1)
 
                         Spacer()
+
+                        if !tbl.columns.isEmpty {
+                            Text("\(tbl.columns.count)")
+                                .font(.system(size: 10, design: .monospaced))
+                                .foregroundStyle(isSelected ? Color.white.opacity(0.85) : t.muted)
+                        }
                     }
                     .padding(.horizontal, 8)
                     .frame(height: 25)
@@ -829,58 +923,23 @@ struct WorkspaceView: View {
                                     if case .sqlEditor = tab.kind { return true }
                                     return false
                                 }()
-                                HStack(spacing: 6) {
-                                    Image(systemName: isSqlTab ? "terminal" : "tablecells")
-                                        .font(.system(size: 10, weight: active ? .semibold : .regular))
-                                        .foregroundStyle(active ? env.accent : t.muted.opacity(0.8))
-                                    Text(tab.title)
-                                        .font(.system(size: 11.5, weight: active ? .semibold : .regular))
-                                        .foregroundStyle(active ? (t.isDark ? Color.white : Color.black) : t.muted)
-                                        .lineLimit(1)
-                                    Button {
-                                        state.closeTab(tab.id)
-                                    } label: {
-                                        Image(systemName: "xmark")
-                                            .font(.system(size: 8.5, weight: .semibold))
-                                            .foregroundStyle(active ? t.text.opacity(0.8) : t.muted.opacity(0.75))
-                                    }
-                                    .buttonStyle(.plain)
-                                }
-                                .padding(.horizontal, 10)
-                                .frame(height: 25)
-                                .background(
-                                    active
-                                        ? (t.isDark ? Color(hex: 0x333333) : Color.white)
-                                        : Color.clear
+                                WorkspaceTabPill(
+                                    title: tab.title,
+                                    isSqlTab: isSqlTab,
+                                    isActive: active,
+                                    envAccent: env.accent,
+                                    theme: t,
+                                    onSelect: {
+                                        NSApp.keyWindow?.makeFirstResponder(nil)
+                                        if case .tableData(let sc, let tbl) = tab.kind {
+                                            Task { await state.openTableTabAsync(tbl, schema: sc) }
+                                        } else {
+                                            state.activeTabID = tab.id
+                                        }
+                                    },
+                                    onClose: { state.closeTab(tab.id) }
                                 )
-                                .overlay(alignment: .bottom) {
-                                    if active {
-                                        Rectangle()
-                                            .fill(env.accent)
-                                            .frame(height: 2)
-                                            .padding(.horizontal, 6)
-                                    }
-                                }
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                        .stroke(
-                                            active
-                                                ? (t.isDark ? Color(hex: 0x4C4C4C) : Color(hex: 0xC6C6C6))
-                                                : t.border.opacity(0.45),
-                                            lineWidth: 1
-                                        )
-                                )
-                                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-                                .contentShape(Rectangle())
                                 .id(tab.id)
-                                .onTapGesture {
-                                    NSApp.keyWindow?.makeFirstResponder(nil)
-                                    if case .tableData(let sc, let tbl) = tab.kind {
-                                        Task { await state.openTableTabAsync(tbl, schema: sc) }
-                                    } else {
-                                        state.activeTabID = tab.id
-                                    }
-                                }
                             }
                             Spacer()
                         }
@@ -1420,11 +1479,11 @@ struct WorkspaceView: View {
                     HStack(spacing: 4) {
                         Image(systemName: "sparkles")
                             .font(.system(size: 10.5))
-                            .foregroundStyle(state.showInlineAiBar ? QryBasePalette.brandEmerald : t.muted)
+                            .foregroundStyle(t.isDark ? Color(hex: 0xC084FC) : Color(hex: 0x6D28D9))
                         Text("AI ⌘⇧K")
                     }
                 }
-                .buttonStyle(NeutralOutlineButtonStyle(theme: t))
+                .buttonStyle(VioletAiButtonStyle(isDark: t.isDark, isActive: state.showInlineAiBar))
                 .help("Generate or edit selected SQL with AI (⌘⇧K)")
 
                 Button("Beautify ⌘I") { state.beautifyCurrentSQL() }
@@ -1432,7 +1491,7 @@ struct WorkspaceView: View {
                 Button("Run Current ⌘↩") {
                     Task { await state.runFirstStatementSQLAsync() }
                 }
-                .buttonStyle(NeutralOutlineButtonStyle(theme: t))
+                .buttonStyle(PrimaryEmeraldButtonStyle())
                 .disabled(state.isBusy)
                 Button("Run All ⇧⌘↩") {
                     Task { await state.runCurrentSQLAsync() }
@@ -1463,7 +1522,7 @@ struct WorkspaceView: View {
             HStack(spacing: 7) {
                 Image(systemName: "sparkles")
                     .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(QryBasePalette.brandEmerald)
+                    .foregroundStyle(t.isDark ? Color(hex: 0xC084FC) : Color(hex: 0x6D28D9))
 
                 if hasSelection, let lines = selLines {
                     Button {
@@ -1567,7 +1626,11 @@ struct WorkspaceView: View {
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
-            .background(t.toolbar)
+            .background(Color(hex: 0xA78BFA).opacity(t.isDark ? 0.08 : 0.06))
+            .overlay(
+                Rectangle().fill(Color(hex: 0xA78BFA).opacity(t.isDark ? 0.28 : 0.22)).frame(height: 1),
+                alignment: .bottom
+            )
 
             if !state.inlineAiError.isEmpty {
                 HStack(spacing: 8) {

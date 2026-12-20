@@ -1,4 +1,4 @@
-/* QryBase Pure-Neutral Charcoal Theme (GTK 4 / libadwaita) — ZERO blue-grey! */
+/* QryBase Pure-Neutral Charcoal Theme (GTK 4 / libadwaita) — 1:1 Unified Cross-Platform Workbench */
 
 window,
 .qb-canvas {
@@ -12,16 +12,152 @@ window,
   color: #8E8E8E;
 }
 
-.qb-toolbar,
-.qb-sql-divider {
+.qb-toolbar {
   background-color: #1D1D1D;
   border-bottom: 1px solid #333333;
   padding: 6px 10px;
 }
 
+.qb-pill {
+  background-color: #222222;
+  border: 1px solid #333333;
+  border-radius: 999px;
+  padding: 2px 4px;
+}
+
+.qb-pill button {
+  background-color: transparent;
+  color: #E5E5E5;
+  border: 0;
+  border-radius: 999px;
+  padding: 2px 8px;
+  min-height: 22px;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.qb-pill button:hover {
+  background-color: #2A2A2A;
+}
+
+.qb-pill button.qb-accent-local {
+  color: #22C55E;
+}
+
+/* Rounded Pill Tab Bar (34px) matching macOS, Windows & Web */
+.qb-tabbar {
+  background-color: #1D1D1D;
+  border-bottom: 1px solid #333333;
+  padding: 4px 10px;
+}
+
+.qb-tab {
+  background-color: transparent;
+  color: #8E8E8E;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  padding: 3px 10px;
+  min-height: 25px;
+  font-size: 11.5px;
+  font-weight: 500;
+}
+
+.qb-tab:hover {
+  background-color: #2A2A2A;
+  color: #E5E5E5;
+}
+
+.qb-tab.qb-tab-active {
+  background-color: #222222;
+  color: #F5F5F5;
+  font-weight: 600;
+  border: 1px solid #333333;
+  border-bottom: 2px solid #22C55E;
+}
+
+/* SQL Middle Action Bar + Violet AI Accent + Emerald Run Primary */
+.qb-sql-bar {
+  background-color: #1D1D1D;
+  border-top: 1px solid #333333;
+  border-bottom: 1px solid #333333;
+  padding: 5px 10px;
+}
+
+.qb-ai-bar {
+  background-color: rgba(167, 139, 250, 0.08);
+  border-bottom: 1px solid rgba(167, 139, 250, 0.28);
+  padding: 6px 10px;
+  color: #E5E5E5;
+  font-size: 11.5px;
+}
+
+.qb-btn-ai {
+  background-color: rgba(167, 139, 250, 0.14);
+  color: #DDD6FE;
+  border: 1px solid rgba(167, 139, 250, 0.45);
+  border-radius: 6px;
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 3px 9px;
+}
+
+.qb-btn-ai:hover {
+  background-color: rgba(167, 139, 250, 0.24);
+}
+
+.qb-btn-primary {
+  background-color: #22C55E;
+  color: #0D0D0D;
+  border: 1px solid #22C55E;
+  border-radius: 6px;
+  font-size: 11.5px;
+  font-weight: 700;
+  padding: 3px 10px;
+}
+
+.qb-btn-primary:hover {
+  background-color: #4ADE80;
+}
+
+.qb-btn-neutral {
+  background-color: #222222;
+  color: #E5E5E5;
+  border: 1px solid #333333;
+  border-radius: 6px;
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 3px 9px;
+}
+
+.qb-btn-neutral:hover {
+  background-color: #2A2A2A;
+  border-color: #444444;
+}
+
 .qb-footer {
   border-top: 1px solid #333333;
   padding: 4px 10px;
+}
+
+.qb-footer button {
+  background-color: transparent;
+  color: #8E8E8E;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  padding: 2px 8px;
+  min-height: 22px;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.qb-footer button:hover {
+  background-color: #2A2A2A;
+  color: #E5E5E5;
+}
+
+.qb-footer button.qb-mode-active {
+  background-color: #22C55E;
+  color: #0D0D0D;
 }
 
 .qb-panel {
@@ -33,6 +169,52 @@ window,
   background-color: #222222;
   border-left: 1px solid #333333;
   color: #E5E5E5;
+  padding: 10px;
+}
+
+.qb-seg-tab {
+  color: #8E8E8E;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 3px 8px;
+  border-radius: 6px;
+}
+
+.qb-seg-tab-active {
+  background-color: #2A2A2A;
+  color: #F5F5F5;
+}
+
+.qb-section-lbl {
+  color: #8E8E8E;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 4px 10px 2px;
+}
+
+.qb-sidebar-footer {
+  border-top: 1px solid #333333;
+  padding: 5px 10px;
+  color: #8E8E8E;
+  font-family: monospace;
+  font-size: 10.5px;
+}
+
+.qb-field-label {
+  color: #8E8E8E;
+  font-family: monospace;
+  font-size: 10.5px;
+  margin-top: 6px;
+}
+
+.qb-field-val {
+  background-color: #1E1E1E;
+  border: 1px solid #333333;
+  border-radius: 5px;
+  padding: 5px 8px;
+  font-family: monospace;
+  font-size: 11px;
+  color: #E5E5E5;
 }
 
 list.qb-table-list {
@@ -43,18 +225,28 @@ list.qb-table-list {
 list.qb-table-list row {
   background-color: transparent;
   color: #E5E5E5;
-  padding: 6px 10px;
-  border-radius: 5px;
+  padding: 5px 8px;
+  border-radius: 6px;
   margin: 1px 6px;
 }
 
 list.qb-table-list row:hover {
-  background-color: #2B2B2B;
+  background-color: #2A2A2A;
 }
 
 list.qb-table-list row:selected {
   background-color: #22C55E;
-  color: #FFFFFF;
+  color: #0D0D0D;
+  font-weight: 600;
+}
+
+.qb-sql-gutter {
+  background-color: #1E1E1E;
+  color: #6E6E6E;
+  border-right: 1px solid #333333;
+  font-family: monospace;
+  font-size: 11px;
+  padding: 10px 8px 10px 6px;
 }
 
 textview.qb-editor,
@@ -62,7 +254,7 @@ textview.qb-editor text {
   background-color: #1E1E1E;
   color: #E5E5E5;
   font-family: monospace;
-  font-size: 13px;
+  font-size: 12.5px;
 }
 
 textview.qb-results,
@@ -75,23 +267,10 @@ textview.qb-results text {
 
 entry,
 searchentry {
-  background-color: #1A1A1A;
+  background-color: #1E1E1E;
   color: #E5E5E5;
   border: 1px solid #333333;
-  border-radius: 6px;
-}
-
-.qb-toolbar button,
-.qb-footer button {
-  background-color: #2B2B2B;
-  color: #E5E5E5;
-  border: 1px solid #3A3A3A;
-  border-radius: 6px;
-}
-
-.qb-toolbar button:hover,
-.qb-footer button:hover {
-  background-color: #353535;
+  border-radius: 999px;
 }
 
 paned > separator {
@@ -103,43 +282,34 @@ paned > separator {
 .qb-env-banner-prod {
   background-color: #7A0909;
   border: 1px solid #B91C1C;
-  border-radius: 6px;
+  border-radius: 9px;
   color: #FFFFFF;
   font-family: monospace;
-  font-size: 12px;
-  padding: 4px 12px;
+  font-size: 11.5px;
+  font-weight: 500;
+  padding: 5px 12px;
 }
 
 .qb-env-banner-stg {
   background-color: #78350F;
   border: 1px solid #B45309;
-  border-radius: 6px;
+  border-radius: 9px;
   color: #FFFFFF;
   font-family: monospace;
-  font-size: 12px;
-  padding: 4px 12px;
+  font-size: 11.5px;
+  font-weight: 500;
+  padding: 5px 12px;
 }
 
 .qb-env-banner-local {
   background-color: #134E2A;
   border: 1px solid #22C55E;
-  border-radius: 6px;
+  border-radius: 9px;
   color: #FFFFFF;
   font-family: monospace;
-  font-size: 12px;
-  padding: 4px 12px;
-}
-
-.qb-table-active-prod {
-  background-color: #E5484D;
-  color: #FFFFFF;
-  border-radius: 5px;
-}
-
-.qb-table-active-local {
-  background-color: #22C55E;
-  color: #FFFFFF;
-  border-radius: 5px;
+  font-size: 11.5px;
+  font-weight: 500;
+  padding: 5px 12px;
 }
 
 .qb-grid-row-even {

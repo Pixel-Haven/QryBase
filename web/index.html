@@ -8,7 +8,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Manrope:wght@500;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/styles.css?v=17">
+  <link rel="stylesheet" href="/styles.css?v=18">
 </head>
 <body>
   <header class="topbar">
@@ -65,17 +65,19 @@
         </div>
 
         <h1>
-          Query
-          <button id="hero-engine-cycle" class="engine-cycle-btn" type="button" title="Click to switch engine">
-            <span id="hero-engine-badge" class="engine-cycle-badge">Pg</span>
-            <span id="hero-engine-name">PostgreSQL</span>
-          </button>
-          <br>at native speed.
+          <span class="hero-h1-row">
+            <span>Query</span>
+            <button id="hero-engine-cycle" class="engine-cycle-btn" type="button" title="Click to switch engine">
+              <span id="hero-engine-badge" class="engine-cycle-badge">Pg</span>
+              <span id="hero-engine-name">PostgreSQL</span>
+            </button>
+          </span>
+          <span>at native speed.</span>
         </h1>
 
         <p class="qb-hero-sub">
           One ultra-fast native workbench for SQL, Redis, and Apache Kafka.
-          Zero Electron bloat, staged production edits with Safe Mode, and EXPLAIN-verified AI built right in.
+          No heavy JVM overhead, no 2-tab paywalls, staged production edits with Safe Mode, and EXPLAIN-verified AI built right in.
         </p>
 
         <div class="qb-hero-actions">
@@ -333,66 +335,79 @@ COMMIT;</pre>
       </div>
 
       <div class="bento-grid">
-        <!-- BENTO 1: LIVE SPEED RACE -->
+        <!-- BENTO 1: LIVE DATABASE CLIENT COMPARISON (DBeaver, DataGrip, TablePlus, TablePro) -->
         <div id="bento-speed-race" class="bento-tile bento-span-7 reveal">
           <div class="bento-head">
             <div>
-              <h3>Native Rust vs. Electron bloat</h3>
-              <p>Real native UI shells (AppKit/SwiftUI, GTK 4, WinUI 3) over a single compiled Rust engine.</p>
+              <h3 id="cmp-title">QryBase vs. DBeaver</h3>
+              <p id="cmp-subtitle">Native Rust + OS shells compared against JVM heavyweights and fellow native clients.</p>
             </div>
-            <button id="replay-speed-race" class="btn btn-sm" type="button">Replay Race ↻</button>
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+              <div class="seg-group" role="tablist" aria-label="Compare against">
+                <button class="seg-btn active" type="button" data-cmp="dbeaver">DBeaver</button>
+                <button class="seg-btn" type="button" data-cmp="datagrip">DataGrip</button>
+                <button class="seg-btn" type="button" data-cmp="tableplus">TablePlus</button>
+                <button class="seg-btn" type="button" data-cmp="tablepro">TablePro</button>
+              </div>
+              <button id="replay-speed-race" class="btn btn-sm" type="button" title="Replay animation">↻</button>
+            </div>
           </div>
 
           <div class="race-list">
             <div>
               <div class="race-metric-label">
-                <span>Cold Launch Time</span>
-                <span class="race-metric-diff mono">15× faster</span>
+                <span id="cmp-m1-label">Cold Launch Time</span>
+                <span id="cmp-m1-diff" class="race-metric-diff mono">17× faster</span>
               </div>
               <div class="race-row">
                 <span class="race-who qb">QryBase</span>
-                <div class="race-track"><div class="race-fill qb" data-target-w="11"></div></div>
-                <span class="race-val qb mono">160 ms</span>
+                <div class="race-track"><div id="cmp-m1-qb-bar" class="race-fill qb" data-target-w="10"></div></div>
+                <span id="cmp-m1-qb-val" class="race-val qb mono">160 ms</span>
               </div>
               <div class="race-row">
-                <span class="race-who">Electron</span>
-                <div class="race-track"><div class="race-fill other" data-target-w="96"></div></div>
-                <span class="race-val mono">2,400 ms</span>
+                <span id="cmp-m1-other-who" class="race-who">DBeaver</span>
+                <div class="race-track"><div id="cmp-m1-other-bar" class="race-fill other" data-target-w="92"></div></div>
+                <span id="cmp-m1-other-val" class="race-val mono">~2,800 ms</span>
               </div>
             </div>
 
             <div>
               <div class="race-metric-label">
-                <span>Idle Memory Footprint</span>
-                <span class="race-metric-diff mono">16× lighter</span>
+                <span id="cmp-m2-label">Idle Memory Footprint</span>
+                <span id="cmp-m2-diff" class="race-metric-diff mono">12× lighter</span>
               </div>
               <div class="race-row">
                 <span class="race-who qb">QryBase</span>
-                <div class="race-track"><div class="race-fill qb" data-target-w="9"></div></div>
-                <span class="race-val qb mono">38 MB</span>
+                <div class="race-track"><div id="cmp-m2-qb-bar" class="race-fill qb" data-target-w="10"></div></div>
+                <span id="cmp-m2-qb-val" class="race-val qb mono">38 MB</span>
               </div>
               <div class="race-row">
-                <span class="race-who">Electron</span>
-                <div class="race-track"><div class="race-fill other" data-target-w="94"></div></div>
-                <span class="race-val mono">640 MB</span>
+                <span id="cmp-m2-other-who" class="race-who">DBeaver</span>
+                <div class="race-track"><div id="cmp-m2-other-bar" class="race-fill other" data-target-w="90"></div></div>
+                <span id="cmp-m2-other-val" class="race-val mono">~480 MB</span>
               </div>
             </div>
 
             <div>
               <div class="race-metric-label">
-                <span>Installer Size (macOS)</span>
-                <span class="race-metric-diff mono">17× smaller</span>
+                <span id="cmp-m3-label">macOS Installer Size</span>
+                <span id="cmp-m3-diff" class="race-metric-diff mono">15× smaller</span>
               </div>
               <div class="race-row">
                 <span class="race-who qb">QryBase</span>
-                <div class="race-track"><div class="race-fill qb" data-target-w="8"></div></div>
-                <span class="race-val qb mono">10.6 MB</span>
+                <div class="race-track"><div id="cmp-m3-qb-bar" class="race-fill qb" data-target-w="8"></div></div>
+                <span id="cmp-m3-qb-val" class="race-val qb mono">10.6 MB</span>
               </div>
               <div class="race-row">
-                <span class="race-who">Electron</span>
-                <div class="race-track"><div class="race-fill other" data-target-w="92"></div></div>
-                <span class="race-val mono">185 MB</span>
+                <span id="cmp-m3-other-who" class="race-who">DBeaver</span>
+                <div class="race-track"><div id="cmp-m3-other-bar" class="race-fill other" data-target-w="88"></div></div>
+                <span id="cmp-m3-other-val" class="race-val mono">~165 MB</span>
               </div>
+            </div>
+
+            <div id="cmp-note" class="race-note">
+              <span><strong>Native Rust vs. Eclipse JVM:</strong> instant startup with zero Java heap tuning required.</span>
+              <span class="mono" style="color:var(--qb-emerald);">Apache-2.0 Free</span>
             </div>
           </div>
         </div>
@@ -887,6 +902,6 @@ docker compose up -d --build --wait</pre>
     </div>
   </div>
 
-  <script src="/site.js?v=17"></script>
+  <script src="/site.js?v=18"></script>
 </body>
 </html>

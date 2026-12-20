@@ -180,51 +180,94 @@ fn build_workspace_window(app: &adw::Application, open_dialogs: Rc<Cell<u32>>) {
 
     let root = GtkBox::new(Orientation::Vertical, 0);
 
-    // ZONE 1: Single-row 40px Toolbar with Full-Width Environment Banner
+    // ZONE 1: Single-row 42px Unified Pill Toolbar + Left-Aligned Rounded Environment Banner
     let toolbar = GtkBox::new(Orientation::Horizontal, 8);
     toolbar.add_css_class("qb-toolbar");
 
-    let sql_btn = Button::with_label("SQL");
+    // Pill 1: Sidebar Toggle + Safe Mode Shield
+    let pill_left = GtkBox::new(Orientation::Horizontal, 2);
+    pill_left.add_css_class("qb-pill");
+    let sidebar_toggle_btn = Button::with_label("◧");
+    sidebar_toggle_btn.set_tooltip_text(Some("Toggle Left Sidebar"));
+    let shield_btn = Button::with_label("🛡");
+    shield_btn.add_css_class("qb-accent-local");
+    shield_btn.set_tooltip_text(Some("Safe Mode: ALERT"));
+    pill_left.append(&sidebar_toggle_btn);
+    pill_left.append(&shield_btn);
+
+    // Pill 2: Staged Actions (Discard / Commit)
+    let pill_stage = GtkBox::new(Orientation::Horizontal, 2);
+    pill_stage.add_css_class("qb-pill");
     let discard_btn = Button::with_label("Discard");
     let commit_btn = Button::with_label("Commit (0)");
+    commit_btn.add_css_class("qb-accent-local");
     discard_btn.set_sensitive(false);
     commit_btn.set_sensitive(false);
-    let beautify_btn = Button::with_label("Beautify Ctrl+I");
-    let run_btn = Button::with_label("Run Ctrl+Enter");
-    let banner = Label::new(Some("LOCAL | SQLite : QryBase Linux : main : users"));
+    pill_stage.append(&discard_btn);
+    pill_stage.append(&commit_btn);
+
+    // Pill 3: SQL Tab Trigger
+    let pill_sql = GtkBox::new(Orientation::Horizontal, 2);
+    pill_sql.add_css_class("qb-pill");
+    let sql_btn = Button::with_label("SQL");
+    sql_btn.set_tooltip_text(Some("Focus SQL Query Tab (Ctrl+E)"));
+    pill_sql.append(&sql_btn);
+
+    let banner = Label::new(Some("LOCAL  |  SQLite : QryBase Linux : main : users"));
     banner.add_css_class("qb-env-banner-local");
+    banner.set_xalign(0.0);
     banner.set_hexpand(true);
 
-    toolbar.append(&sql_btn);
-    toolbar.append(&discard_btn);
-    toolbar.append(&commit_btn);
+    // Pill 4: Right Inspector Toggle
+    let pill_right = GtkBox::new(Orientation::Horizontal, 2);
+    pill_right.add_css_class("qb-pill");
+    let inspector_toggle_btn = Button::with_label("◨");
+    inspector_toggle_btn.set_tooltip_text(Some("Toggle Right Inspector"));
+    pill_right.append(&inspector_toggle_btn);
+
+    toolbar.append(&pill_left);
+    toolbar.append(&pill_stage);
+    toolbar.append(&pill_sql);
     toolbar.append(&banner);
-    toolbar.append(&beautify_btn);
-    toolbar.append(&run_btn);
+    toolbar.append(&pill_right);
     root.append(&toolbar);
 
-    // ZONES 2–5 horizontal body
+    // ZONES 2–4 horizontal body (matching macOS, Windows & Web 3-column layout)
     let body = GtkBox::new(Orientation::Horizontal, 0);
     body.set_vexpand(true);
 
-    // ZONE 2: Far-left 46px vertical DB rail
-    let rail = GtkBox::new(Orientation::Vertical, 10);
-    rail.add_css_class("qb-rail");
-    rail.set_width_request(46);
-    rail.set_margin_top(8);
-    rail.append(&Label::new(Some("main")));
-    body.append(&rail);
-
-    // ZONE 3: Left Object Sidebar (Items | Queries | History)
-    let sidebar = GtkBox::new(Orientation::Vertical, 6);
+    // Left Object Sidebar (Items | Queries | History)
+    let sidebar = GtkBox::new(Orientation::Vertical, 4);
     sidebar.add_css_class("qb-panel");
-    sidebar.set_width_request(220);
+    sidebar.set_width_request(218);
+
+    let side_tabs = GtkBox::new(Orientation::Horizontal, 4);
+    side_tabs.set_margin_top(8);
+    side_tabs.set_margin_start(8);
+    side_tabs.set_margin_end(8);
+    let side_items_lbl = Label::new(Some("Items"));
+    side_items_lbl.add_css_class("qb-seg-tab");
+    side_items_lbl.add_css_class("qb-seg-tab-active");
+    let side_queries_lbl = Label::new(Some("Queries"));
+    side_queries_lbl.add_css_class("qb-seg-tab");
+    let side_history_lbl = Label::new(Some("History"));
+    side_history_lbl.add_css_class("qb-seg-tab");
+    side_tabs.append(&side_items_lbl);
+    side_tabs.append(&side_queries_lbl);
+    side_tabs.append(&side_history_lbl);
+    sidebar.append(&side_tabs);
+
     let search = SearchEntry::new();
     search.set_placeholder_text(Some("Search for item..."));
     search.set_margin_start(8);
     search.set_margin_end(8);
-    search.set_margin_top(8);
+    search.set_margin_top(4);
     sidebar.append(&search);
+
+    let tables_hdr = Label::new(Some("▾ Tables"));
+    tables_hdr.add_css_class("qb-section-lbl");
+    tables_hdr.set_xalign(0.0);
+    sidebar.append(&tables_hdr);
 
     let tables_list = ListBox::new();
     tables_list.add_css_class("qb-table-list");
@@ -236,11 +279,53 @@ fn build_workspace_window(app: &adw::Application, open_dialogs: Rc<Cell<u32>>) {
     let rebuilding_sidebar = Rc::new(Cell::new(false));
     sidebar.append(&tables_scroll);
 
-    // ZONE 4: Center SQL Editor + Tabular Result Canvas
+    let sidebar_footer = GtkBox::new(Orientation::Horizontal, 6);
+    sidebar_footer.add_css_class("qb-sidebar-footer");
+    let sidebar_plus = Label::new(Some("+"));
+    let sidebar_count_lbl = Label::new(Some("2 tables"));
+    sidebar_count_lbl.set_hexpand(true);
+    sidebar_count_lbl.set_xalign(1.0);
+    sidebar_footer.append(&sidebar_plus);
+    sidebar_footer.append(&sidebar_count_lbl);
+    sidebar.append(&sidebar_footer);
+
+    // Center Canvas: Rounded Pill Tab Bar + SQL Editor (with Line Gutter & Action Bar) + Results
     let center_box = GtkBox::new(Orientation::Vertical, 0);
     center_box.add_css_class("qb-canvas");
     center_box.set_hexpand(true);
     center_box.set_vexpand(true);
+
+    // Unified 34px Rounded Pill Tab Bar matching macOS, Windows & Website
+    let tabbar = GtkBox::new(Orientation::Horizontal, 6);
+    tabbar.add_css_class("qb-tabbar");
+    let sql_tab_btn = Button::with_label(">_ SQL Query");
+    sql_tab_btn.add_css_class("qb-tab");
+    sql_tab_btn.add_css_class("qb-tab-active");
+    let table_tab_btn = Button::with_label("⊞ users");
+    table_tab_btn.add_css_class("qb-tab");
+    tabbar.append(&sql_tab_btn);
+    tabbar.append(&table_tab_btn);
+    center_box.append(&tabbar);
+
+    // Subtle Violet Inline AI Hint Strip (collapsible via ✦ AI button)
+    let ai_bar = GtkBox::new(Orientation::Horizontal, 8);
+    ai_bar.add_css_class("qb-ai-bar");
+    let ai_bar_lbl = Label::new(Some(
+        "✦ AI Assistant — Use QryBase CLI/MCP or press Beautify / Run Current (Safe Mode active)",
+    ));
+    ai_bar_lbl.set_xalign(0.0);
+    ai_bar_lbl.set_hexpand(true);
+    ai_bar.append(&ai_bar_lbl);
+    ai_bar.set_visible(false);
+    center_box.append(&ai_bar);
+
+    // SQL Editor with live-synced Line Number Gutter
+    let sql_editor_row = GtkBox::new(Orientation::Horizontal, 0);
+    let sql_gutter = Label::new(Some("1"));
+    sql_gutter.add_css_class("qb-sql-gutter");
+    sql_gutter.set_yalign(0.0);
+    sql_gutter.set_xalign(1.0);
+    sql_gutter.set_width_request(34);
 
     let sql_view = TextView::new();
     sql_view.add_css_class("qb-editor");
@@ -248,14 +333,40 @@ fn build_workspace_window(app: &adw::Application, open_dialogs: Rc<Cell<u32>>) {
         .buffer()
         .set_text("SELECT id, name, role, email, status FROM users ORDER BY id;");
     sql_view.set_monospace(true);
-    sql_view.set_left_margin(12);
+    sql_view.set_hexpand(true);
+    sql_view.set_left_margin(10);
     sql_view.set_right_margin(12);
     sql_view.set_top_margin(10);
     sql_view.set_bottom_margin(10);
+    sql_editor_row.append(&sql_gutter);
+    sql_editor_row.append(&sql_view);
+
     let sql_scroll = ScrolledWindow::builder()
-        .child(&sql_view)
-        .min_content_height(140)
+        .child(&sql_editor_row)
+        .min_content_height(130)
+        .vexpand(true)
         .build();
+
+    // Middle SQL Action Bar matching Website & macOS (status | ✦ AI | Beautify | Emerald Run Current)
+    let sql_action_bar = GtkBox::new(Orientation::Horizontal, 6);
+    sql_action_bar.add_css_class("qb-sql-bar");
+    let sql_status_lbl = Label::new(Some("Limit 500 · Safe Mode: ALERT"));
+    sql_status_lbl.set_xalign(0.0);
+    sql_status_lbl.set_hexpand(true);
+    let ai_toggle_btn = Button::with_label("✦ AI");
+    ai_toggle_btn.add_css_class("qb-btn-ai");
+    let beautify_btn = Button::with_label("Beautify Ctrl+I");
+    beautify_btn.add_css_class("qb-btn-neutral");
+    let run_btn = Button::with_label("Run Current Ctrl+Enter");
+    run_btn.add_css_class("qb-btn-primary");
+    sql_action_bar.append(&sql_status_lbl);
+    sql_action_bar.append(&ai_toggle_btn);
+    sql_action_bar.append(&beautify_btn);
+    sql_action_bar.append(&run_btn);
+
+    let sql_top_pane = GtkBox::new(Orientation::Vertical, 0);
+    sql_top_pane.append(&sql_scroll);
+    sql_top_pane.append(&sql_action_bar);
 
     let result_view = TextView::new();
     result_view.add_css_class("qb-results");
@@ -272,32 +383,60 @@ fn build_workspace_window(app: &adw::Application, open_dialogs: Rc<Cell<u32>>) {
         .build();
 
     let vertical_split = Paned::new(Orientation::Vertical);
-    vertical_split.set_start_child(Some(&sql_scroll));
+    vertical_split.set_start_child(Some(&sql_top_pane));
     vertical_split.set_end_child(Some(&result_scroll));
-    vertical_split.set_position(190);
+    vertical_split.set_position(210);
     vertical_split.set_resize_start_child(false);
     vertical_split.set_vexpand(true);
     center_box.append(&vertical_split);
 
-    // ZONE 5: Right Inspector (Details | Assistant)
-    let inspector = GtkBox::new(Orientation::Vertical, 8);
+    // Right Inspector (Details | Assistant pill header + crisp bordered mono field boxes)
+    let inspector = GtkBox::new(Orientation::Vertical, 6);
     inspector.add_css_class("qb-inspector");
-    inspector.set_width_request(215);
-    inspector.set_margin_start(10);
-    inspector.set_margin_end(10);
-    inspector.set_margin_top(10);
-    let inspector_title = Label::new(Some("Details | Assistant"));
-    inspector_title.set_xalign(0.0);
+    inspector.set_width_request(214);
+    let insp_tabs = GtkBox::new(Orientation::Horizontal, 4);
+    let insp_details_lbl = Label::new(Some("Details"));
+    insp_details_lbl.add_css_class("qb-seg-tab");
+    insp_details_lbl.add_css_class("qb-seg-tab-active");
+    let insp_assistant_lbl = Label::new(Some("Assistant"));
+    insp_assistant_lbl.add_css_class("qb-seg-tab");
+    insp_tabs.append(&insp_details_lbl);
+    insp_tabs.append(&insp_assistant_lbl);
+    inspector.append(&insp_tabs);
+
+    let insp_tbl_lbl = Label::new(Some("table"));
+    insp_tbl_lbl.add_css_class("qb-field-label");
+    insp_tbl_lbl.set_xalign(0.0);
+    let insp_tbl_val = Label::new(Some("users"));
+    insp_tbl_val.add_css_class("qb-field-val");
+    insp_tbl_val.set_xalign(0.0);
+
+    let insp_eng_lbl = Label::new(Some("engine"));
+    insp_eng_lbl.add_css_class("qb-field-label");
+    insp_eng_lbl.set_xalign(0.0);
+    let insp_eng_val = Label::new(Some("SQLite (qrybase-core)"));
+    insp_eng_val.add_css_class("qb-field-val");
+    insp_eng_val.set_xalign(0.0);
+
+    let insp_stats_lbl = Label::new(Some("metadata"));
+    insp_stats_lbl.add_css_class("qb-field-label");
+    insp_stats_lbl.set_xalign(0.0);
     let inspector_stats = Label::new(Some("Loading table stats..."));
+    inspector_stats.add_css_class("qb-field-val");
     inspector_stats.set_xalign(0.0);
     inspector_stats.set_wrap(true);
-    inspector.append(&inspector_title);
+
+    inspector.append(&insp_tbl_lbl);
+    inspector.append(&insp_tbl_val);
+    inspector.append(&insp_eng_lbl);
+    inspector.append(&insp_eng_val);
+    inspector.append(&insp_stats_lbl);
     inspector.append(&inspector_stats);
 
     let center_paned = Paned::new(Orientation::Horizontal);
     center_paned.set_start_child(Some(&sidebar));
     center_paned.set_end_child(Some(&center_box));
-    center_paned.set_position(225);
+    center_paned.set_position(220);
     center_paned.set_resize_start_child(false);
     center_paned.set_shrink_start_child(false);
     center_paned.set_hexpand(true);
@@ -307,9 +446,10 @@ fn build_workspace_window(app: &adw::Application, open_dialogs: Rc<Cell<u32>>) {
     root.append(&body);
 
     // Bottom status bar matching [ Data ] Structure Index + Row
-    let footer = GtkBox::new(Orientation::Horizontal, 8);
+    let footer = GtkBox::new(Orientation::Horizontal, 6);
     footer.add_css_class("qb-footer");
     let data_mode_btn = Button::with_label("Data");
+    data_mode_btn.add_css_class("qb-mode-active");
     let struct_mode_btn = Button::with_label("Structure");
     let index_mode_btn = Button::with_label("Index");
     let add_row_btn = Button::with_label("+ Row");
@@ -329,6 +469,60 @@ fn build_workspace_window(app: &adw::Application, open_dialogs: Rc<Cell<u32>>) {
     footer.append(&footer_status);
     root.append(&footer);
 
+    // Wire sidebar/inspector collapse toggles, live SQL line-number gutter, AI bar toggle, and pill tabs
+    {
+        let sidebar = sidebar.clone();
+        sidebar_toggle_btn.connect_clicked(move |_| {
+            sidebar.set_visible(!sidebar.is_visible());
+        });
+    }
+    {
+        let inspector = inspector.clone();
+        inspector_toggle_btn.connect_clicked(move |_| {
+            inspector.set_visible(!inspector.is_visible());
+        });
+    }
+    {
+        let ai_bar = ai_bar.clone();
+        ai_toggle_btn.connect_clicked(move |_| {
+            ai_bar.set_visible(!ai_bar.is_visible());
+        });
+    }
+    {
+        let sql_gutter = sql_gutter.clone();
+        let sync_gutter = move |buf: &gtk4::TextBuffer| {
+            let lines = buf.line_count().max(1);
+            let nums: String = (1..=lines)
+                .map(|n| n.to_string())
+                .collect::<Vec<_>>()
+                .join("\n");
+            sql_gutter.set_text(&nums);
+        };
+        let buf = sql_view.buffer();
+        sync_gutter(&buf);
+        buf.connect_changed(move |b| sync_gutter(b));
+    }
+    {
+        let sql_tab_btn_c = sql_tab_btn.clone();
+        let table_tab_btn_c = table_tab_btn.clone();
+        let sql_top_pane_c = sql_top_pane.clone();
+        sql_tab_btn.connect_clicked(move |_| {
+            sql_tab_btn_c.add_css_class("qb-tab-active");
+            table_tab_btn_c.remove_css_class("qb-tab-active");
+            sql_top_pane_c.set_visible(true);
+        });
+    }
+    {
+        let sql_tab_btn_c = sql_tab_btn.clone();
+        let table_tab_btn_c = table_tab_btn.clone();
+        let sql_top_pane_c = sql_top_pane.clone();
+        table_tab_btn.connect_clicked(move |_| {
+            table_tab_btn_c.add_css_class("qb-tab-active");
+            sql_tab_btn_c.remove_css_class("qb-tab-active");
+            sql_top_pane_c.set_visible(false);
+        });
+    }
+
     let window = adw::ApplicationWindow::builder()
         .application(app)
         .title("QryBase")
@@ -342,29 +536,30 @@ fn build_workspace_window(app: &adw::Application, open_dialogs: Rc<Cell<u32>>) {
     let update_inspector = {
         let state = Rc::clone(&state);
         let inspector_stats = inspector_stats.clone();
+        let insp_tbl_val = insp_tbl_val.clone();
+        let sidebar_count_lbl = sidebar_count_lbl.clone();
         move || {
             let st = state.borrow();
             let active = st.active_table.as_str();
+            insp_tbl_val.set_text(if active.is_empty() { "(none)" } else { active });
             if let Some(schema) = st.schema.as_ref() {
+                sidebar_count_lbl.set_text(&format!("{} tables", schema.tables.len()));
                 if let Some(tbl) = schema.tables.iter().find(|t| t.name == active) {
                     let stats_text = match &tbl.stats {
                         Some(s) => format!(
-                            "table: {}\ncolumns: {}\nestimated_rows: {}\ndata_size: {} B\nindex_size: {} B\ntotal_size: {} B",
-                            tbl.name,
+                            "columns: {}\nrows: {}\nsize: {} B",
                             tbl.columns.len(),
                             tbl.estimated_rows.unwrap_or(0),
-                            s.data_size_bytes,
-                            s.index_size_bytes,
                             s.total_size_bytes,
                         ),
-                        None => format!("table: {}\ncolumns: {}", tbl.name, tbl.columns.len()),
+                        None => format!("columns: {}", tbl.columns.len()),
                     };
                     inspector_stats.set_text(&stats_text);
                     return;
                 }
                 if let Some(view) = schema.views.iter().find(|v| v.name == active) {
                     let def = view.definition.as_deref().unwrap_or("(read-only view)");
-                    inspector_stats.set_text(&format!("view: {}\n\n{def}", view.name));
+                    inspector_stats.set_text(&format!("view: {}\n{def}", view.name));
                     return;
                 }
             }
@@ -446,6 +641,7 @@ fn build_workspace_window(app: &adw::Application, open_dialogs: Rc<Cell<u32>>) {
         let state = Rc::clone(&state);
         let result_buf = result_view.buffer();
         let banner = banner.clone();
+        let table_tab_btn = table_tab_btn.clone();
         let footer_status = footer_status.clone();
         let add_row_btn_weak = add_row_btn.downgrade();
         let update_inspector = update_inspector.clone();
@@ -458,7 +654,15 @@ fn build_workspace_window(app: &adw::Application, open_dialogs: Rc<Cell<u32>>) {
                     btn.set_sensitive(!is_view && !table_name.is_empty());
                 }
                 banner.set_text(&format!(
-                    "LOCAL | SQLite : QryBase Linux : main : {table_name}"
+                    "LOCAL  |  SQLite : QryBase Linux : main : {table_name}"
+                ));
+                table_tab_btn.set_label(&format!(
+                    "⊞ {}",
+                    if table_name.is_empty() {
+                        "table"
+                    } else {
+                        table_name
+                    }
                 ));
                 if table_name.is_empty() {
                     result_buf.set_text("(no table or view selected)");
@@ -617,10 +821,16 @@ fn build_workspace_window(app: &adw::Application, open_dialogs: Rc<Cell<u32>>) {
         });
     }
 
-    // Wire SQL button (focus editor)
+    // Wire SQL button (switch to SQL Query tab and focus editor)
     {
         let sql_view = sql_view.clone();
+        let sql_tab_btn_c = sql_tab_btn.clone();
+        let table_tab_btn_c = table_tab_btn.clone();
+        let sql_top_pane_c = sql_top_pane.clone();
         sql_btn.connect_clicked(move |_| {
+            sql_tab_btn_c.add_css_class("qb-tab-active");
+            table_tab_btn_c.remove_css_class("qb-tab-active");
+            sql_top_pane_c.set_visible(true);
             sql_view.grab_focus();
         });
     }
@@ -837,11 +1047,17 @@ fn build_workspace_window(app: &adw::Application, open_dialogs: Rc<Cell<u32>>) {
         });
     }
 
-    // Wire Data / Structure / Index footer tabs
+    // Wire Data / Structure / Index footer tabs with active pill state
     {
         let state = Rc::clone(&state);
         let load_table = load_table_into_view.clone();
+        let d_btn = data_mode_btn.clone();
+        let s_btn = struct_mode_btn.clone();
+        let i_btn = index_mode_btn.clone();
         data_mode_btn.connect_clicked(move |_| {
+            d_btn.add_css_class("qb-mode-active");
+            s_btn.remove_css_class("qb-mode-active");
+            i_btn.remove_css_class("qb-mode-active");
             let (tbl, is_view) = {
                 let st = state.borrow();
                 (st.active_table.clone(), st.active_is_view)
@@ -852,7 +1068,13 @@ fn build_workspace_window(app: &adw::Application, open_dialogs: Rc<Cell<u32>>) {
     {
         let state = Rc::clone(&state);
         let res_buf = result_view.buffer();
+        let d_btn = data_mode_btn.clone();
+        let s_btn = struct_mode_btn.clone();
+        let i_btn = index_mode_btn.clone();
         struct_mode_btn.connect_clicked(move |_| {
+            d_btn.remove_css_class("qb-mode-active");
+            s_btn.add_css_class("qb-mode-active");
+            i_btn.remove_css_class("qb-mode-active");
             let st = state.borrow();
             if let Some(schema) = st.schema.as_ref() {
                 if let Some(tbl) = schema.tables.iter().find(|t| t.name == st.active_table) {
@@ -883,7 +1105,13 @@ fn build_workspace_window(app: &adw::Application, open_dialogs: Rc<Cell<u32>>) {
     {
         let state = Rc::clone(&state);
         let res_buf = result_view.buffer();
+        let d_btn = data_mode_btn.clone();
+        let s_btn = struct_mode_btn.clone();
+        let i_btn = index_mode_btn.clone();
         index_mode_btn.connect_clicked(move |_| {
+            d_btn.remove_css_class("qb-mode-active");
+            s_btn.remove_css_class("qb-mode-active");
+            i_btn.add_css_class("qb-mode-active");
             let st = state.borrow();
             if st.active_is_view {
                 res_buf.set_text("(views do not have table indexes)");

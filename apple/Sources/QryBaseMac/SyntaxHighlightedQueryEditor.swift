@@ -2,6 +2,100 @@ import AppKit
 import QryBaseKit
 import SwiftUI
 
+private final class LineNumberRulerView: NSRulerView {
+    weak var textView: NSTextView?
+    var isDarkMode: Bool = true { didSet { needsDisplay = true } }
+    var bgHex: UInt32 = 0x1E1E1E { didSet { needsDisplay = true } }
+
+    init(scrollView: NSScrollView, textView: NSTextView) {
+        self.textView = textView
+        super.init(scrollView: scrollView, orientation: .verticalRuler)
+        self.clientView = textView
+        self.ruleThickness = 36
+    }
+
+    @available(*, unavailable)
+    required init(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func drawHashMarksAndLabels(in rect: NSRect) {
+        let bgColor = NSColor(
+            srgbRed: CGFloat((bgHex >> 16) & 0xFF) / 255.0,
+            green: CGFloat((bgHex >> 8) & 0xFF) / 255.0,
+            blue: CGFloat(bgHex & 0xFF) / 255.0,
+            alpha: 1.0
+        )
+        bgColor.setFill()
+        rect.fill()
+
+        // 1px pure-neutral vertical divider along right edge of gutter
+        let dividerColor = isDarkMode
+            ? NSColor(srgbRed: 0x33 / 255.0, green: 0x33 / 255.0, blue: 0x33 / 255.0, alpha: 1.0)
+            : NSColor(srgbRed: 0xDC / 255.0, green: 0xDC / 255.0, blue: 0xDC / 255.0, alpha: 1.0)
+        dividerColor.setFill()
+        NSRect(x: bounds.width - 1, y: rect.minY, width: 1, height: rect.height).fill()
+
+        guard let textView,
+              let layoutManager = textView.layoutManager,
+              let textContainer = textView.textContainer else { return }
+
+        let visibleRect = scrollView?.contentView.bounds ?? textView.visibleRect
+        let text = textView.string as NSString
+        let insetY = textView.textContainerInset.height
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.monospacedSystemFont(ofSize: 11, weight: .regular),
+            .foregroundColor: isDarkMode
+                ? NSColor(srgbRed: 0x8E / 255.0, green: 0x8E / 255.0, blue: 0x8E / 255.0, alpha: 0.56)
+                : NSColor(srgbRed: 0x6E / 255.0, green: 0x6E / 255.0, blue: 0x6E / 255.0, alpha: 0.65),
+        ]
+
+        let drawNum: (Int, CGFloat) -> Void = { lineNo, yOrigin in
+            let str = "\(lineNo)" as NSString
+            let sz = str.size(withAttributes: attrs)
+            let pt = NSPoint(x: self.ruleThickness - sz.width - 9, y: yOrigin)
+            str.draw(at: pt, withAttributes: attrs)
+        }
+
+        if text.length == 0 {
+            drawNum(1, insetY - visibleRect.minY + 1)
+            return
+        }
+
+        let visibleGlyphRange = layoutManager.glyphRange(forBoundingRect: visibleRect, in: textContainer)
+        let firstChar = layoutManager.characterIndexForGlyph(at: visibleGlyphRange.location)
+        var lineNumber = 1
+        var scanIdx = 0
+        while scanIdx < firstChar {
+            let lineRange = text.lineRange(for: NSRange(location: scanIdx, length: 0))
+            scanIdx = NSMaxRange(lineRange)
+            lineNumber += 1
+        }
+
+        var idx = firstChar
+        while idx < text.length {
+            let lineRange = text.lineRange(for: NSRange(location: idx, length: 0))
+            let glyphIndex = layoutManager.glyphIndexForCharacter(at: lineRange.location)
+            if glyphIndex > NSMaxRange(visibleGlyphRange) { break }
+            let lineRect = layoutManager.lineFragmentRect(forGlyphAt: glyphIndex, effectiveRange: nil)
+            let yPos = lineRect.minY + insetY - visibleRect.minY + 1
+            if yPos >= rect.minY - 24 && yPos <= rect.maxY + 24 {
+                drawNum(lineNumber, yPos)
+            }
+            idx = NSMaxRange(lineRange)
+            lineNumber += 1
+        }
+
+        if text.hasSuffix("\n") {
+            let extra = layoutManager.extraLineFragmentRect
+            if extra.height > 0 {
+                let yPos = extra.minY + insetY - visibleRect.minY + 1
+                drawNum(lineNumber, yPos)
+            }
+        }
+    }
+}
+
 private final class QryBaseQueryTextView: NSTextView {
     var onAiEditSelection: (() -> Void)?
 
@@ -102,6 +196,14 @@ struct SyntaxHighlightedQueryEditor: NSViewRepresentable {
 
         scrollView.documentView = textView
 
+        let ruler = LineNumberRulerView(scrollView: scrollView, textView: textView)
+        scrollView.verticalRulerView = ruler
+        scrollView.hasVerticalRuler = true
+        scrollView.rulersVisible = true
+        scrollView.contentView.postsBoundsChangedNotifications = true
+        context.coordinator.rulerView = ruler
+        context.coordinator.observeScroll(clipView: scrollView.contentView)
+
         context.coordinator.applyAppearance(
             scrollView: scrollView,
             textView: textView,
@@ -185,9 +287,23 @@ struct SyntaxHighlightedQueryEditor: NSViewRepresentable {
         var lastDarkMode: Bool? = nil
         var lastFontSize: CGFloat = 0
         var lastBackgroundHex: UInt32? = nil
+        fileprivate weak var rulerView: LineNumberRulerView?
 
         init(parent: SyntaxHighlightedQueryEditor) {
             self.parent = parent
+        }
+
+        func observeScroll(clipView: NSClipView) {
+            NotificationCenter.default.addObserver(
+                self,
+                selector: #selector(handleScrollBoundsDidChange(_:)),
+                name: NSView.boundsDidChangeNotification,
+                object: clipView
+            )
+        }
+
+        @objc private func handleScrollBoundsDidChange(_ notification: Notification) {
+            rulerView?.needsDisplay = true
         }
 
         func textDidChange(_ notification: Notification) {
@@ -197,6 +313,7 @@ struct SyntaxHighlightedQueryEditor: NSViewRepresentable {
             if parent.text != current {
                 parent.text = current
             }
+            rulerView?.needsDisplay = true
             // Wait for marked IME text composition to finish before re-attributing storage.
             if !textView.hasMarkedText() {
                 applyHighlighting(
@@ -232,6 +349,9 @@ struct SyntaxHighlightedQueryEditor: NSViewRepresentable {
             let bg = Self.nsColor(hex: bgHex)
             scrollView.backgroundColor = bg
             textView.backgroundColor = bg
+            rulerView?.isDarkMode = isDarkMode
+            rulerView?.bgHex = bgHex
+            rulerView?.needsDisplay = true
             textView.insertionPointColor = isDarkMode ? .white : .black
             textView.selectedTextAttributes = [
                 .backgroundColor: isDarkMode
@@ -250,6 +370,7 @@ struct SyntaxHighlightedQueryEditor: NSViewRepresentable {
             lastDialect = dialect
             lastDarkMode = isDarkMode
             lastFontSize = fontSize
+            rulerView?.needsDisplay = true
 
             guard let storage = textView.textStorage else { return }
             let src = textView.string
