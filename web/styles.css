@@ -2593,22 +2593,66 @@ html[data-theme="light"] .qb-hero-scrim {
   max-width: 440px;
 }
 
-/* Bento Tile 1: Native vs Electron Speed Race */
+/* Bento Tile 1: Honest Multi-OS Database Client Comparison */
 .race-list {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 13px;
   margin-top: auto;
 }
 
 .race-metric-label {
   display: flex;
   justify-content: space-between;
-  align-items: baseline;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
   font-size: 12px;
   font-weight: 700;
   color: var(--qb-text);
   margin-bottom: 6px;
+}
+
+.race-metric-head-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.cmp-os-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 7px;
+  border: 1px solid var(--qb-border);
+  background: var(--qb-canvas);
+}
+
+.cmp-os-btn {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--qb-muted);
+  font-family: var(--font-sans);
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 5px;
+  cursor: pointer;
+  line-height: 1.4;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.cmp-os-btn:hover {
+  color: var(--qb-text-strong);
+}
+
+.cmp-os-btn.active {
+  background: var(--qb-panel-2);
+  color: var(--qb-text-strong);
+  box-shadow: inset 0 0 0 1px var(--qb-border-hi);
 }
 
 .race-metric-diff {
@@ -2616,31 +2660,63 @@ html[data-theme="light"] .qb-hero-scrim {
   color: var(--qb-emerald);
 }
 
+.race-metric-diff.is-tie {
+  color: var(--qb-muted);
+}
+
 .race-row {
   display: grid;
-  grid-template-columns: 80px 1fr 94px;
+  grid-template-columns: 78px 1fr 94px;
   align-items: center;
   gap: 10px;
   margin-bottom: 5px;
   font-size: 11.5px;
 }
 
-.race-note {
-  margin-top: 2px;
-  padding: 8px 11px;
-  border-radius: 8px;
-  border: 1px solid var(--qb-border);
-  background: var(--qb-canvas);
-  font-size: 11.5px;
-  color: var(--qb-muted);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
+.cmp-why-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px;
-  flex-wrap: wrap;
+  margin-top: 2px;
 }
 
-.race-note strong {
+.cmp-why-card {
+  padding: 9px 11px;
+  border-radius: 10px;
+  border: 1px solid var(--qb-border);
+  background: var(--qb-canvas);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.cmp-why-kicker {
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--qb-emerald);
+}
+
+.cmp-why-line {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 11.5px;
+  line-height: 1.35;
+  color: var(--qb-text);
+}
+
+.cmp-why-tag {
+  flex-shrink: 0;
+  min-width: 58px;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--qb-muted);
+}
+
+.cmp-why-tag.qb {
   color: var(--qb-text-strong);
 }
 
@@ -2697,7 +2773,20 @@ html[data-theme="light"] .qb-hero-scrim {
   display: flex;
   flex-direction: column;
   gap: 12px;
+  flex: 1;
+}
+
+.safe-sim-foot {
   margin-top: auto;
+  padding-top: 10px;
+  border-top: 1px solid var(--qb-border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 11px;
+  color: var(--qb-muted);
 }
 
 .safe-sim-sql {
@@ -3422,6 +3511,10 @@ html[data-theme="light"] .qb-hero-scrim {
   }
 
   .engine-deck-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .cmp-why-grid {
     grid-template-columns: 1fr;
   }
 

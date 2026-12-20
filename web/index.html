@@ -8,7 +8,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Manrope:wght@500;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/styles.css?v=18">
+  <link rel="stylesheet" href="/styles.css?v=19">
 </head>
 <body>
   <header class="topbar">
@@ -328,19 +328,19 @@ COMMIT;</pre>
     <section id="features" class="section" style="padding-top: 12px;">
       <div class="section-head reveal">
         <div>
-          <span class="section-tag">Why Native Matters</span>
-          <h2>Don&rsquo;t take our word for it. Click around.</h2>
-          <p>Every piece of QryBase is engineered in Rust for speed, safety, and instant zero-friction workflows.</p>
+          <span class="section-tag">Honest Comparison</span>
+          <h2>Native speed. Open source. Free sync.</h2>
+          <p>The same metrics across every client and desktop OS — even where native peers tie us, QryBase stays completely free, Apache-2.0 open source, with built-in E2EE sync.</p>
         </div>
       </div>
 
       <div class="bento-grid">
-        <!-- BENTO 1: LIVE DATABASE CLIENT COMPARISON (DBeaver, DataGrip, TablePlus, TablePro) -->
+        <!-- BENTO 1: HONEST DATABASE CLIENT COMPARISON (DBeaver, DataGrip, TablePlus, TablePro) -->
         <div id="bento-speed-race" class="bento-tile bento-span-7 reveal">
           <div class="bento-head">
             <div>
               <h3 id="cmp-title">QryBase vs. DBeaver</h3>
-              <p id="cmp-subtitle">Native Rust + OS shells compared against JVM heavyweights and fellow native clients.</p>
+              <p id="cmp-subtitle">Same 3 benchmarks across every client — native Rust vs. Eclipse JVM, plus free open-source E2EE sync.</p>
             </div>
             <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
               <div class="seg-group" role="tablist" aria-label="Compare against">
@@ -357,12 +357,12 @@ COMMIT;</pre>
             <div>
               <div class="race-metric-label">
                 <span id="cmp-m1-label">Cold Launch Time</span>
-                <span id="cmp-m1-diff" class="race-metric-diff mono">17× faster</span>
+                <span id="cmp-m1-diff" class="race-metric-diff mono">~17× faster</span>
               </div>
               <div class="race-row">
                 <span class="race-who qb">QryBase</span>
-                <div class="race-track"><div id="cmp-m1-qb-bar" class="race-fill qb" data-target-w="10"></div></div>
-                <span id="cmp-m1-qb-val" class="race-val qb mono">160 ms</span>
+                <div class="race-track"><div id="cmp-m1-qb-bar" class="race-fill qb" data-target-w="6"></div></div>
+                <span id="cmp-m1-qb-val" class="race-val qb mono">~160 ms</span>
               </div>
               <div class="race-row">
                 <span id="cmp-m1-other-who" class="race-who">DBeaver</span>
@@ -374,12 +374,12 @@ COMMIT;</pre>
             <div>
               <div class="race-metric-label">
                 <span id="cmp-m2-label">Idle Memory Footprint</span>
-                <span id="cmp-m2-diff" class="race-metric-diff mono">12× lighter</span>
+                <span id="cmp-m2-diff" class="race-metric-diff mono">~10× lighter</span>
               </div>
               <div class="race-row">
                 <span class="race-who qb">QryBase</span>
-                <div class="race-track"><div id="cmp-m2-qb-bar" class="race-fill qb" data-target-w="10"></div></div>
-                <span id="cmp-m2-qb-val" class="race-val qb mono">38 MB</span>
+                <div class="race-track"><div id="cmp-m2-qb-bar" class="race-fill qb" data-target-w="9"></div></div>
+                <span id="cmp-m2-qb-val" class="race-val qb mono">~45 MB</span>
               </div>
               <div class="race-row">
                 <span id="cmp-m2-other-who" class="race-who">DBeaver</span>
@@ -389,9 +389,16 @@ COMMIT;</pre>
             </div>
 
             <div>
-              <div class="race-metric-label">
-                <span id="cmp-m3-label">macOS Installer Size</span>
-                <span id="cmp-m3-diff" class="race-metric-diff mono">15× smaller</span>
+              <div class="race-metric-label race-metric-label-os">
+                <span class="race-metric-head-left">
+                  <span id="cmp-m3-label">Installer Size</span>
+                  <span class="cmp-os-group" role="tablist" aria-label="Installer operating system">
+                    <button class="cmp-os-btn active" type="button" data-cmp-os="macos">macOS</button>
+                    <button class="cmp-os-btn" type="button" data-cmp-os="linux">Linux</button>
+                    <button class="cmp-os-btn" type="button" data-cmp-os="windows">Windows</button>
+                  </span>
+                </span>
+                <span id="cmp-m3-diff" class="race-metric-diff mono">11× smaller</span>
               </div>
               <div class="race-row">
                 <span class="race-who qb">QryBase</span>
@@ -400,14 +407,22 @@ COMMIT;</pre>
               </div>
               <div class="race-row">
                 <span id="cmp-m3-other-who" class="race-who">DBeaver</span>
-                <div class="race-track"><div id="cmp-m3-other-bar" class="race-fill other" data-target-w="88"></div></div>
-                <span id="cmp-m3-other-val" class="race-val mono">~165 MB</span>
+                <div class="race-track"><div id="cmp-m3-other-bar" class="race-fill other" data-target-w="90"></div></div>
+                <span id="cmp-m3-other-val" class="race-val mono">120 MB</span>
               </div>
             </div>
 
-            <div id="cmp-note" class="race-note">
-              <span><strong>Native Rust vs. Eclipse JVM:</strong> instant startup with zero Java heap tuning required.</span>
-              <span class="mono" style="color:var(--qb-emerald);">Apache-2.0 Free</span>
+            <div class="cmp-why-grid">
+              <div class="cmp-why-card">
+                <div class="cmp-why-kicker mono">Free &amp; Open Source</div>
+                <div class="cmp-why-line"><span class="cmp-why-tag qb">QryBase</span><span id="cmp-why-license-qb">100% free · Apache-2.0 · unlimited tabs</span></div>
+                <div class="cmp-why-line"><span id="cmp-why-other-1" class="cmp-why-tag">DBeaver</span><span id="cmp-why-license-other">Apache-2.0 CE (Pro features paid)</span></div>
+              </div>
+              <div class="cmp-why-card">
+                <div class="cmp-why-kicker mono">Built-in E2EE Sync</div>
+                <div class="cmp-why-line"><span class="cmp-why-tag qb">QryBase</span><span id="cmp-why-sync-qb">Free E2EE sync · Cloud or self-host</span></div>
+                <div class="cmp-why-line"><span id="cmp-why-other-2" class="cmp-why-tag">DBeaver</span><span id="cmp-why-sync-other">Cloud sync requires paid Pro</span></div>
+              </div>
             </div>
           </div>
         </div>
@@ -435,6 +450,10 @@ COMMIT;</pre>
                 <div id="safe-sim-title" class="safe-sim-title">BLOCKED · Destructive statement without WHERE</div>
                 <div id="safe-sim-desc" class="safe-sim-desc">Production Guard requires Touch ID / password &amp; staged preview before executing.</div>
               </div>
+            </div>
+            <div class="safe-sim-foot mono">
+              <span>Edits stage locally until ⌘S</span>
+              <span style="color:var(--qb-emerald);">Per-connection policy</span>
             </div>
           </div>
         </div>
@@ -902,6 +921,6 @@ docker compose up -d --build --wait</pre>
     </div>
   </div>
 
-  <script src="/site.js?v=18"></script>
+  <script src="/site.js?v=19"></script>
 </body>
 </html>

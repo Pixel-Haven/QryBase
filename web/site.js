@@ -1474,61 +1474,84 @@ qrybase mcp ./local.sqlite`,
     });
   }
 
-  // ================= Bento Tile 1: Real Database Client Comparison (DBeaver, DataGrip, TablePlus, TablePro) =================
+  // ================= Bento Tile 1: Honest Multi-OS Database Client Comparison =================
   function initSpeedRace() {
     const raceEl = document.getElementById("bento-speed-race");
     if (!raceEl) return;
     const replayBtn = document.getElementById("replay-speed-race");
     const cmpBtns = Array.from(raceEl.querySelectorAll("[data-cmp]"));
+    const osBtns = Array.from(raceEl.querySelectorAll("[data-cmp-os]"));
 
     const competitors = {
       dbeaver: {
         who: "DBeaver",
         title: "QryBase vs. DBeaver",
-        subtitle: "Compiled native Rust + native OS shells vs. Eclipse Java/JVM runtime.",
-        noteHtml: "<span><strong>Native Rust vs. Eclipse JVM:</strong> instant cold start with zero Java heap tuning required.</span><span class=\"mono\" style=\"color:var(--qb-emerald);\">Apache-2.0 Free</span>",
-        metrics: [
-          { label: "Cold Launch Time", diff: "17× faster", qbVal: "160 ms", qbW: 10, otherVal: "~2,800 ms", otherW: 92 },
-          { label: "Idle Memory Footprint", diff: "12× lighter", qbVal: "38 MB", qbW: 10, otherVal: "~480 MB", otherW: 90 },
-          { label: "macOS Installer Size", diff: "15× smaller", qbVal: "10.6 MB", qbW: 8, otherVal: "~165 MB", otherW: 88 },
-        ],
+        subtitle: "Same 3 benchmarks across every client — native Rust vs. Eclipse JVM, plus free open-source E2EE sync.",
+        licenseQb: "100% free · Apache-2.0 · unlimited tabs",
+        licenseOther: "Apache-2.0 CE (Pro features paid)",
+        syncQb: "Free E2EE sync · Cloud or self-host",
+        syncOther: "Cloud sync requires paid Pro",
+        boot: { diff: "~17× faster", tie: false, qbVal: "~160 ms", qbW: 6, otherVal: "~2,800 ms", otherW: 92 },
+        ram: { diff: "~10× lighter", tie: false, qbVal: "~45 MB", qbW: 9, otherVal: "~480 MB", otherW: 90 },
+        installers: {
+          macos: { diff: "11× smaller", tie: false, qbVal: "10.6 MB", qbW: 8, otherVal: "120 MB", otherW: 90 },
+          linux: { diff: "21× smaller", tie: false, qbVal: "5.8 MB", qbW: 5, otherVal: "124 MB", otherW: 92 },
+          windows: { diff: "1.5× smaller", tie: false, qbVal: "74.6 MB", qbW: 58, otherVal: "111 MB", otherW: 86 },
+        },
       },
       datagrip: {
         who: "DataGrip",
         title: "QryBase vs. DataGrip",
-        subtitle: "Focused native workbench vs. full JetBrains JVM database IDE.",
-        noteHtml: "<span><strong>Instant standalone client:</strong> free forever under Apache-2.0 vs. paid JetBrains subscription.</span><span class=\"mono\" style=\"color:var(--qb-emerald);\">Free Forever</span>",
-        metrics: [
-          { label: "Cold Launch Time", diff: "22× faster", qbVal: "160 ms", qbW: 8, otherVal: "~3,600 ms", otherW: 96 },
-          { label: "Idle Memory Footprint", diff: "22× lighter", qbVal: "38 MB", qbW: 7, otherVal: "~850 MB", otherW: 96 },
-          { label: "macOS Installer Size", diff: "43× smaller", qbVal: "10.6 MB", qbW: 5, otherVal: "~460 MB", otherW: 96 },
-        ],
+        subtitle: "Same 3 benchmarks across every client — lightweight native workbench vs. full JetBrains JVM IDE.",
+        licenseQb: "100% free · Apache-2.0 · unlimited tabs",
+        licenseOther: "Closed source · $99–$259/yr subscription",
+        syncQb: "Free E2EE sync · Cloud or self-host",
+        syncOther: "JetBrains Account only (no self-host)",
+        boot: { diff: "~22× faster", tie: false, qbVal: "~160 ms", qbW: 5, otherVal: "~3,600 ms", otherW: 96 },
+        ram: { diff: "~26× lighter", tie: false, qbVal: "~45 MB", qbW: 5, otherVal: "~1,200 MB", otherW: 96 },
+        installers: {
+          macos: { diff: "115× smaller", tie: false, qbVal: "10.6 MB", qbW: 4, otherVal: "1,224 MB", otherW: 96 },
+          linux: { diff: "225× smaller", tie: false, qbVal: "5.8 MB", qbW: 4, otherVal: "1,308 MB", otherW: 96 },
+          windows: { diff: "14× smaller", tie: false, qbVal: "74.6 MB", qbW: 7, otherVal: "1,023 MB", otherW: 96 },
+        },
       },
       tableplus: {
         who: "TablePlus",
         title: "QryBase vs. TablePlus",
-        subtitle: "Both are fast native apps — QryBase stays open source, uncapped, and adds Kafka + E2EE sync.",
-        noteHtml: "<span><strong>Same native speed &amp; muscle memory:</strong> no 2-tab free cap, native Kafka + Redpanda/Lenses import, self-hostable E2EE.</span><span class=\"mono\" style=\"color:var(--qb-emerald);\">No Paywalls</span>",
-        metrics: [
-          { label: "macOS Installer Size", diff: "16× smaller", qbVal: "10.6 MB", qbW: 10, otherVal: "~170 MB", otherW: 92 },
-          { label: "Free Concurrent Tabs", diff: "Uncapped", qbVal: "Unlimited", qbW: 96, otherVal: "2-tab limit", otherW: 16 },
-          { label: "Native Speed (Cold Start)", diff: "Native parity", qbVal: "160 ms", qbW: 18, otherVal: "~180 ms", otherW: 20 },
-        ],
+        subtitle: "Honest take: TablePlus matches (or slightly edges) our native speed & RAM. QryBase is free, open source, uncapped, with built-in E2EE sync.",
+        licenseQb: "100% free · Apache-2.0 · unlimited tabs",
+        licenseOther: "Closed source · $99/device (2-tab free cap)",
+        syncQb: "Free E2EE sync · Cloud or self-host",
+        syncOther: "No native cloud sync (manual export)",
+        boot: { diff: "TablePlus ~10 ms faster · both native", tie: true, qbVal: "~160 ms", qbW: 32, otherVal: "~150 ms", otherW: 30 },
+        ram: { diff: "TablePlus ~3 MB lighter · both native", tie: true, qbVal: "~45 MB", qbW: 30, otherVal: "~42 MB", otherW: 28 },
+        installers: {
+          macos: { diff: "15× smaller", tie: false, qbVal: "10.6 MB", qbW: 7, otherVal: "158 MB", otherW: 92 },
+          linux: { diff: "14× smaller", tie: false, qbVal: "5.8 MB", qbW: 7, otherVal: "82 MB", otherW: 88 },
+          windows: { diff: "1.6× smaller", tie: false, qbVal: "74.6 MB", qbW: 54, otherVal: "120 MB", otherW: 88 },
+        },
       },
       tablepro: {
         who: "TablePro",
         title: "QryBase vs. TablePro",
-        subtitle: "Fellow Rust + native client — QryBase ships Windows WinUI 3, native Kafka, and permissive Apache-2.0.",
-        noteHtml: "<span><strong>Cross-platform &amp; permissive:</strong> Apache-2.0 (not AGPL), native Windows WinUI 3 ready today, Kafka + self-hosted sync.</span><span class=\"mono\" style=\"color:var(--qb-emerald);\">Apache-2.0</span>",
-        metrics: [
-          { label: "Native Desktop OS Coverage", diff: "mac + Lin + Win", qbVal: "3 / 3 stable", qbW: 96, otherVal: "Win in dev", otherW: 64 },
-          { label: "Kafka / Redpanda / Lenses", diff: "Built-in wire", qbVal: "Native", qbW: 96, otherVal: "Not bundled", otherW: 10 },
-          { label: "Self-Hosted E2EE Sync", diff: "Any OS + VPC", qbVal: "Go + PG18", qbW: 96, otherVal: "iCloud only", otherW: 32 },
-        ],
+        subtitle: "Honest take: fellow native Rust client with similar startup speed. QryBase ships permissive Apache-2.0, native Windows WinUI 3, and free E2EE sync.",
+        licenseQb: "100% free · Apache-2.0 (mac + Lin + Win)",
+        licenseOther: "AGPL-3.0 · paid Pro tier (no Windows)",
+        syncQb: "Free E2EE sync · Cloud or self-host",
+        syncOther: "iCloud (Apple) · Cloud sync in Pro/Team",
+        boot: { diff: "~Tie · both native", tie: true, qbVal: "~160 ms", qbW: 32, otherVal: "~180 ms", otherW: 36 },
+        ram: { diff: "~1.7× lighter", tie: false, qbVal: "~45 MB", qbW: 30, otherVal: "~75 MB", otherW: 50 },
+        installers: {
+          macos: { diff: "6.2× smaller", tie: false, qbVal: "10.6 MB", qbW: 14, otherVal: "66 MB", otherW: 86 },
+          linux: { diff: "8.3× smaller", tie: false, qbVal: "5.8 MB", qbW: 11, otherVal: "48 MB", otherW: 86 },
+          windows: { diff: "Windows shipped", tie: false, qbVal: "74.6 MB", qbW: 54, otherVal: "Not shipped", otherW: 0 },
+        },
       },
     };
 
     let activeKey = "dbeaver";
+    let activeOs = detectVisitorPlatform();
+    if (!["macos", "linux", "windows"].includes(activeOs)) activeOs = "macos";
 
     function animateBars() {
       const bars = Array.from(raceEl.querySelectorAll(".race-fill"));
@@ -1543,44 +1566,67 @@ qrybase mcp ./local.sqlite`,
       });
     }
 
-    function selectCompetitor(key, animate) {
-      const c = competitors[key] || competitors.dbeaver;
-      activeKey = key;
-      cmpBtns.forEach((b) => b.classList.toggle("active", b.dataset.cmp === key));
+    function applyMetric(idx, who, m) {
+      const n = idx + 1;
+      const diff = document.getElementById(`cmp-m${n}-diff`);
+      const qbBar = document.getElementById(`cmp-m${n}-qb-bar`);
+      const qbVal = document.getElementById(`cmp-m${n}-qb-val`);
+      const otWho = document.getElementById(`cmp-m${n}-other-who`);
+      const otBar = document.getElementById(`cmp-m${n}-other-bar`);
+      const otVal = document.getElementById(`cmp-m${n}-other-val`);
+      if (diff) {
+        diff.textContent = m.diff;
+        diff.classList.toggle("is-tie", Boolean(m.tie));
+      }
+      if (qbVal) qbVal.textContent = m.qbVal;
+      if (otWho) otWho.textContent = who;
+      if (otVal) otVal.textContent = m.otherVal;
+      if (qbBar) qbBar.dataset.targetW = String(m.qbW);
+      if (otBar) otBar.dataset.targetW = String(m.otherW);
+    }
+
+    function renderComparison(animate) {
+      const c = competitors[activeKey] || competitors.dbeaver;
+      cmpBtns.forEach((b) => b.classList.toggle("active", b.dataset.cmp === activeKey));
+      osBtns.forEach((b) => b.classList.toggle("active", b.dataset.cmpOs === activeOs));
 
       const titleEl = document.getElementById("cmp-title");
       const subEl = document.getElementById("cmp-subtitle");
-      const noteEl = document.getElementById("cmp-note");
+      const licQb = document.getElementById("cmp-why-license-qb");
+      const licOt = document.getElementById("cmp-why-license-other");
+      const syncQb = document.getElementById("cmp-why-sync-qb");
+      const syncOt = document.getElementById("cmp-why-sync-other");
+      const otTag1 = document.getElementById("cmp-why-other-1");
+      const otTag2 = document.getElementById("cmp-why-other-2");
+
       if (titleEl) titleEl.textContent = c.title;
       if (subEl) subEl.textContent = c.subtitle;
-      if (noteEl) noteEl.innerHTML = c.noteHtml;
+      if (licQb) licQb.textContent = c.licenseQb;
+      if (licOt) licOt.textContent = c.licenseOther;
+      if (syncQb) syncQb.textContent = c.syncQb;
+      if (syncOt) syncOt.textContent = c.syncOther;
+      if (otTag1) otTag1.textContent = c.who;
+      if (otTag2) otTag2.textContent = c.who;
 
-      c.metrics.forEach((m, idx) => {
-        const n = idx + 1;
-        const lbl = document.getElementById(`cmp-m${n}-label`);
-        const diff = document.getElementById(`cmp-m${n}-diff`);
-        const qbBar = document.getElementById(`cmp-m${n}-qb-bar`);
-        const qbVal = document.getElementById(`cmp-m${n}-qb-val`);
-        const otWho = document.getElementById(`cmp-m${n}-other-who`);
-        const otBar = document.getElementById(`cmp-m${n}-other-bar`);
-        const otVal = document.getElementById(`cmp-m${n}-other-val`);
-        if (lbl) lbl.textContent = m.label;
-        if (diff) diff.textContent = m.diff;
-        if (qbVal) qbVal.textContent = m.qbVal;
-        if (otWho) otWho.textContent = c.who;
-        if (otVal) otVal.textContent = m.otherVal;
-        if (qbBar) qbBar.dataset.targetW = String(m.qbW);
-        if (otBar) otBar.dataset.targetW = String(m.otherW);
-      });
+      applyMetric(0, c.who, c.boot);
+      applyMetric(1, c.who, c.ram);
+      applyMetric(2, c.who, c.installers[activeOs] || c.installers.macos);
 
       if (animate) animateBars();
     }
 
-    cmpBtns.forEach((b) => b.addEventListener("click", () => selectCompetitor(b.dataset.cmp, true)));
+    cmpBtns.forEach((b) => b.addEventListener("click", () => {
+      activeKey = b.dataset.cmp || "dbeaver";
+      renderComparison(true);
+    }));
+    osBtns.forEach((b) => b.addEventListener("click", () => {
+      activeOs = b.dataset.cmpOs || "macos";
+      renderComparison(true);
+    }));
     if (replayBtn) replayBtn.addEventListener("click", animateBars);
-    window.__qbReplayRace = () => selectCompetitor(activeKey, true);
+    window.__qbReplayRace = () => renderComparison(true);
 
-    selectCompetitor("dbeaver", false);
+    renderComparison(false);
 
     if ("IntersectionObserver" in window) {
       const io = new IntersectionObserver((entries) => {
