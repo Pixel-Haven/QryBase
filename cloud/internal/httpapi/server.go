@@ -27,6 +27,7 @@ import (
 	"github.com/pixelhaven/qrybase/cloud/internal/entitlements"
 	"github.com/pixelhaven/qrybase/cloud/internal/identity"
 	"github.com/pixelhaven/qrybase/cloud/internal/oauth"
+	"github.com/pixelhaven/qrybase/cloud/internal/orgs"
 	"github.com/pixelhaven/qrybase/cloud/internal/shares"
 	qbsync "github.com/pixelhaven/qrybase/cloud/internal/sync"
 	"github.com/pixelhaven/qrybase/cloud/internal/teams"
@@ -47,6 +48,7 @@ type Server struct {
 	oauth        *oauth.Service
 	devices      *devices.Service
 	entitlements *entitlements.Service
+	orgs         *orgs.Service
 	teams        *teams.Service
 	sync         *qbsync.Service
 	shares       *shares.Service
@@ -90,6 +92,7 @@ func NewServer(cfg config.Config, pool *pgxpool.Pool, logger *slog.Logger) (*Ser
 	if err != nil {
 		return nil, err
 	}
+	orgSvc := orgs.New(pool, cfg, auditLog)
 	teamSvc := teams.New(pool, cfg, auditLog)
 	syncSvc := qbsync.New(pool, cfg, auditLog)
 	shareSvc := shares.New(pool, cfg, auditLog)
@@ -108,6 +111,7 @@ func NewServer(cfg config.Config, pool *pgxpool.Pool, logger *slog.Logger) (*Ser
 		oauth:        oauthSvc,
 		devices:      devSvc,
 		entitlements: entSvc,
+		orgs:         orgSvc,
 		teams:        teamSvc,
 		sync:         syncSvc,
 		shares:       shareSvc,
@@ -168,6 +172,19 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v2/ai/free-complete", s.handlePostFreeAIComplete)
 	// Interactive Argon2id OAuth 2.0 PKCE login / account creation form submission.
 	mux.HandleFunc("POST /oauth/authorize", s.handleOAuthAuthorizeSubmit)
+
+	// Organizations, nested org teams & unified incoming org/team invitation workflows.
+	mux.HandleFunc("GET /v2/orgs", s.handleListOrganizations)
+	mux.HandleFunc("POST /v2/orgs", s.handleCreateOrganization)
+	mux.HandleFunc("GET /v2/orgs/{orgId}", s.handleGetOrganization)
+	mux.HandleFunc("POST /v2/orgs/{orgId}/teams", s.handleCreateOrgTeam)
+	mux.HandleFunc("POST /v2/orgs/{orgId}/invitations", s.handleCreateOrgInvitation)
+	mux.HandleFunc("DELETE /v2/orgs/{orgId}/invitations/{invitationId}", s.handleRevokeOrgInvitation)
+	mux.HandleFunc("PATCH /v2/orgs/{orgId}/members/{memberId}", s.handleUpdateOrgMember)
+	mux.HandleFunc("DELETE /v2/orgs/{orgId}/members/{memberId}", s.handleRemoveOrgMember)
+	mux.HandleFunc("GET /v2/invitations", s.handleListIncomingInvitations)
+	mux.HandleFunc("POST /v2/invitations/{kind}/{invitationId}/accept", s.handleAcceptIncomingInvitation)
+	mux.HandleFunc("POST /v2/invitations/{kind}/{invitationId}/decline", s.handleDeclineIncomingInvitation)
 
 	// Emit RFC 9457 Problem Details JSON for unmatched routes instead of Go's plain-text 404.
 	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {

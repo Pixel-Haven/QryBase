@@ -63,10 +63,13 @@
                            TextTrimming="CharacterEllipsis" />
             </Border>
 
-            <!-- Right Pill: Inspector Toggle -->
+            <!-- Right Pill: Org/Team Sync Vaults + Inspector Toggle -->
             <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
                 <Border CornerRadius="14" Height="28" Padding="4,0" Background="{StaticResource QbDarkPanelBrush}" BorderBrush="{StaticResource QbDarkBorderBrush}" BorderThickness="1">
-                    <Button Content="◨" Click="OnToggleInspectorClick" Padding="7,2" FontSize="11.5" Background="{StaticResource QbTransparentBrush}" BorderThickness="0" ToolTipService.ToolTip="Toggle Right Inspector" />
+                    <StackPanel Orientation="Horizontal" Spacing="2">
+                        <Button x:Name="VaultsButton" Content="Vaults" Click="OnOpenVaultsClick" Padding="8,2" FontSize="11.5" Background="{StaticResource QbTransparentBrush}" BorderThickness="0" ToolTipService.ToolTip="Personal, Organization &amp; Team E2EE Sync Vaults" />
+                        <Button Content="◨" Click="OnToggleInspectorClick" Padding="7,2" FontSize="11.5" Background="{StaticResource QbTransparentBrush}" BorderThickness="0" ToolTipService.ToolTip="Toggle Right Inspector" />
+                    </StackPanel>
                 </Border>
             </StackPanel>
         </Grid>

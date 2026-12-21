@@ -12,13 +12,20 @@ struct WelcomeView: View {
     private var t: QryBaseTheme { state.theme }
 
     private var filtered: [SavedConnectionItem] {
-        guard !searchText.trimmingCharacters(in: .whitespaces).isEmpty else {
-            return state.connections
+        let vaultScoped: [SavedConnectionItem]
+        if state.selectedVaultFilter == "all" {
+            vaultScoped = state.connections
+        } else {
+            vaultScoped = state.connections.filter { $0.syncScope == state.selectedVaultFilter }
         }
-        return state.connections.filter {
+        guard !searchText.trimmingCharacters(in: .whitespaces).isEmpty else {
+            return vaultScoped
+        }
+        return vaultScoped.filter {
             $0.name.localizedCaseInsensitiveContains(searchText)
                 || $0.subtitle.localizedCaseInsensitiveContains(searchText)
                 || $0.engine.displayName.localizedCaseInsensitiveContains(searchText)
+                || $0.syncScopeLabel.localizedCaseInsensitiveContains(searchText)
         }
     }
 
@@ -95,9 +102,25 @@ struct WelcomeView: View {
                     .lineLimit(1)
 
                 HStack(spacing: 6) {
-                    Button(state.accountEmail ?? "Account") { state.showSelfHostModal = true }
-                        .buttonStyle(NeutralOutlineButtonStyle(theme: t))
-                    Button("Self-Host") { state.showSelfHostModal = true }
+                    Button {
+                        state.showSelfHostModal = true
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text(state.accountEmail ?? "Account")
+                                .lineLimit(1)
+                            if !state.cloudIncomingInvitations.isEmpty {
+                                Text("\(state.cloudIncomingInvitations.count)")
+                                    .font(.system(size: 9.5, weight: .bold))
+                                    .foregroundStyle(.black)
+                                    .padding(.horizontal, 4)
+                                    .padding(.vertical, 1)
+                                    .background(QryBasePalette.brandEmerald)
+                                    .clipShape(Capsule())
+                            }
+                        }
+                    }
+                    .buttonStyle(NeutralOutlineButtonStyle(theme: t))
+                    Button("Orgs & Sync") { state.showSelfHostModal = true }
                         .buttonStyle(NeutralOutlineButtonStyle(theme: t))
                     Button {
                         state.showAiSettingsModal = true
@@ -225,10 +248,41 @@ struct WelcomeView: View {
                             .stroke(t.border, lineWidth: 1)
                     )
                     .clipShape(Capsule())
+
+                    if state.cloudSignedIn {
+                        Button {
+                            Task { await state.syncAllVaultsAsync() }
+                        } label: {
+                            if state.isSyncingCloud {
+                                ProgressView()
+                                    .controlSize(.mini)
+                                    .frame(width: 22, height: 22)
+                            } else {
+                                Image(systemName: "arrow.triangle.2.circlepath")
+                                    .frame(width: 22, height: 22)
+                            }
+                        }
+                        .buttonStyle(NeutralOutlineButtonStyle(theme: t))
+                        .help("Sync Personal, Organization & Team E2EE Vaults")
+                        .disabled(state.isSyncingCloud)
+                    }
                 }
                 .padding(.top, 12)
                 .padding(.horizontal, 12)
                 .padding(.bottom, 10)
+
+                if state.cloudSignedIn || state.connections.contains(where: { $0.syncScope != "personal" }) {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            vaultFilterChip(id: "all", label: "All Vaults")
+                            ForEach(state.availableSyncVaults) { vault in
+                                vaultFilterChip(id: vault.scope, label: vault.label)
+                            }
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.bottom, 8)
+                    }
+                }
 
                 Rectangle().fill(t.border).frame(height: 1)
 
@@ -319,6 +373,25 @@ struct WelcomeView: View {
         }
         .ignoresSafeArea(.all, edges: .top)
         .frame(minWidth: 720, minHeight: 500)
+    }
+
+    private func vaultFilterChip(id: String, label: String) -> some View {
+        let active = state.selectedVaultFilter == id
+        return Button {
+            state.selectedVaultFilter = id
+        } label: {
+            Text(label)
+                .font(.system(size: 11, weight: active ? .semibold : .medium))
+                .foregroundStyle(active ? t.text : t.muted)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 4)
+                .background(active ? t.panel : Color.clear)
+                .overlay(
+                    Capsule().stroke(active ? QryBasePalette.brandEmerald.opacity(0.6) : t.border, lineWidth: 1)
+                )
+                .clipShape(Capsule())
+        }
+        .buttonStyle(.plain)
     }
 
     private func performBackupDatabase() {
@@ -446,6 +519,16 @@ private struct ConnectionRowView: View {
                     Text("(\(conn.environment.rawValue))")
                         .font(.system(size: 11.5))
                         .foregroundStyle(conn.environment.accent)
+                    if conn.syncScope != "personal" {
+                        Text(conn.syncScope.hasPrefix("org:") ? "ORG · \(conn.syncScopeLabel.replacingOccurrences(of: "Org: ", with: ""))" : "TEAM · \(conn.syncScopeLabel.replacingOccurrences(of: "Team: ", with: ""))")
+                            .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(QryBasePalette.brandEmerald)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1.5)
+                            .background(QryBasePalette.brandEmerald.opacity(0.12))
+                            .overlay(Capsule().stroke(QryBasePalette.brandEmerald.opacity(0.35), lineWidth: 1))
+                            .clipShape(Capsule())
+                    }
                 }
                 Text(conn.subtitle)
                     .font(.system(size: 11, design: .monospaced))

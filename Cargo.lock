@@ -1348,7 +1348,10 @@ dependencies = [
 name = "qb-ffi"
 version = "0.2.1"
 dependencies = [
+ "aws-lc-rs",
+ "base64 0.22.1",
  "qb-ai",
+ "qb-cloud-api",
  "qb-compare",
  "qb-core",
  "qb-driver-kafka",
@@ -1358,11 +1361,14 @@ dependencies = [
  "qb-driver-sqlite",
  "qb-export",
  "qb-foreign-import",
+ "qb-keys",
  "qb-session",
  "qb-sql",
+ "qb-sync",
  "serde",
  "serde_json",
  "tokio",
+ "uuid",
  "zeroize",
 ]
 

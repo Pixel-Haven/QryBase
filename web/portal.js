@@ -91,6 +91,11 @@
   let activeTeamId = null;
   let requestedTeamId = null;
   let teamDetailSeq = 0;
+  let activeOrgId = null;
+  let requestedOrgId = null;
+  let orgDetailSeq = 0;
+  let cachedOrgs = [];
+  let cachedTeams = [];
   let checkServerSeq = 0;
   let authSessionSeq = 0;
   let loadDataSeq = 0;
@@ -1071,6 +1076,23 @@
     document.getElementById("team-invites-tbody").innerHTML = "";
   }
 
+  function clearOrgDetailDOM() {
+    const panel = document.getElementById("org-detail-panel");
+    if (panel) panel.style.display = "none";
+    const title = document.getElementById("org-detail-title");
+    if (title) title.textContent = "Organization Details";
+    const scope = document.getElementById("org-detail-scope");
+    if (scope) scope.textContent = "";
+    const meta = document.getElementById("org-detail-meta");
+    if (meta) meta.textContent = "";
+    const mb = document.getElementById("org-members-tbody");
+    if (mb) mb.innerHTML = "";
+    const ib = document.getElementById("org-invites-tbody");
+    if (ib) ib.innerHTML = "";
+    const tb = document.getElementById("org-teams-tbody");
+    if (tb) tb.innerHTML = "";
+  }
+
   function clearAuthenticatedDOM() {
     authSessionSeq += 1;
     loadDataSeq += 1;
@@ -1078,6 +1100,11 @@
     activeTeamId = null;
     requestedTeamId = null;
     teamDetailSeq += 1;
+    activeOrgId = null;
+    requestedOrgId = null;
+    orgDetailSeq += 1;
+    cachedOrgs = [];
+    cachedTeams = [];
     isSignedIn = false;
     unlockedFeatures = new Set();
     billingOverview = null;
@@ -1101,10 +1128,15 @@
     document.getElementById("entitlement-inspector").style.display = "none";
     document.getElementById("ent-kid-badge").textContent = "";
     document.getElementById("ent-jwt-json").textContent = "";
-    document.getElementById("sync-limits-line").textContent = "Sign in to inspect personal, history, and team scopes.";
+    document.getElementById("sync-limits-line").textContent = "Sign in to inspect personal, organization, team, and history scopes.";
     document.getElementById("sync-tbody").innerHTML = `<tr><td colspan="6" class="null">Sign in to inspect sync scopes.</td></tr>`;
     document.getElementById("sync-etag-badge").textContent = "ETag: —";
+    const incCard = document.getElementById("incoming-invites-card");
+    if (incCard) incCard.style.display = "none";
+    const orgsBody = document.getElementById("orgs-tbody");
+    if (orgsBody) orgsBody.innerHTML = `<tr><td colspan="7" class="null">Sign in to view or create organizations.</td></tr>`;
     document.getElementById("teams-tbody").innerHTML = `<tr><td colspan="6" class="null">Sign in to view or create teams.</td></tr>`;
+    clearOrgDetailDOM();
     clearTeamDetailDOM();
     document.getElementById("share-limits-badge").textContent = "Limits: —";
     document.getElementById("shares-tbody").innerHTML = `<tr><td colspan="6" class="null">Sign in to manage share links.</td></tr>`;
@@ -1176,11 +1208,13 @@
     const myAuthSeq = authSessionSeq;
     const myLoadSeq = ++loadDataSeq;
     try {
-      const [meRes, devRes, syncRes, teamsRes, sharesRes, limRes] = await Promise.all([
+      const [meRes, devRes, syncRes, orgsRes, teamsRes, invRes, sharesRes, limRes] = await Promise.all([
         apiFetch("/v2/me", { originOverride: origin }),
         apiFetch("/v2/devices", { originOverride: origin }),
         apiFetch("/v2/sync/scopes", { originOverride: origin }),
+        apiFetch("/v2/orgs", { originOverride: origin }).catch(() => ({ data: { organizations: [] } })),
         apiFetch("/v2/teams", { originOverride: origin }),
+        apiFetch("/v2/invitations", { originOverride: origin }).catch(() => ({ data: { invitations: [] } })),
         apiFetch("/v2/shares", { originOverride: origin }),
         apiFetch("/v2/share-limits", { originOverride: origin }),
       ]);
@@ -1190,6 +1224,8 @@
       renderOverview(meRes.data);
       renderDevices((devRes.data && devRes.data.devices) || []);
       renderSyncScopes(syncRes.data || {}, syncRes.resp.headers.get("ETag") || "—");
+      renderIncomingInvitations((invRes.data && invRes.data.invitations) || []);
+      renderOrganizations((orgsRes.data && orgsRes.data.organizations) || []);
       renderTeams((teamsRes.data && teamsRes.data.teams) || []);
       renderShares((sharesRes.data && sharesRes.data.shares) || [], limRes.data);
       await loadBillingOverview();
@@ -1388,9 +1424,23 @@
     tbody.innerHTML = "";
     for (const sc of scopes) {
       const tr = document.createElement("tr");
-      [sc.scope, sc.scope_type, sc.role, String(sc.epoch), String(sc.horizon), sc.stopped ? "STOPPED" : "ACTIVE"].forEach((val, idx) => {
+      const typeLabel = sc.scope_type === "org"
+        ? "Organization"
+        : sc.scope_type === "team"
+          ? "Team"
+          : sc.scope_type === "personal"
+            ? "Personal"
+            : "History";
+      [sc.scope, typeLabel, sc.role, String(sc.epoch), String(sc.horizon), sc.stopped ? "STOPPED" : "ACTIVE"].forEach((val, idx) => {
         const td = document.createElement("td");
-        td.textContent = val;
+        if (idx === 1) {
+          const b = document.createElement("span");
+          b.className = sc.scope_type === "org" || sc.scope_type === "team" ? "badge mono" : "badge badge-neutral mono";
+          b.textContent = val;
+          td.appendChild(b);
+        } else {
+          td.textContent = val;
+        }
         if (idx === 5) td.style.color = sc.stopped ? "var(--qb-prod-accent)" : "var(--qb-emerald)";
         tr.appendChild(td);
       });
@@ -1398,8 +1448,328 @@
     }
   }
 
+  function updateOrgTeamCountBadge() {
+    const el = document.getElementById("nav-team-count");
+    if (el) el.textContent = String(cachedOrgs.length + cachedTeams.length);
+  }
+
+  function renderIncomingInvitations(invitations) {
+    const card = document.getElementById("incoming-invites-card");
+    const badge = document.getElementById("incoming-invites-badge");
+    const tbody = document.getElementById("incoming-invites-tbody");
+    if (!card || !tbody) return;
+    tbody.innerHTML = "";
+    if (!invitations || invitations.length === 0) {
+      card.style.display = "none";
+      return;
+    }
+    card.style.display = "block";
+    if (badge) badge.textContent = `${invitations.length} pending`;
+    for (const inv of invitations) {
+      const tr = document.createElement("tr");
+      const tdType = document.createElement("td");
+      const typeBadge = document.createElement("span");
+      typeBadge.className = "badge mono";
+      typeBadge.textContent = inv.kind === "org" ? "ORG" : "TEAM";
+      tdType.appendChild(typeBadge);
+
+      const tdName = document.createElement("td");
+      tdName.textContent = `${inv.target_name} (${inv.target_slug})`;
+
+      const tdRole = document.createElement("td");
+      tdRole.className = "mono";
+      tdRole.textContent = inv.role;
+
+      const tdBy = document.createElement("td");
+      tdBy.textContent = inv.invited_by_email || "—";
+
+      const tdAct = document.createElement("td");
+      tdAct.style.display = "flex";
+      tdAct.style.gap = "6px";
+
+      const acceptBtn = document.createElement("button");
+      acceptBtn.className = "btn btn-sm btn-primary";
+      acceptBtn.type = "button";
+      acceptBtn.textContent = "Accept";
+      acceptBtn.addEventListener("click", () => respondToInvitation(inv, "accept"));
+
+      const declineBtn = document.createElement("button");
+      declineBtn.className = "btn btn-sm btn-danger";
+      declineBtn.type = "button";
+      declineBtn.textContent = "Decline";
+      declineBtn.addEventListener("click", () => respondToInvitation(inv, "decline"));
+
+      tdAct.append(acceptBtn, declineBtn);
+      tr.append(tdType, tdName, tdRole, tdBy, tdAct);
+      tbody.appendChild(tr);
+    }
+  }
+
+  async function respondToInvitation(inv, action) {
+    const myAuthSeq = authSessionSeq;
+    let reqOrigin;
+    try {
+      reqOrigin = getOrigin();
+    } catch (err) {
+      showBanner(err.message, "error");
+      return;
+    }
+    try {
+      await apiFetch(`/v2/invitations/${encodeURIComponent(inv.kind)}/${encodeURIComponent(inv.invitation_id)}/${action}`, {
+        method: "POST",
+        originOverride: reqOrigin,
+      });
+      if (myAuthSeq !== authSessionSeq) return;
+      showBanner(
+        action === "accept"
+          ? `Joined ${inv.kind === "org" ? "organization" : "team"} "${inv.target_name}" — encrypted sync vault unlocked!`
+          : `Declined invitation to "${inv.target_name}".`,
+        "ok",
+      );
+      await loadAllAuthenticatedData();
+    } catch (err) {
+      if (myAuthSeq !== authSessionSeq) return;
+      showBanner(`Invitation ${action} failed: ${err.message}`, "error");
+    }
+  }
+
+  function renderOrganizations(orgs) {
+    cachedOrgs = orgs || [];
+    updateOrgTeamCountBadge();
+    if (activeOrgId && !cachedOrgs.some((o) => o && o.organization_id === activeOrgId)) {
+      activeOrgId = null;
+      clearOrgDetailDOM();
+    }
+    if (requestedOrgId && !cachedOrgs.some((o) => o && o.organization_id === requestedOrgId)) {
+      requestedOrgId = activeOrgId;
+      orgDetailSeq += 1;
+    }
+
+    // Populate optional parent org selector on Create Team form
+    const parentSel = document.getElementById("team-parent-org");
+    if (parentSel) {
+      const prev = parentSel.value;
+      parentSel.innerHTML = `<option value="">Standalone Team</option>`;
+      for (const o of cachedOrgs) {
+        if (o.role === "owner" || o.role === "admin") {
+          const opt = document.createElement("option");
+          opt.value = o.organization_id;
+          opt.textContent = `Org: ${o.name}`;
+          parentSel.appendChild(opt);
+        }
+      }
+      if (prev && Array.from(parentSel.options).some((opt) => opt.value === prev)) {
+        parentSel.value = prev;
+      }
+    }
+
+    const tbody = document.getElementById("orgs-tbody");
+    if (!tbody) return;
+    tbody.innerHTML = "";
+    if (cachedOrgs.length === 0) {
+      tbody.innerHTML = `<tr><td colspan="7" class="null">No organizations yet. Create one above to enable org-wide E2EE sync vaults and grouped teams.</td></tr>`;
+      return;
+    }
+    for (const org of cachedOrgs) {
+      const tr = document.createElement("tr");
+      [
+        org.name,
+        org.slug,
+        org.role,
+        String(org.member_count ?? 1),
+        String(org.team_count ?? 0),
+        org.sync_scope || `org:${org.organization_id}`,
+      ].forEach((val, idx) => {
+        const td = document.createElement("td");
+        if (idx === 1 || idx === 2 || idx === 5) td.className = "mono";
+        td.textContent = val;
+        tr.appendChild(td);
+      });
+      const act = document.createElement("td");
+      const openBtn = document.createElement("button");
+      openBtn.className = "btn btn-sm";
+      openBtn.type = "button";
+      openBtn.textContent = "Manage";
+      openBtn.addEventListener("click", () => loadOrgDetail(org.organization_id));
+      act.appendChild(openBtn);
+      tr.appendChild(act);
+      tbody.appendChild(tr);
+    }
+  }
+
+  async function loadOrgDetail(orgId) {
+    const myAuthSeq = authSessionSeq;
+    let reqOrigin;
+    try {
+      reqOrigin = getOrigin();
+    } catch (err) {
+      showBanner(err.message, "error");
+      return;
+    }
+    const reqSeq = ++orgDetailSeq;
+    requestedOrgId = orgId;
+    try {
+      const { data: det } = await apiFetch(`/v2/orgs/${encodeURIComponent(orgId)}`, {
+        originOverride: reqOrigin,
+      });
+      if (reqSeq !== orgDetailSeq || myAuthSeq !== authSessionSeq || !det) return;
+      activeOrgId = orgId;
+      const org = det.organization;
+      const isAdmin = org.role === "owner" || org.role === "admin";
+      document.getElementById("org-detail-panel").style.display = "block";
+      document.getElementById("org-detail-title").textContent = `${org.name} (${org.slug})`;
+      document.getElementById("org-detail-scope").textContent = org.sync_scope;
+      document.getElementById("org-detail-meta").textContent =
+        `Your Role: ${org.role} · Members: ${(det.members || []).length} · Teams: ${(det.teams || []).length} · Password Sync: ${org.password_sync_enabled ? "ON" : "OFF"}`;
+
+      const inviteForm = document.getElementById("invite-org-member-form");
+      if (inviteForm) inviteForm.style.display = isAdmin ? "flex" : "none";
+      const createTeamForm = document.getElementById("create-org-team-form");
+      if (createTeamForm) createTeamForm.style.display = isAdmin ? "flex" : "none";
+
+      // Members
+      const mBody = document.getElementById("org-members-tbody");
+      mBody.innerHTML = "";
+      for (const m of det.members || []) {
+        const tr = document.createElement("tr");
+        const tdE = document.createElement("td"); tdE.textContent = m.email;
+        const tdR = document.createElement("td");
+        const tdA = document.createElement("td");
+        if (isAdmin && m.email !== currentAccountEmail) {
+          const sel = document.createElement("select");
+          sel.className = "select";
+          sel.style.padding = "3px 6px";
+          sel.style.fontSize = "11.5px";
+          const roles = org.role === "owner" ? ["owner", "admin", "editor", "viewer"] : ["admin", "editor", "viewer"];
+          for (const r of roles) {
+            const opt = document.createElement("option");
+            opt.value = r;
+            opt.textContent = r;
+            if (r === m.role) opt.selected = true;
+            sel.appendChild(opt);
+          }
+          sel.addEventListener("change", async () => {
+            try {
+              await apiFetch(`/v2/orgs/${encodeURIComponent(orgId)}/members/${encodeURIComponent(m.member_id)}`, {
+                method: "PATCH",
+                originOverride: reqOrigin,
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ role: sel.value }),
+              });
+              showBanner(`Updated ${m.email} to ${sel.value}.`, "ok");
+              await loadOrgDetail(orgId);
+            } catch (err) {
+              showBanner(`Update role failed: ${err.message}`, "error");
+              await loadOrgDetail(orgId);
+            }
+          });
+          tdR.appendChild(sel);
+
+          const remBtn = document.createElement("button");
+          remBtn.className = "btn btn-sm btn-danger";
+          remBtn.type = "button";
+          remBtn.textContent = "Remove";
+          remBtn.addEventListener("click", async () => {
+            try {
+              await apiFetch(`/v2/orgs/${encodeURIComponent(orgId)}/members/${encodeURIComponent(m.member_id)}`, {
+                method: "DELETE",
+                originOverride: reqOrigin,
+              });
+              showBanner(`Removed ${m.email} from ${org.name}.`, "ok");
+              await loadOrgDetail(orgId);
+            } catch (err) {
+              showBanner(`Remove member failed: ${err.message}`, "error");
+            }
+          });
+          tdA.appendChild(remBtn);
+        } else {
+          tdR.className = "mono";
+          tdR.textContent = m.role;
+          tdA.className = "null";
+          tdA.textContent = "—";
+        }
+        tr.append(tdE, tdR, tdA);
+        mBody.appendChild(tr);
+      }
+
+      // Invitations
+      const iBody = document.getElementById("org-invites-tbody");
+      iBody.innerHTML = "";
+      const invs = det.invitations || [];
+      if (!isAdmin) {
+        iBody.innerHTML = `<tr><td colspan="4" class="null">Owner or Admin role required to manage org invitations.</td></tr>`;
+      } else if (invs.length === 0) {
+        iBody.innerHTML = `<tr><td colspan="4" class="null">No pending org invitations.</td></tr>`;
+      } else {
+        for (const inv of invs) {
+          const tr = document.createElement("tr");
+          [inv.email, inv.role, "PENDING"].forEach((v) => {
+            const td = document.createElement("td"); td.textContent = v; tr.appendChild(td);
+          });
+          const actTd = document.createElement("td");
+          const btn = document.createElement("button");
+          btn.className = "btn btn-sm btn-danger";
+          btn.type = "button";
+          btn.textContent = "Revoke";
+          btn.addEventListener("click", async () => {
+            try {
+              await apiFetch(`/v2/orgs/${encodeURIComponent(orgId)}/invitations/${encodeURIComponent(inv.invitation_id)}`, {
+                method: "DELETE",
+                originOverride: reqOrigin,
+              });
+              showBanner(`Revoked org invitation for ${inv.email}.`, "ok");
+              await loadOrgDetail(orgId);
+            } catch (err) {
+              showBanner(`Revoke org invitation failed: ${err.message}`, "error");
+            }
+          });
+          actTd.appendChild(btn);
+          tr.appendChild(actTd);
+          iBody.appendChild(tr);
+        }
+      }
+
+      // Nested Org Teams
+      const tBody = document.getElementById("org-teams-tbody");
+      tBody.innerHTML = "";
+      const orgTeams = det.teams || [];
+      if (orgTeams.length === 0) {
+        tBody.innerHTML = `<tr><td colspan="5" class="null">No teams in this organization yet. Add one above.</td></tr>`;
+      } else {
+        for (const tm of orgTeams) {
+          const tr = document.createElement("tr");
+          [tm.name, tm.slug, String(tm.member_count ?? 1), tm.sync_scope].forEach((v, idx) => {
+            const td = document.createElement("td");
+            if (idx === 1 || idx === 3) td.className = "mono";
+            td.textContent = v;
+            tr.appendChild(td);
+          });
+          const tdAct = document.createElement("td");
+          if (tm.is_member) {
+            const mBtn = document.createElement("button");
+            mBtn.className = "btn btn-sm";
+            mBtn.type = "button";
+            mBtn.textContent = "Manage Team";
+            mBtn.addEventListener("click", () => loadTeamDetail(tm.team_id));
+            tdAct.appendChild(mBtn);
+          } else {
+            tdAct.className = "null";
+            tdAct.textContent = "Not a member";
+          }
+          tr.appendChild(tdAct);
+          tBody.appendChild(tr);
+        }
+      }
+    } catch (err) {
+      if (reqSeq !== orgDetailSeq || myAuthSeq !== authSessionSeq) return;
+      requestedOrgId = activeOrgId;
+      showBanner(`Failed to load organization details: ${err.message}`, "error");
+    }
+  }
+
   function renderTeams(teams) {
-    document.getElementById("nav-team-count").textContent = String(teams.length);
+    cachedTeams = teams || [];
+    updateOrgTeamCountBadge();
     if (activeTeamId && !teams.some((tm) => tm && tm.team_id === activeTeamId)) {
       activeTeamId = null;
       clearTeamDetailDOM();
@@ -1421,9 +1791,10 @@
         tm.slug,
         tm.password_sync_enabled ? "Enabled" : "Disabled",
         tm.seat_limit == null ? "Unlimited" : String(tm.seat_limit),
-        tm.team_id,
-      ].forEach((val) => {
+        `team:${tm.team_id}`,
+      ].forEach((val, idx) => {
         const td = document.createElement("td");
+        if (idx === 1 || idx === 4) td.className = "mono";
         td.textContent = val;
         tr.appendChild(td);
       });
@@ -1481,11 +1852,67 @@
 
       const mBody = document.getElementById("team-members-tbody");
       mBody.innerHTML = "";
+      const myMember = (det.members || []).find((m) => m.email === currentAccountEmail);
+      const isTeamAdmin = myMember && (myMember.role === "owner" || myMember.role === "admin");
       for (const m of det.members || []) {
         const tr = document.createElement("tr");
         const tdE = document.createElement("td"); tdE.textContent = m.email;
-        const tdR = document.createElement("td"); tdR.textContent = m.role;
-        tr.append(tdE, tdR);
+        const tdR = document.createElement("td");
+        const tdA = document.createElement("td");
+        if (isTeamAdmin && m.email !== currentAccountEmail) {
+          const sel = document.createElement("select");
+          sel.className = "select";
+          sel.style.padding = "3px 6px";
+          sel.style.fontSize = "11.5px";
+          const roles = myMember.role === "owner" ? ["owner", "admin", "editor", "viewer"] : ["admin", "editor", "viewer"];
+          for (const r of roles) {
+            const opt = document.createElement("option");
+            opt.value = r;
+            opt.textContent = r;
+            if (r === m.role) opt.selected = true;
+            sel.appendChild(opt);
+          }
+          sel.addEventListener("change", async () => {
+            try {
+              await apiFetch(`/v2/teams/${encodeURIComponent(teamId)}/members/${encodeURIComponent(m.member_id)}`, {
+                method: "PATCH",
+                originOverride: reqOrigin,
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ role: sel.value }),
+              });
+              showBanner(`Updated ${m.email} to ${sel.value}.`, "ok");
+              await loadTeamDetail(teamId);
+            } catch (err) {
+              showBanner(`Update member failed: ${err.message}`, "error");
+              await loadTeamDetail(teamId);
+            }
+          });
+          tdR.appendChild(sel);
+
+          const remBtn = document.createElement("button");
+          remBtn.className = "btn btn-sm btn-danger";
+          remBtn.type = "button";
+          remBtn.textContent = "Remove";
+          remBtn.addEventListener("click", async () => {
+            try {
+              await apiFetch(`/v2/teams/${encodeURIComponent(teamId)}/members/${encodeURIComponent(m.member_id)}`, {
+                method: "DELETE",
+                originOverride: reqOrigin,
+              });
+              showBanner(`Removed ${m.email} from team.`, "ok");
+              await loadTeamDetail(teamId);
+            } catch (err) {
+              showBanner(`Remove member failed: ${err.message}`, "error");
+            }
+          });
+          tdA.appendChild(remBtn);
+        } else {
+          tdR.className = "mono";
+          tdR.textContent = m.role;
+          tdA.className = "null";
+          tdA.textContent = "—";
+        }
+        tr.append(tdE, tdR, tdA);
         mBody.appendChild(tr);
       }
 
@@ -1632,6 +2059,22 @@
     checkServer();
   });
   document.getElementById("btn-reload-all").addEventListener("click", () => loadAllAuthenticatedData(true));
+  const copyNativeTokenBtn = document.getElementById("btn-copy-native-token");
+  if (copyNativeTokenBtn) {
+    copyNativeTokenBtn.addEventListener("click", async () => {
+      const tok = getAccessToken();
+      if (!tok) {
+        showBanner("Sign in first before copying a desktop sync token.", "error");
+        return;
+      }
+      try {
+        await navigator.clipboard.writeText(tok);
+        showBanner("Copied session access token to clipboard — paste it in QryBase Desktop (Account → Orgs & Sync). Keep it private.", "ok");
+      } catch {
+        showBanner("Clipboard blocked by browser; please allow clipboard access and retry.", "error");
+      }
+    });
+  }
   refreshBtn.addEventListener("click", rotateRefreshToken);
   signoutBtn.addEventListener("click", signOut);
 
@@ -1679,6 +2122,114 @@
     }
   });
 
+  const createOrgForm = document.getElementById("create-org-form");
+  if (createOrgForm) {
+    createOrgForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const myAuthSeq = authSessionSeq;
+      let reqOrigin;
+      try {
+        reqOrigin = getOrigin();
+      } catch (err) {
+        showBanner(err.message, "error");
+        return;
+      }
+      try {
+        const name = document.getElementById("org-name").value.trim();
+        const slug = document.getElementById("org-slug").value.trim().toLowerCase();
+        const { data } = await apiFetch("/v2/orgs", {
+          method: "POST",
+          originOverride: reqOrigin,
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name, slug }),
+        });
+        if (myAuthSeq !== authSessionSeq) return;
+        document.getElementById("org-name").value = "";
+        document.getElementById("org-slug").value = "";
+        showBanner(`Created Organization "${data.name}" with E2EE sync scope ${data.sync_scope}.`, "ok");
+        await loadAllAuthenticatedData();
+        if (myAuthSeq !== authSessionSeq) return;
+        await loadOrgDetail(data.organization_id);
+      } catch (err) {
+        if (myAuthSeq !== authSessionSeq) return;
+        showBanner(`Create organization failed: ${err.message}`, "error");
+      }
+    });
+  }
+
+  const inviteOrgForm = document.getElementById("invite-org-member-form");
+  if (inviteOrgForm) {
+    inviteOrgForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      if (!activeOrgId) return;
+      const orgId = activeOrgId;
+      const myAuthSeq = authSessionSeq;
+      let reqOrigin;
+      try {
+        reqOrigin = getOrigin();
+      } catch (err) {
+        showBanner(err.message, "error");
+        return;
+      }
+      try {
+        const email = document.getElementById("invite-org-email").value.trim();
+        const role = document.getElementById("invite-org-role").value;
+        await apiFetch(`/v2/orgs/${encodeURIComponent(orgId)}/invitations`, {
+          method: "POST",
+          originOverride: reqOrigin,
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ email, role }),
+        });
+        if (myAuthSeq !== authSessionSeq) return;
+        document.getElementById("invite-org-email").value = "";
+        showBanner(`Invited ${email} to organization as ${role}.`, "ok");
+        if (requestedOrgId === orgId) {
+          await loadOrgDetail(orgId);
+        }
+      } catch (err) {
+        if (myAuthSeq !== authSessionSeq) return;
+        showBanner(`Org invite failed: ${err.message}`, "error");
+      }
+    });
+  }
+
+  const createOrgTeamForm = document.getElementById("create-org-team-form");
+  if (createOrgTeamForm) {
+    createOrgTeamForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      if (!activeOrgId) return;
+      const orgId = activeOrgId;
+      const myAuthSeq = authSessionSeq;
+      let reqOrigin;
+      try {
+        reqOrigin = getOrigin();
+      } catch (err) {
+        showBanner(err.message, "error");
+        return;
+      }
+      try {
+        const name = document.getElementById("org-team-name").value.trim();
+        const slug = document.getElementById("org-team-slug").value.trim().toLowerCase();
+        const { data } = await apiFetch(`/v2/orgs/${encodeURIComponent(orgId)}/teams`, {
+          method: "POST",
+          originOverride: reqOrigin,
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name, slug }),
+        });
+        if (myAuthSeq !== authSessionSeq) return;
+        document.getElementById("org-team-name").value = "";
+        document.getElementById("org-team-slug").value = "";
+        showBanner(`Added team "${data.name}" (team:${data.team_id}) to organization.`, "ok");
+        await loadAllAuthenticatedData();
+        if (myAuthSeq !== authSessionSeq) return;
+        await loadOrgDetail(orgId);
+      } catch (err) {
+        if (myAuthSeq !== authSessionSeq) return;
+        showBanner(`Create org team failed: ${err.message}`, "error");
+      }
+    });
+  }
+
   document.getElementById("create-team-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     const myAuthSeq = authSessionSeq;
@@ -1692,7 +2243,11 @@
     try {
       const name = document.getElementById("team-name").value.trim();
       const slug = document.getElementById("team-slug").value.trim().toLowerCase();
-      const { data } = await apiFetch("/v2/teams", {
+      const parentOrgId = (document.getElementById("team-parent-org") || {}).value || "";
+      const path = parentOrgId
+        ? `/v2/orgs/${encodeURIComponent(parentOrgId)}/teams`
+        : "/v2/teams";
+      const { data } = await apiFetch(path, {
         method: "POST",
         originOverride: reqOrigin,
         headers: { "Content-Type": "application/json" },

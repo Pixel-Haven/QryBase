@@ -62,6 +62,7 @@
         <h4>Power Features</h4>
         <a href="#scripts">Before / After Scripts</a>
         <a href="#ai-assistant">Built-In AI Assistant</a>
+        <a href="#org-team-sync">Org &amp; Team Sync</a>
         <a href="#updates">OTA Updates</a>
         <h4>Next Steps</h4>
         <a href="#ai">Use with AI Agents</a>
@@ -149,20 +150,33 @@ fi</pre>
         All API keys and OAuth tokens stay strictly in your macOS Keychain. QryBase sends table/column metadata only — never your row values. Self-hosted servers remain 100% air-gapped unless you configure your own provider.
       </p>
 
-      <h2 id="updates">6. Automatic Signed OTA Updates</h2>
+      <h2 id="org-team-sync">6. Personal, Organization &amp; Team E2EE Sync</h2>
+      <p>QryBase supports three isolated zero-knowledge Suite <code>qb1</code> sync vault scopes across macOS, Linux, Windows, and iOS/iPadOS:</p>
+      <ul>
+        <li><strong>Personal Vault (<code>personal</code>):</strong> Syncs your private connections and encrypted credentials across all of your devices.</li>
+        <li><strong>Organization Vault (<code>org:&lt;id&gt;</code>):</strong> Company-wide shared connections and queries accessible to every member of the organization, with nested Teams underneath.</li>
+        <li><strong>Team Vault (<code>team:&lt;id&gt;</code>):</strong> Fine-grained shared libraries scoped to a specific squad (e.g., <em>Billing</em>, <em>Data Platform</em>, <em>SRE</em>), standalone or nested inside an Organization.</li>
+      </ul>
+      <p>
+        Roles (<code>owner</code>, <code>admin</code>, <code>editor</code>, <code>viewer</code>) are enforced on the server — <code>viewer</code> accounts can pull and connect to shared databases while being blocked from modifying vault records.
+        Passwords and SSH keys are sealed locally via Suite <code>qb1</code> (<code>AES-256-GCM</code> + HKDF-SHA256) before leaving your device; plaintext secret fields are rejected at both client and server boundaries.
+        Manage organizations, teams, and incoming invitations inside the native app (<strong>Account → Orgs &amp; Teams</strong>) or at <a href="portal.html">account.qrybase.dev</a>.
+      </p>
+
+      <h2 id="updates">7. Automatic Signed OTA Updates</h2>
       <p>
         Click <strong>QryBase → Check for Updates…</strong> (or the download icon on the Welcome screen) to pull updates directly from <code>api.qrybase.dev</code> (or your own self-hosted server).
         Every macOS update is verified with <strong>Ed25519</strong> signatures, <strong>SHA-256</strong> archive checksums, and <code>codesign --verify --deep --strict</code> before swapping atomically on relaunch.
       </p>
 
-      <h2 id="ai">7. Connect Your AI Coding Agent</h2>
+      <h2 id="ai">8. Connect Your AI Coding Agent</h2>
       <p>Want Claude Code, Cursor, Codex, or Antigravity to inspect your database schemas or run read-only queries safely?</p>
       <p>
         <a class="btn btn-primary btn-sm" href="agents.html">Open the AI Agents Page</a>
         <a class="btn btn-sm" style="margin-left:6px;" href="llms.txt">Read llms.txt</a>
       </p>
 
-      <h2 id="self-hosting">8. Self-Host Sync (Optional)</h2>
+      <h2 id="self-hosting">9. Self-Host Sync (Optional)</h2>
       <p>QryBase works 100% offline with zero server needed. If your team wants private encrypted sync on your own server, run the single Docker Compose stack:</p>
       <pre class="code-box mono">cd cloud/deploy
 cp .env.example .env

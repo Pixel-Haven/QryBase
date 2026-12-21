@@ -5,11 +5,12 @@
 
 use gtk4::prelude::*;
 use gtk4::{
-    Box as GtkBox, Button, CssProvider, Label, ListBox, Orientation, Paned, PropagationPhase,
-    ScrolledWindow, SearchEntry, Spinner, TextView,
+    Box as GtkBox, Button, CssProvider, Entry, Label, ListBox, Orientation, Paned,
+    PropagationPhase, ScrolledWindow, SearchEntry, Spinner, TextView,
 };
 use libadwaita as adw;
 use libadwaita::prelude::{AdwDialogExt, AlertDialogExt};
+use qb_cloud_api::{CloudClient, ServerOrigin};
 use qb_core::{CellValue, SafeModeLevel, SchemaInfo};
 use qb_driver_sqlite::SqliteDriver;
 use qb_export::{ExportFormat, export_result_set};
@@ -218,11 +219,14 @@ fn build_workspace_window(app: &adw::Application, open_dialogs: Rc<Cell<u32>>) {
     banner.set_xalign(0.0);
     banner.set_hexpand(true);
 
-    // Pill 4: Right Inspector Toggle
+    // Pill 4: Org/Team Vaults Sync + Right Inspector Toggle
     let pill_right = GtkBox::new(Orientation::Horizontal, 2);
     pill_right.add_css_class("qb-pill");
+    let vaults_btn = Button::with_label("Vaults");
+    vaults_btn.set_tooltip_text(Some("Personal, Organization & Team E2EE Sync Vaults"));
     let inspector_toggle_btn = Button::with_label("◨");
     inspector_toggle_btn.set_tooltip_text(Some("Toggle Right Inspector"));
+    pill_right.append(&vaults_btn);
     pill_right.append(&inspector_toggle_btn);
 
     toolbar.append(&pill_left);
@@ -1346,6 +1350,236 @@ fn build_workspace_window(app: &adw::Application, open_dialogs: Rc<Cell<u32>>) {
                 }
             });
             dialog.present(Some(&win));
+        });
+    }
+
+    // Wire Org & Team E2EE Sync Vaults modal (non-blocking background tokio worker -> qb-cloud-api)
+    let saved_origin = Rc::new(RefCell::new(
+        std::env::var("QRYBASE_CLOUD_ORIGIN")
+            .ok()
+            .map(|s| s.trim().trim_end_matches('/').to_owned())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "https://api.qrybase.dev".to_owned()),
+    ));
+    let saved_token: Rc<RefCell<String>> = Rc::new(RefCell::new(String::new()));
+    {
+        let window_c = window.clone();
+        let footer_status_c = footer_status.clone();
+        let open_dialogs_c = Rc::clone(&open_dialogs);
+        let saved_origin = Rc::clone(&saved_origin);
+        let saved_token = Rc::clone(&saved_token);
+        vaults_btn.connect_clicked(move |_| {
+            let dialog = adw::AlertDialog::new(
+                Some("Organizations, Teams & E2EE Sync"),
+                Some("Connect to QryBase Cloud or your self-hosted server to manage Personal, Organization (org:<id>), and Team (team:<id>) sync vaults."),
+            );
+            dialog.add_response("close", "Close");
+            dialog.set_default_response(Some("close"));
+            dialog.set_close_response("close");
+
+            let content = GtkBox::new(Orientation::Vertical, 8);
+            content.set_width_request(440);
+
+            let origin_entry = Entry::new();
+            origin_entry.set_placeholder_text(Some("https://api.qrybase.dev"));
+            origin_entry.set_text(&saved_origin.borrow());
+
+            let token_entry = Entry::new();
+            token_entry.set_placeholder_text(Some("Portal OAuth access token (never logged)"));
+            token_entry.set_visibility(false);
+            token_entry.set_text(&saved_token.borrow());
+
+            let name_row = GtkBox::new(Orientation::Horizontal, 6);
+            let ws_name_entry = Entry::new();
+            ws_name_entry.set_placeholder_text(Some("New Org / Team Name"));
+            ws_name_entry.set_hexpand(true);
+            let ws_slug_entry = Entry::new();
+            ws_slug_entry.set_placeholder_text(Some("slug"));
+            ws_slug_entry.set_width_request(130);
+            name_row.append(&ws_name_entry);
+            name_row.append(&ws_slug_entry);
+
+            let btn_row = GtkBox::new(Orientation::Horizontal, 6);
+            let load_btn = Button::with_label("Connect & Load Vaults");
+            let create_org_btn = Button::with_label("Create Org");
+            let create_team_btn = Button::with_label("Create Team");
+            btn_row.append(&load_btn);
+            btn_row.append(&create_org_btn);
+            btn_row.append(&create_team_btn);
+
+            let summary_lbl = Label::new(Some(
+                "Sign in at account.qrybase.dev (or your self-hosted portal) and paste your token to load Personal, Org, and Team vaults.",
+            ));
+            summary_lbl.set_wrap(true);
+            summary_lbl.set_xalign(0.0);
+
+            content.append(&origin_entry);
+            content.append(&token_entry);
+            content.append(&name_row);
+            content.append(&btn_row);
+            content.append(&summary_lbl);
+            dialog.set_extra_child(Some(&content));
+
+            let run_cloud_action = {
+                let origin_entry = origin_entry.clone();
+                let token_entry = token_entry.clone();
+                let summary_lbl = summary_lbl.clone();
+                let footer_status_c = footer_status_c.clone();
+                let saved_origin = Rc::clone(&saved_origin);
+                let saved_token = Rc::clone(&saved_token);
+                move |action: String, name: String, slug: String| {
+                    let origin_str = origin_entry.text().to_string();
+                    let token_str = token_entry.text().to_string();
+                    *saved_origin.borrow_mut() = origin_str.clone();
+                    *saved_token.borrow_mut() = token_str.clone();
+                    summary_lbl.set_text("Contacting sync server…");
+
+                    let (tx, rx) = std::sync::mpsc::channel::<Result<String, String>>();
+                    std::thread::spawn(move || {
+                        let res = (|| -> Result<String, String> {
+                            let parsed =
+                                ServerOrigin::parse(&origin_str).map_err(|e| e.to_string())?;
+                            let client = CloudClient::new(parsed).map_err(|e| e.to_string())?;
+                            let rt = tokio::runtime::Runtime::new()
+                                .map_err(|e| format!("async runtime error: {e}"))?;
+                            rt.block_on(async {
+                                if action == "create_org" {
+                                    let org = client
+                                        .create_organization(&token_str, &name, &slug)
+                                        .await
+                                        .map_err(|e| e.to_string())?;
+                                    return Ok(format!(
+                                        "Created Organization '{}' ({})",
+                                        org.name, org.sync_scope
+                                    ));
+                                }
+                                if action == "create_team" {
+                                    let tm = client
+                                        .create_team(&token_str, &name, &slug)
+                                        .await
+                                        .map_err(|e| e.to_string())?;
+                                    return Ok(format!(
+                                        "Created Team '{}' (team:{})",
+                                        tm.name, tm.team_id
+                                    ));
+                                }
+                                let me = client
+                                    .get_me(&token_str)
+                                    .await
+                                    .map_err(|e| e.to_string())?;
+                                let orgs = client
+                                    .list_organizations(&token_str)
+                                    .await
+                                    .map(|r| r.organizations)
+                                    .unwrap_or_default();
+                                let teams = client
+                                    .list_teams(&token_str)
+                                    .await
+                                    .map(|r| r.teams)
+                                    .unwrap_or_default();
+                                let invites = client
+                                    .list_incoming_invitations(&token_str)
+                                    .await
+                                    .map(|r| r.invitations)
+                                    .unwrap_or_default();
+                                let scopes = client
+                                    .list_sync_scopes(&token_str, None)
+                                    .await
+                                    .ok()
+                                    .flatten()
+                                    .map(|(s, _)| s.scopes)
+                                    .unwrap_or_default();
+                                let org_names: Vec<String> = orgs
+                                    .iter()
+                                    .map(|o| format!("{} [{}]", o.name, o.role))
+                                    .collect();
+                                let team_names: Vec<String> =
+                                    teams.iter().map(|t| t.name.clone()).collect();
+                                Ok(format!(
+                                    "Signed in as {}\nScopes: {} active (Personal + Org + Team)\nOrganizations ({}): {}\nTeams ({}): {}\nPending Invitations: {}",
+                                    me.email,
+                                    scopes.len(),
+                                    orgs.len(),
+                                    if org_names.is_empty() {
+                                        "none".to_owned()
+                                    } else {
+                                        org_names.join(", ")
+                                    },
+                                    teams.len(),
+                                    if team_names.is_empty() {
+                                        "none".to_owned()
+                                    } else {
+                                        team_names.join(", ")
+                                    },
+                                    invites.len(),
+                                ))
+                            })
+                        })();
+                        let _ = tx.send(res);
+                    });
+
+                    let summary_lbl = summary_lbl.clone();
+                    let footer_status_c = footer_status_c.clone();
+                    gtk4::glib::timeout_add_local(
+                        std::time::Duration::from_millis(100),
+                        move || match rx.try_recv() {
+                            Ok(Ok(msg)) => {
+                                summary_lbl.set_text(&msg);
+                                footer_status_c.set_text("Org & Team Sync status updated");
+                                gtk4::glib::ControlFlow::Break
+                            }
+                            Ok(Err(err)) => {
+                                summary_lbl.set_text(&format!("Error: {err}"));
+                                gtk4::glib::ControlFlow::Break
+                            }
+                            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                                gtk4::glib::ControlFlow::Continue
+                            }
+                            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                                gtk4::glib::ControlFlow::Break
+                            }
+                        },
+                    );
+                }
+            };
+
+            {
+                let run = run_cloud_action.clone();
+                load_btn.connect_clicked(move |_| {
+                    run("load".to_owned(), String::new(), String::new());
+                });
+            }
+            {
+                let run = run_cloud_action.clone();
+                let ws_name_entry = ws_name_entry.clone();
+                let ws_slug_entry = ws_slug_entry.clone();
+                create_org_btn.connect_clicked(move |_| {
+                    run(
+                        "create_org".to_owned(),
+                        ws_name_entry.text().to_string(),
+                        ws_slug_entry.text().to_string(),
+                    );
+                });
+            }
+            {
+                let run = run_cloud_action.clone();
+                let ws_name_entry = ws_name_entry.clone();
+                let ws_slug_entry = ws_slug_entry.clone();
+                create_team_btn.connect_clicked(move |_| {
+                    run(
+                        "create_team".to_owned(),
+                        ws_name_entry.text().to_string(),
+                        ws_slug_entry.text().to_string(),
+                    );
+                });
+            }
+
+            let open_dialogs_r = Rc::clone(&open_dialogs_c);
+            open_dialogs_c.set(open_dialogs_c.get().saturating_add(1));
+            dialog.connect_response(None, move |_, _| {
+                open_dialogs_r.set(open_dialogs_r.get().saturating_sub(1));
+            });
+            dialog.present(Some(&window_c));
         });
     }
 

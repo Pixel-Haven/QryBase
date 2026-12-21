@@ -159,6 +159,48 @@ char *qb_ai_oauth_refresh_json(
     const char *refresh_token
 );
 
+char *qb_sync_generate_device_keys_json(void);
+char *qb_sync_derive_scope_key_json(const char *origin, const char *scope, const char *passphrase);
+char *qb_sync_register_device_json(const char *origin, const char *bearer, const char *body_json);
+char *qb_sync_fetch_workspace_json(const char *origin, const char *bearer, const char *dsk_pkcs8_b64);
+char *qb_sync_create_org_json(const char *origin, const char *bearer, const char *name, const char *slug);
+char *qb_sync_create_team_json(
+    const char *origin,
+    const char *bearer,
+    const char *name,
+    const char *slug,
+    const char *org_id
+);
+char *qb_sync_invite_member_json(
+    const char *origin,
+    const char *bearer,
+    const char *kind,
+    const char *target_id,
+    const char *email,
+    const char *role
+);
+char *qb_sync_respond_invitation_json(
+    const char *origin,
+    const char *bearer,
+    const char *kind,
+    const char *invitation_id,
+    const char *action
+);
+char *qb_sync_push_connection_json(
+    const char *origin,
+    const char *bearer,
+    const char *dsk_pkcs8_b64,
+    const char *req_json
+);
+char *qb_sync_pull_scope_json(
+    const char *origin,
+    const char *bearer,
+    const char *dsk_pkcs8_b64,
+    const char *scope,
+    const char *cursor,
+    const char *scope_key_b64
+);
+
 #ifdef __cplusplus
 }
 #endif

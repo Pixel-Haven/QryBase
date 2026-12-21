@@ -729,6 +729,113 @@ func (s *Service) ResendInvitation(ctx context.Context, callerID, teamID, invita
 	return inv, nil
 }
 
+// AcceptInvitation accepts a pending team invitation addressed to accountID's email.
+func (s *Service) AcceptInvitation(ctx context.Context, accountID, invitationID uuid.UUID, ip *netip.Addr) (api.Team, error) {
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return api.Team{}, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var accountEmail string
+	if err := tx.QueryRow(ctx, `SELECT LOWER(email) FROM accounts WHERE id = $1`, accountID).Scan(&accountEmail); err != nil {
+		return api.Team{}, err
+	}
+
+	var teamID uuid.UUID
+	var invEmail, role string
+	var invitedBy *uuid.UUID
+	err = tx.QueryRow(ctx, `
+		SELECT team_id, LOWER(email), role, invited_by
+		FROM team_invitations
+		WHERE id = $1 AND accepted_at IS NULL AND expires_at > NOW()
+		FOR UPDATE
+	`, invitationID).Scan(&teamID, &invEmail, &role, &invitedBy)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return api.Team{}, ErrNotFound
+	}
+	if err != nil {
+		return api.Team{}, err
+	}
+	if invEmail != accountEmail {
+		return api.Team{}, ErrForbidden
+	}
+
+	var team api.Team
+	if err := tx.QueryRow(ctx, `
+		SELECT id, name, slug, seat_limit, password_sync_enabled, created_at
+		FROM teams WHERE id = $1 FOR NO KEY UPDATE
+	`, teamID).Scan(&team.TeamId, &team.Name, &team.Slug, &team.SeatLimit, &team.PasswordSyncEnabled, &team.CreatedAt); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return api.Team{}, ErrNotFound
+		}
+		return api.Team{}, err
+	}
+	team.CreatedAt = team.CreatedAt.UTC()
+
+	if team.SeatLimit != nil {
+		var used int
+		if err := tx.QueryRow(ctx, `SELECT COUNT(*) FROM team_members WHERE team_id = $1 AND has_seat = TRUE`, teamID).Scan(&used); err != nil {
+			return api.Team{}, err
+		}
+		if used >= *team.SeatLimit {
+			return api.Team{}, ErrSeatLimitReached
+		}
+	}
+
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO team_members (team_id, account_id, role, has_seat, invited_by)
+		VALUES ($1, $2, $3, TRUE, $4)
+		ON CONFLICT (team_id, account_id) DO NOTHING
+	`, teamID, accountID, role, invitedBy); err != nil {
+		return api.Team{}, err
+	}
+
+	if _, err := tx.Exec(ctx, `UPDATE team_invitations SET accepted_at = NOW() WHERE id = $1`, invitationID); err != nil {
+		return api.Team{}, err
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return api.Team{}, err
+	}
+
+	_ = s.audit.Record(ctx, audit.Event{
+		ActorAccountID: &accountID,
+		Action:         "team.invitation_accepted",
+		TargetType:     "team",
+		TargetID:       teamID.String(),
+		Metadata:       map[string]any{"invitation_id": invitationID.String(), "role": role},
+		IP:             ip,
+	})
+	return team, nil
+}
+
+// DeclineInvitation declines and deletes a pending team invitation addressed to accountID's email.
+func (s *Service) DeclineInvitation(ctx context.Context, accountID, invitationID uuid.UUID, ip *netip.Addr) error {
+	var accountEmail string
+	if err := s.pool.QueryRow(ctx, `SELECT LOWER(email) FROM accounts WHERE id = $1`, accountID).Scan(&accountEmail); err != nil {
+		return err
+	}
+	tag, err := s.pool.Exec(ctx, `
+		DELETE FROM team_invitations
+		WHERE id = $1 AND LOWER(email) = $2 AND accepted_at IS NULL
+	`, invitationID, accountEmail)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	_ = s.audit.Record(ctx, audit.Event{
+		ActorAccountID: &accountID,
+		Action:         "team.invitation_declined",
+		TargetType:     "team_invitation",
+		TargetID:       invitationID.String(),
+		IP:             ip,
+	})
+	return nil
+}
+
 // AddMember adds an account directly to a team (used by invitation acceptance and tests), enforcing seat limits.
 func (s *Service) AddMember(ctx context.Context, teamID, accountID uuid.UUID, role api.TeamRole, hasSeat bool) (api.TeamMember, error) {
 	if !isValidTeamRole(role) {

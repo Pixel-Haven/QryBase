@@ -43,6 +43,8 @@ public sealed partial class MainWindow : Window
     private int _nextRowSeq = 1;
     private bool _rebuildingSidebar;
     private bool _checkingUpdates;
+    private string _syncOrigin = "https://api.qrybase.dev";
+    private string _syncBearerToken = "";
     private static readonly HttpClient UpdateHttp = new() { Timeout = TimeSpan.FromSeconds(8) };
     private const string ActiveSafeMode = "alert";
 
@@ -1309,6 +1311,171 @@ public sealed partial class MainWindow : Window
         catch (Exception ex)
         {
             if (!_closed) FooterStatus.Text = $"Commit failed: {ex.Message}";
+        }
+    }
+
+    private async void OnOpenVaultsClick(object sender, RoutedEventArgs e)
+    {
+        if (_closed || RootGrid.XamlRoot is null) return;
+        await _dialogGate.WaitAsync();
+        try
+        {
+            if (_closed || RootGrid.XamlRoot is null) return;
+
+            var originBox = new TextBox
+            {
+                Header = "Cloud or Self-Hosted Origin",
+                Text = _syncOrigin,
+                PlaceholderText = "https://api.qrybase.dev"
+            };
+            var tokenBox = new PasswordBox
+            {
+                Header = "Portal OAuth Access Token (in-memory / never logged)",
+                Password = _syncBearerToken,
+                PlaceholderText = "Paste bearer token from account.qrybase.dev"
+            };
+            var wsNameBox = new TextBox
+            {
+                Header = "New Organization or Team Name",
+                PlaceholderText = "e.g. PixelHaven Engineering"
+            };
+            var wsSlugBox = new TextBox
+            {
+                Header = "Slug",
+                PlaceholderText = "e.g. pixelhaven-eng"
+            };
+            var statusBlock = new TextBlock
+            {
+                Text = "Connect to inspect Personal, Organization (org:<id>), and Team (team:<id>) E2EE sync vaults.",
+                TextWrapping = TextWrapping.Wrap,
+                FontFamily = new FontFamily("Cascadia Mono, Consolas"),
+                FontSize = 11.5
+            };
+
+            var btnRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+            var loadBtn = new Button { Content = "Connect & Load Vaults" };
+            var orgBtn = new Button { Content = "Create Org" };
+            var teamBtn = new Button { Content = "Create Team" };
+            btnRow.Children.Add(loadBtn);
+            btnRow.Children.Add(orgBtn);
+            btnRow.Children.Add(teamBtn);
+
+            loadBtn.Click += async (_, _) =>
+            {
+                var orig = originBox.Text.Trim();
+                var tok = tokenBox.Password.Trim();
+                _syncOrigin = string.IsNullOrEmpty(orig) ? "https://api.qrybase.dev" : orig;
+                _syncBearerToken = tok;
+                statusBlock.Text = "Loading Personal, Organization & Team sync scopes…";
+                try
+                {
+                    var raw = await Task.Run(() => QryBaseCoreInterop.SyncFetchWorkspaceJson(_syncOrigin, _syncBearerToken, ""));
+                    if (!TryParseJson(raw, out var doc) || doc is null)
+                    {
+                        statusBlock.Text = "Invalid JSON response from qrybase-core.";
+                        return;
+                    }
+                    using (doc)
+                    {
+                        if (TryExtractError(doc.RootElement) is string err)
+                        {
+                            statusBlock.Text = $"Sync error: {err}";
+                            return;
+                        }
+                        var email = doc.RootElement.TryGetProperty("me", out var me) && me.TryGetProperty("email", out var em)
+                            ? (em.GetString() ?? "signed-in")
+                            : "signed-in";
+                        var orgCount = doc.RootElement.TryGetProperty("organizations", out var orgs) && orgs.ValueKind == JsonValueKind.Array
+                            ? orgs.GetArrayLength() : 0;
+                        var teamCount = doc.RootElement.TryGetProperty("teams", out var teams) && teams.ValueKind == JsonValueKind.Array
+                            ? teams.GetArrayLength() : 0;
+                        var invCount = doc.RootElement.TryGetProperty("invitations", out var invs) && invs.ValueKind == JsonValueKind.Array
+                            ? invs.GetArrayLength() : 0;
+                        var scopeCount = doc.RootElement.TryGetProperty("sync", out var syncEl)
+                            && syncEl.ValueKind == JsonValueKind.Object
+                            && syncEl.TryGetProperty("scopes", out var scEl)
+                            && scEl.ValueKind == JsonValueKind.Array
+                            ? scEl.GetArrayLength() : 0;
+                        statusBlock.Text = $"Signed in as {email}\nScopes: {scopeCount} (Personal + Org + Team)\nOrganizations: {orgCount} · Teams: {teamCount} · Pending Invites: {invCount}";
+                        FooterStatus.Text = $"Vaults connected ({orgCount} org, {teamCount} team)";
+                    }
+                }
+                catch (Exception ex)
+                {
+                    statusBlock.Text = $"Failed: {ex.Message}";
+                }
+            };
+
+            orgBtn.Click += async (_, _) =>
+            {
+                _syncOrigin = string.IsNullOrWhiteSpace(originBox.Text) ? "https://api.qrybase.dev" : originBox.Text.Trim();
+                _syncBearerToken = tokenBox.Password.Trim();
+                var name = wsNameBox.Text.Trim();
+                var slug = wsSlugBox.Text.Trim().ToLowerInvariant();
+                statusBlock.Text = "Creating Organization…";
+                var raw = await Task.Run(() => QryBaseCoreInterop.SyncCreateOrgJson(_syncOrigin, _syncBearerToken, name, slug));
+                if (TryParseJson(raw, out var doc) && doc is not null)
+                {
+                    using (doc)
+                    {
+                        if (TryExtractError(doc.RootElement) is string err)
+                        {
+                            statusBlock.Text = $"Create Org failed: {err}";
+                        }
+                        else
+                        {
+                            var sc = doc.RootElement.TryGetProperty("sync_scope", out var s) ? s.GetString() : "";
+                            statusBlock.Text = $"Created Organization '{name}' ({sc})";
+                        }
+                    }
+                }
+            };
+
+            teamBtn.Click += async (_, _) =>
+            {
+                _syncOrigin = string.IsNullOrWhiteSpace(originBox.Text) ? "https://api.qrybase.dev" : originBox.Text.Trim();
+                _syncBearerToken = tokenBox.Password.Trim();
+                var name = wsNameBox.Text.Trim();
+                var slug = wsSlugBox.Text.Trim().ToLowerInvariant();
+                statusBlock.Text = "Creating Team…";
+                var raw = await Task.Run(() => QryBaseCoreInterop.SyncCreateTeamJson(_syncOrigin, _syncBearerToken, name, slug, ""));
+                if (TryParseJson(raw, out var doc) && doc is not null)
+                {
+                    using (doc)
+                    {
+                        if (TryExtractError(doc.RootElement) is string err)
+                        {
+                            statusBlock.Text = $"Create Team failed: {err}";
+                        }
+                        else
+                        {
+                            var tid = doc.RootElement.TryGetProperty("team_id", out var t) ? t.GetString() : "";
+                            statusBlock.Text = $"Created Team '{name}' (team:{tid})";
+                        }
+                    }
+                }
+            };
+
+            var stack = new StackPanel { Spacing = 10, MinWidth = 420 };
+            stack.Children.Add(originBox);
+            stack.Children.Add(tokenBox);
+            stack.Children.Add(wsNameBox);
+            stack.Children.Add(wsSlugBox);
+            stack.Children.Add(btnRow);
+            stack.Children.Add(statusBlock);
+
+            var dialog = new ContentDialog
+            {
+                Title = "Organizations, Teams & E2EE Sync",
+                Content = stack,
+                CloseButtonText = "Close",
+                XamlRoot = RootGrid.XamlRoot
+            };
+            await dialog.ShowAsync();
+        }
+        finally
+        {
+            _dialogGate.Release();
         }
     }
 

@@ -46,6 +46,7 @@ qb-compare = { version = "0.2.1", path = "core/crates/qb-compare" }
 qb-session = { version = "0.2.1", path = "core/crates/qb-session" }
 qb-cloud-api = { version = "0.2.1", path = "core/crates/qb-cloud-api" }
 qb-account = { version = "0.2.1", path = "core/crates/qb-account" }
+qb-sync = { version = "0.2.1", path = "core/crates/qb-sync" }
 qb-ai = { version = "0.2.1", path = "core/crates/qb-ai" }
 qb-mcp = { version = "0.2.1", path = "core/crates/qb-mcp" }
 qb-driver-sqlite = { version = "0.2.1", path = "core/crates/drivers/sqlite" }

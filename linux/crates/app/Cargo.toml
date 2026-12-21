@@ -9,11 +9,13 @@ description = "Native Linux GTK 4 + libadwaita desktop client directly linking q
 [dependencies]
 gtk4 = { version = "0.9", features = ["v4_14"] }
 libadwaita = { version = "0.7", features = ["v1_5"] }
+qb-cloud-api = { path = "../../../core/crates/qb-cloud-api" }
 qb-core = { path = "../../../core/crates/qb-core" }
 qb-driver-sqlite = { path = "../../../core/crates/drivers/sqlite" }
 qb-export = { path = "../../../core/crates/qb-export" }
 qb-session = { path = "../../../core/crates/qb-session" }
 qb-sql = { path = "../../../core/crates/qb-sql" }
+tokio = { version = "1.45", features = ["rt", "rt-multi-thread"] }
 
 [lints.clippy]
 unwrap_used = "deny"

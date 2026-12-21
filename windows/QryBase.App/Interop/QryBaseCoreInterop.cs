@@ -202,6 +202,40 @@ public static partial class QryBaseCoreInterop
     [LibraryImport(LibName, StringMarshalling = StringMarshalling.Utf8)]
     private static partial nint qb_compare_schemas_json(string sourceJson, string targetJson, string dialect);
 
+    [LibraryImport(LibName)]
+    private static partial nint qb_sync_generate_device_keys_json();
+
+    [LibraryImport(LibName, StringMarshalling = StringMarshalling.Utf8)]
+    private static partial nint qb_sync_derive_scope_key_json(string origin, string scope, string passphrase);
+
+    [LibraryImport(LibName, StringMarshalling = StringMarshalling.Utf8)]
+    private static partial nint qb_sync_register_device_json(string origin, string bearer, string bodyJson);
+
+    [LibraryImport(LibName, StringMarshalling = StringMarshalling.Utf8)]
+    private static partial nint qb_sync_fetch_workspace_json(string origin, string bearer, string dskPkcs8B64);
+
+    [LibraryImport(LibName, StringMarshalling = StringMarshalling.Utf8)]
+    private static partial nint qb_sync_create_org_json(string origin, string bearer, string name, string slug);
+
+    [LibraryImport(LibName, StringMarshalling = StringMarshalling.Utf8)]
+    private static partial nint qb_sync_create_team_json(string origin, string bearer, string name, string slug, string orgId);
+
+    [LibraryImport(LibName, StringMarshalling = StringMarshalling.Utf8)]
+    private static partial nint qb_sync_invite_member_json(
+        string origin, string bearer, string kind, string targetId, string email, string role);
+
+    [LibraryImport(LibName, StringMarshalling = StringMarshalling.Utf8)]
+    private static partial nint qb_sync_respond_invitation_json(
+        string origin, string bearer, string kind, string invitationId, string action);
+
+    [LibraryImport(LibName, StringMarshalling = StringMarshalling.Utf8)]
+    private static partial nint qb_sync_push_connection_json(
+        string origin, string bearer, string dskPkcs8B64, string reqJson);
+
+    [LibraryImport(LibName, StringMarshalling = StringMarshalling.Utf8)]
+    private static partial nint qb_sync_pull_scope_json(
+        string origin, string bearer, string dskPkcs8B64, string scope, string cursor, string scopeKeyB64);
+
     private static string TakeUtf8(nint ptr)
     {
         if (ptr == 0) return string.Empty;
@@ -288,4 +322,25 @@ public static partial class QryBaseCoreInterop
         TakeUtf8(qb_import_kafka_config_json(rawContent, formatHint, defaultName));
     public static string CompareSchemasJson(string sourceJson, string targetJson, string dialect = "postgres") =>
         TakeUtf8(qb_compare_schemas_json(sourceJson, targetJson, dialect));
+
+    public static string SyncGenerateDeviceKeysJson() =>
+        TakeUtf8(qb_sync_generate_device_keys_json());
+    public static string SyncDeriveScopeKeyJson(string origin, string scope, string passphrase) =>
+        TakeUtf8(qb_sync_derive_scope_key_json(origin, scope, passphrase));
+    public static string SyncRegisterDeviceJson(string origin, string bearer, string bodyJson) =>
+        TakeUtf8(qb_sync_register_device_json(origin, bearer, bodyJson));
+    public static string SyncFetchWorkspaceJson(string origin, string bearer, string dskPkcs8B64 = "") =>
+        TakeUtf8(qb_sync_fetch_workspace_json(origin, bearer, dskPkcs8B64));
+    public static string SyncCreateOrgJson(string origin, string bearer, string name, string slug) =>
+        TakeUtf8(qb_sync_create_org_json(origin, bearer, name, slug));
+    public static string SyncCreateTeamJson(string origin, string bearer, string name, string slug, string orgId = "") =>
+        TakeUtf8(qb_sync_create_team_json(origin, bearer, name, slug, orgId));
+    public static string SyncInviteMemberJson(string origin, string bearer, string kind, string targetId, string email, string role) =>
+        TakeUtf8(qb_sync_invite_member_json(origin, bearer, kind, targetId, email, role));
+    public static string SyncRespondInvitationJson(string origin, string bearer, string kind, string invitationId, string action) =>
+        TakeUtf8(qb_sync_respond_invitation_json(origin, bearer, kind, invitationId, action));
+    public static string SyncPushConnectionJson(string origin, string bearer, string dskPkcs8B64, string reqJson) =>
+        TakeUtf8(qb_sync_push_connection_json(origin, bearer, dskPkcs8B64, reqJson));
+    public static string SyncPullScopeJson(string origin, string bearer, string dskPkcs8B64, string scope, string cursor = "", string scopeKeyB64 = "") =>
+        TakeUtf8(qb_sync_pull_scope_json(origin, bearer, dskPkcs8B64, scope, cursor, scopeKeyB64));
 }

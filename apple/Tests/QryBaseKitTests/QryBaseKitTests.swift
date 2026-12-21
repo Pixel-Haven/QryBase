@@ -1155,4 +1155,50 @@ final class QryBaseKitTests: XCTestCase {
         XCTAssertEqual(propsRes.sourceFormat, "properties")
         XCTAssertEqual(state.connections.first?.saslMechanism, "SCRAM-SHA-512")
     }
+
+    func testOrgAndTeamSyncKeyDerivationDeviceKeysAndConnectionCoding() throws {
+        let keys = try QryBaseCore.syncGenerateDeviceKeys()
+        XCTAssertFalse(keys.dsk_pkcs8_b64.isEmpty)
+        XCTAssertFalse(keys.dsk_public_b64url.isEmpty)
+        XCTAssertFalse(keys.dek_public_b64url.isEmpty)
+        XCTAssertNotNil(UUID(uuidString: keys.key_device_id))
+        XCTAssertNotNil(UUID(uuidString: keys.install_id))
+
+        let orgScope = "org:\(UUID().uuidString.lowercased())"
+        let teamScope = "team:\(UUID().uuidString.lowercased())"
+        let orgKey1 = try QryBaseCore.syncDeriveScopeKey(
+            origin: "https://api.qrybase.dev",
+            scope: orgScope,
+            passphrase: "pixelhaven-vault-pass"
+        )
+        let orgKey2 = try QryBaseCore.syncDeriveScopeKey(
+            origin: "https://api.qrybase.dev",
+            scope: orgScope,
+            passphrase: "pixelhaven-vault-pass"
+        )
+        let teamKey = try QryBaseCore.syncDeriveScopeKey(
+            origin: "https://api.qrybase.dev",
+            scope: teamScope,
+            passphrase: "pixelhaven-vault-pass"
+        )
+        XCTAssertEqual(orgKey1, orgKey2)
+        XCTAssertNotEqual(orgKey1, teamKey)
+
+        let conn = SavedConnectionItem(
+            name: "Shared Org Analytics",
+            engine: .postgres,
+            environment: .production,
+            subtitle: "pg.internal:5432 : analytics",
+            syncScope: orgScope,
+            syncScopeLabel: "Org: PixelHaven",
+            syncVersion: 3,
+            syncSecretVersion: 2
+        )
+        let encoded = try JSONEncoder().encode(conn)
+        let decoded = try JSONDecoder().decode(SavedConnectionItem.self, from: encoded)
+        XCTAssertEqual(decoded.syncScope, orgScope)
+        XCTAssertEqual(decoded.syncScopeLabel, "Org: PixelHaven")
+        XCTAssertEqual(decoded.syncVersion, 3)
+        XCTAssertEqual(decoded.syncSecretVersion, 2)
+    }
 }

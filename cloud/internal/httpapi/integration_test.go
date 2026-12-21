@@ -64,8 +64,9 @@ func setupPostgresEnv(t *testing.T, profile config.Profile, rateLimit int) *test
 	if _, err := pool.Exec(ctx, `
 		TRUNCATE accounts, account_identities, bootstrap_claims, oauth_auth_codes,
 		         oauth_refresh_families, oauth_refresh_tokens,
-		         devices, teams, team_members, team_invitations, sync_scopes, sync_records,
-		         sync_stopped_devices, idempotency_keys, dpop_replay_nonces, shares, share_reports, audit_events
+		         devices, organizations, organization_members, organization_invitations,
+		         teams, team_members, team_invitations, sync_scopes, sync_records,
+		         sync_stopped_devices, sync_stopped_org_devices, idempotency_keys, dpop_replay_nonces, shares, share_reports, audit_events
 		RESTART IDENTITY CASCADE
 	`); err != nil {
 		t.Fatalf("clean test tables: %v", err)

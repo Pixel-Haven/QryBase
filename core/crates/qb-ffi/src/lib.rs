@@ -1,6 +1,8 @@
 //! Clean-room C ABI (`window_abi`) bridging `qrybase-core` directly to native
 //! Swift/AppKit (`apple/`) and C#/WinUI 3 (`windows/`) shells with zero duplicated logic.
 
+mod sync_ffi;
+
 use qb_ai::{
     AiCompleteRequest, AiOAuthLoopbackFlow, AiProviderKind, complete_prompt, refresh_oauth_token,
     start_oauth_loopback,

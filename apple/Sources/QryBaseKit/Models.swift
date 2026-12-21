@@ -408,6 +408,10 @@ public struct SavedConnectionItem: Identifiable, Hashable, Codable, Sendable {
     public var sshUser: String
     public var sshKeyPath: String
     public var groupName: String
+    public var syncScope: String
+    public var syncScopeLabel: String
+    public var syncVersion: Int64
+    public var syncSecretVersion: Int64
 
     public var engineColor: Color { Color(hex: engineColorHex) }
 
@@ -454,7 +458,11 @@ public struct SavedConnectionItem: Identifiable, Hashable, Codable, Sendable {
         sshPort: UInt16 = 22,
         sshUser: String = "",
         sshKeyPath: String = "",
-        groupName: String = ""
+        groupName: String = "",
+        syncScope: String = "personal",
+        syncScopeLabel: String = "Personal",
+        syncVersion: Int64 = 0,
+        syncSecretVersion: Int64 = 0
     ) {
         self.id = id
         self.name = name
@@ -489,6 +497,10 @@ public struct SavedConnectionItem: Identifiable, Hashable, Codable, Sendable {
         self.sshUser = sshUser
         self.sshKeyPath = sshKeyPath
         self.groupName = groupName
+        self.syncScope = syncScope
+        self.syncScopeLabel = syncScopeLabel
+        self.syncVersion = syncVersion
+        self.syncSecretVersion = syncSecretVersion
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -496,6 +508,7 @@ public struct SavedConnectionItem: Identifiable, Hashable, Codable, Sendable {
         case host, port, username, database, sqlitePath, safeMode, tlsMode, tlsCaPath, saslMechanism
         case savePasswordInKeychain, promptPasswordOnConnect, readOnly, startupSql, preConnectScript, postDisconnectScript, preConnectTimeoutSeconds, allowAiSchema, allowMcpReadOnly
         case connectTimeoutSeconds, sshEnabled, sshHost, sshPort, sshUser, sshKeyPath, groupName
+        case syncScope, syncScopeLabel, syncVersion, syncSecretVersion
     }
 
     public init(from decoder: Decoder) throws {
@@ -533,6 +546,10 @@ public struct SavedConnectionItem: Identifiable, Hashable, Codable, Sendable {
         self.sshUser = try c.decodeIfPresent(String.self, forKey: .sshUser) ?? ""
         self.sshKeyPath = try c.decodeIfPresent(String.self, forKey: .sshKeyPath) ?? ""
         self.groupName = try c.decodeIfPresent(String.self, forKey: .groupName) ?? ""
+        self.syncScope = try c.decodeIfPresent(String.self, forKey: .syncScope) ?? "personal"
+        self.syncScopeLabel = try c.decodeIfPresent(String.self, forKey: .syncScopeLabel) ?? "Personal"
+        self.syncVersion = try c.decodeIfPresent(Int64.self, forKey: .syncVersion) ?? 0
+        self.syncSecretVersion = try c.decodeIfPresent(Int64.self, forKey: .syncSecretVersion) ?? 0
     }
 }
 
@@ -911,6 +928,16 @@ public final class QryBaseAppState: ObservableObject {
     @Published public var cloudOrigin: String = "https://api.qrybase.dev"
     @Published public var isSelfHosted: Bool = false
     @Published public var accountEmail: String? = nil
+
+    // Personal, Organization (`org:<uuid>`) & Team (`team:<uuid>`) E2EE Cloud Sync state
+    @Published public var cloudSignedIn: Bool = false
+    @Published public var isSyncingCloud: Bool = false
+    @Published public var lastSyncMessage: String = ""
+    @Published public var cloudOrganizations: [CloudOrganization] = []
+    @Published public var cloudTeams: [CloudTeam] = []
+    @Published public var cloudIncomingInvitations: [CloudIncomingInvitation] = []
+    @Published public var cloudSyncScopes: [CloudSyncScopeInfo] = []
+    @Published public var selectedVaultFilter: String = "all"
 
     // Saved connections & groups (non-secret metadata persisted locally; zero plaintext passwords)
     @Published public var connections: [SavedConnectionItem] = []

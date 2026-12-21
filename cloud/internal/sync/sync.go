@@ -186,6 +186,52 @@ func (s *Service) ListScopes(ctx context.Context, accountID uuid.UUID, deviceID 
 		return api.SyncScopesResponse{}, "", err
 	}
 
+	orgRows, err := s.pool.Query(ctx, `
+		SELECT o.id, om.role, sc.epoch, sc.head_revision,
+		       EXISTS(
+		           SELECT 1
+		           FROM sync_stopped_org_devices sd
+		           JOIN devices d
+		             ON d.id = sd.device_id
+		            AND d.revoked_at IS NULL
+		            AND d.dsk_public_key IS NOT NULL
+		           WHERE sd.organization_id = o.id AND sd.account_id = $1
+		             AND ($2::uuid IS NULL OR sd.device_id = $2)
+		       ) AS stopped
+		FROM organization_members om
+		JOIN organizations o ON o.id = om.organization_id
+		JOIN sync_scopes sc ON sc.scope_type = 'org' AND sc.owner_id = o.id
+		WHERE om.account_id = $1
+		ORDER BY o.created_at ASC
+	`, accountID, deviceID)
+	if err != nil {
+		return api.SyncScopesResponse{}, "", err
+	}
+	defer orgRows.Close()
+
+	for orgRows.Next() {
+		var orgID uuid.UUID
+		var role string
+		var epoch, head int64
+		var stopped bool
+		if err := orgRows.Scan(&orgID, &role, &epoch, &head, &stopped); err != nil {
+			return api.SyncScopesResponse{}, "", err
+		}
+		oid := orgID
+		scopes = append(scopes, api.SyncScopeDescriptor{
+			Scope:     "org:" + orgID.String(),
+			ScopeType: api.SyncScopeType("org"),
+			TeamId:    &oid,
+			Role:      api.TeamRole(role),
+			Epoch:     epoch,
+			Horizon:   head,
+			Stopped:   stopped,
+		})
+	}
+	if err := orgRows.Err(); err != nil {
+		return api.SyncScopesResponse{}, "", err
+	}
+
 	resp := api.SyncScopesResponse{
 		Scopes: scopes,
 		Limits: api.SyncLimits{
@@ -276,6 +322,33 @@ func (s *Service) resolveScope(ctx context.Context, accountID uuid.UUID, scopePa
 		rs.CanonicalName = "team:" + teamID.String()
 		rs.Role = api.TeamRole(role)
 		rs.PasswordSyncEnabled = s.cfg.PasswordSync && teamPasswordSync
+		return rs, nil
+
+	case strings.HasPrefix(scopeParam, "org:"):
+		rawID := strings.TrimPrefix(scopeParam, "org:")
+		orgID, err := uuid.Parse(rawID)
+		if err != nil {
+			return resolvedScope{}, ErrNotFound
+		}
+		var rs resolvedScope
+		var role string
+		var orgPasswordSync bool
+		err = s.pool.QueryRow(ctx, `
+			SELECT sc.id, sc.scope_type, sc.epoch, sc.epoch_revision, sc.head_revision, om.role, o.password_sync_enabled
+			FROM organizations o
+			JOIN sync_scopes sc ON sc.scope_type = 'org' AND sc.owner_id = o.id
+			JOIN organization_members om ON om.organization_id = o.id AND om.account_id = $2
+			WHERE o.id = $1
+		`, orgID, accountID).Scan(&rs.ID, &rs.ScopeType, &rs.Epoch, &rs.EpochRevision, &rs.HeadRevision, &role, &orgPasswordSync)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return resolvedScope{}, ErrNotFound
+		}
+		if err != nil {
+			return resolvedScope{}, err
+		}
+		rs.CanonicalName = "org:" + orgID.String()
+		rs.Role = api.TeamRole(role)
+		rs.PasswordSyncEnabled = s.cfg.PasswordSync && orgPasswordSync
 		return rs, nil
 
 	default:
@@ -481,8 +554,9 @@ func (s *Service) PushChanges(
 	}
 
 	// Lock in strict global acyclic order:
-	// `sync_scopes (FOR UPDATE)` -> `team_members (FOR SHARE OF tm)` -> `devices (FOR SHARE)` -> `sync_stopped_devices`.
+	// `sync_scopes (FOR UPDATE)` -> `team_members/organization_members (FOR SHARE)` -> `devices (FOR SHARE)` -> `sync_stopped_*`.
 	var teamID uuid.UUID
+	var orgID uuid.UUID
 	if sc.ScopeType == "team" {
 		var parseErr error
 		teamID, parseErr = uuid.Parse(strings.TrimPrefix(sc.CanonicalName, "team:"))
@@ -512,6 +586,32 @@ func (s *Service) PushChanges(
 		if sc.Role == api.Viewer {
 			return api.SyncPushResponse{}, ErrForbidden
 		}
+	} else if sc.ScopeType == "org" {
+		var parseErr error
+		orgID, parseErr = uuid.Parse(strings.TrimPrefix(sc.CanonicalName, "org:"))
+		if parseErr != nil {
+			return api.SyncPushResponse{}, ErrNotFound
+		}
+		var curRole string
+		var orgPasswordSync bool
+		err := tx.QueryRow(ctx, `
+			SELECT om.role, o.password_sync_enabled
+			FROM organization_members om
+			JOIN organizations o ON o.id = om.organization_id
+			WHERE om.organization_id = $1 AND om.account_id = $2
+			FOR SHARE OF om
+		`, orgID, accountID).Scan(&curRole, &orgPasswordSync)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return api.SyncPushResponse{}, ErrNotFound
+		}
+		if err != nil {
+			return api.SyncPushResponse{}, err
+		}
+		sc.Role = api.TeamRole(curRole)
+		sc.PasswordSyncEnabled = s.cfg.PasswordSync && orgPasswordSync
+		if sc.Role == api.Viewer {
+			return api.SyncPushResponse{}, ErrForbidden
+		}
 	}
 
 	// Re-verify the DPoP-authenticated device is still active (unrevoked with an active DSK)
@@ -536,6 +636,19 @@ func (s *Service) PushChanges(
 				WHERE team_id = $1 AND account_id = $2 AND device_id = $3
 			)
 		`, teamID, accountID, deviceID).Scan(&isStopped); err != nil {
+			return api.SyncPushResponse{}, err
+		}
+		if isStopped {
+			return api.SyncPushResponse{}, ErrForbidden
+		}
+	} else if sc.ScopeType == "org" {
+		var isStopped bool
+		if err := tx.QueryRow(ctx, `
+			SELECT EXISTS(
+				SELECT 1 FROM sync_stopped_org_devices
+				WHERE organization_id = $1 AND account_id = $2 AND device_id = $3
+			)
+		`, orgID, accountID, deviceID).Scan(&isStopped); err != nil {
 			return api.SyncPushResponse{}, err
 		}
 		if isStopped {
@@ -674,8 +787,8 @@ func (s *Service) applySingleChangeTx(
 	if !isKindAllowedForScope(sc.ScopeType, item.Kind) {
 		return reject(api.BadKind, fmt.Sprintf("record kind %q is not allowed in %s scope", item.Kind, sc.ScopeType))
 	}
-	if sc.ScopeType == "team" && isTeamAdminKeyKind(item.Kind) && sc.Role != api.Owner && sc.Role != api.Admin {
-		return reject(api.Policy, fmt.Sprintf("only team owner or admin may modify %q records", item.Kind))
+	if (sc.ScopeType == "team" || sc.ScopeType == "org") && isTeamAdminKeyKind(item.Kind) && sc.Role != api.Owner && sc.Role != api.Admin {
+		return reject(api.Policy, fmt.Sprintf("only %s owner or admin may modify %q records", sc.ScopeType, item.Kind))
 	}
 	if strings.TrimSpace(item.RecordId) == "" || len(item.RecordId) > 128 {
 		return reject(api.BadKind, "record_id must be 1..128 characters")
@@ -930,7 +1043,7 @@ func isKindAllowedForScope(scopeType, kind string) bool {
 	switch scopeType {
 	case "history":
 		return kind == "query_history" || kind == "key.scope" || kind == "key.ring"
-	case "team":
+	case "team", "org":
 		return kind != "query_history" && kind != "key.account" && kind != "key.device" && kind != "profile" && kind != "setting"
 	case "personal":
 		return kind != "query_history"

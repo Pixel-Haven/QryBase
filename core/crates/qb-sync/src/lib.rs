@@ -68,7 +68,9 @@ fn validate_canonical_scope(scope: &str) -> QbResult<()> {
     if scope == "personal" || scope == "history" {
         return Ok(());
     }
-    if let Some(raw_uuid) = scope.strip_prefix("team:")
+    if let Some(raw_uuid) = scope
+        .strip_prefix("team:")
+        .or_else(|| scope.strip_prefix("org:"))
         && raw_uuid.len() == 36
         && raw_uuid == raw_uuid.to_ascii_lowercase()
         && Uuid::parse_str(raw_uuid).is_ok()
@@ -77,7 +79,7 @@ fn validate_canonical_scope(scope: &str) -> QbResult<()> {
     }
     Err(QbError::new(
         ErrorCode::InvalidArgument,
-        "sync scope must be 'personal', 'history', or canonical lowercase 'team:<uuid>'",
+        "sync scope must be 'personal', 'history', or canonical lowercase 'team:<uuid>' / 'org:<uuid>'",
     ))
 }
 

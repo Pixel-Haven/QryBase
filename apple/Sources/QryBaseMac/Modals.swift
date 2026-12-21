@@ -27,93 +27,496 @@ private func requestBiometricOrDeviceAuth(reason: String, completion: @escaping 
 }
 
 struct SelfHostServerSheet: View {
+    private enum CloudTab: String, CaseIterable, Identifiable {
+        case account = "Account & Sync"
+        case organizations = "Organizations"
+        case teams = "Teams"
+        case invitations = "Invitations"
+        var id: String { rawValue }
+    }
+
     @ObservedObject var state: QryBaseAppState
+    @State private var activeTab: CloudTab = .account
     @State private var customOrigin: String = ""
-    @State private var emailDraft: String = ""
-    @State private var validationError: String = ""
+    @State private var bearerTokenInput: String = ""
+    @State private var selectedPassphraseScope: String = "personal"
+    @State private var vaultPassphrase: String = ""
+    @State private var newOrgName: String = ""
+    @State private var newOrgSlug: String = ""
+    @State private var newTeamName: String = ""
+    @State private var newTeamSlug: String = ""
+    @State private var newTeamOrgId: String = ""
+    @State private var inviteKind: String = "org"
+    @State private var inviteTargetId: String = ""
+    @State private var inviteEmail: String = ""
+    @State private var inviteRole: String = "editor"
+    @State private var feedback: String = ""
+    @State private var isError: Bool = false
 
     private var t: QryBaseTheme { state.theme }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("QryBase Account & Cloud Server")
-                .font(.headline)
-                .foregroundStyle(t.text)
-
-            Text("Defaults to PixelHaven Managed Cloud (https://api.qrybase.dev). Switch at runtime to any self-hosted qrybase-cloud HTTPS/loopback origin with zero binary rebuilds.")
-                .font(.system(size: 12))
-                .foregroundStyle(t.muted)
-
             HStack {
-                Button("Use QryBase Cloud (api.qrybase.dev)") {
-                    state.cloudOrigin = "https://api.qrybase.dev"
-                    state.isSelfHosted = false
-                    state.setStatus("Switched to QryBase Cloud (api.qrybase.dev)")
-                    state.showSelfHostModal = false
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Account, Organizations & Team E2EE Sync")
+                        .font(.system(size: 15, weight: .bold))
+                        .foregroundStyle(t.text)
+                    Text(state.cloudSignedIn ? "Signed in as \(state.accountEmail ?? "") · \(state.cloudOrigin)" : "Server: \(state.cloudOrigin)")
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .foregroundStyle(t.muted)
                 }
-                .buttonStyle(NeutralOutlineButtonStyle(theme: t))
-
                 Spacer()
-
-                Button("Open Web Portal") {
-                    let portalURLString = state.isSelfHosted
-                        ? "\(state.cloudOrigin)/portal.html"
-                        : "https://account.qrybase.dev"
-                    if let url = URL(string: portalURLString) {
-                        NSWorkspace.shared.open(url)
-                    }
+                if state.isSyncingCloud {
+                    ProgressView().controlSize(.small)
                 }
-                .buttonStyle(NeutralOutlineButtonStyle(theme: t))
             }
 
-            TextField("Self-hosted origin (e.g. https://qrybase.acme.internal)", text: $customOrigin)
-                .textFieldStyle(.roundedBorder)
-
-            TextField("Account Email (optional local identity label)", text: $emailDraft)
-                .textFieldStyle(.roundedBorder)
-
-            if !validationError.isEmpty {
-                Text(validationError)
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(Color(hex: 0xE5484D))
-            }
-
-            HStack {
-                Spacer()
-                Button("Cancel") { state.showSelfHostModal = false }
-                Button("Save & Apply") {
-                    let trimmed = customOrigin.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let email = emailDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-                    var normalizedOrigin: String? = nil
-                    if !trimmed.isEmpty {
-                        guard let normalized = QryBaseAppState.validateServerOrigin(trimmed) else {
-                            validationError = "Origin must be https://host[:port] (or http://localhost / http://127.0.0.1 for dev) with no path."
-                            return
+            HStack(spacing: 6) {
+                ForEach(CloudTab.allCases) { tab in
+                    let selected = activeTab == tab
+                    Button {
+                        activeTab = tab
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text(tab.rawValue)
+                                .font(.system(size: 12, weight: selected ? .semibold : .medium))
+                            if tab == .invitations && !state.cloudIncomingInvitations.isEmpty {
+                                Text("\(state.cloudIncomingInvitations.count)")
+                                    .font(.system(size: 10, weight: .bold))
+                                    .foregroundStyle(.black)
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1)
+                                    .background(QryBasePalette.brandEmerald)
+                                    .clipShape(Capsule())
+                            }
                         }
-                        normalizedOrigin = normalized
+                        .foregroundStyle(selected ? t.text : t.muted)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(selected ? t.hover : Color.clear)
+                        .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).stroke(selected ? t.border : Color.clear, lineWidth: 1))
+                        .cornerRadius(7)
                     }
-                    validationError = ""
-                    state.accountEmail = email.isEmpty ? nil : email
-                    if let normalized = normalizedOrigin {
-                        state.cloudOrigin = normalized
-                        state.isSelfHosted = (normalized != "https://api.qrybase.dev")
-                        state.setStatus(state.isSelfHosted
-                            ? "Connected to self-hosted \(normalized)"
-                            : "Switched to QryBase Cloud (api.qrybase.dev)")
-                    }
-                    state.showSelfHostModal = false
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(QryBasePalette.brandEmerald)
+                Spacer()
+            }
+
+            Divider().overlay(t.border)
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    switch activeTab {
+                    case .account:
+                        accountAndSyncTab
+                    case .organizations:
+                        organizationsTab
+                    case .teams:
+                        teamsTab
+                    case .invitations:
+                        invitationsTab
+                    }
+                }
+            }
+            .frame(height: 300)
+
+            if !feedback.isEmpty {
+                Text(feedback)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(isError ? Color(hex: 0xE5484D) : QryBasePalette.brandEmerald)
+            }
+
+            HStack {
+                if state.cloudSignedIn {
+                    Button("Sync All Vaults Now") {
+                        Task {
+                            await state.syncAllVaultsAsync()
+                            feedback = state.lastSyncMessage
+                            isError = false
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(QryBasePalette.brandEmerald)
+                    .disabled(state.isSyncingCloud)
+                }
+                Spacer()
+                Button("Close") { state.showSelfHostModal = false }
             }
         }
         .padding(20)
-        .frame(width: 460)
+        .frame(width: 600)
         .background(t.panel)
         .onAppear {
             customOrigin = state.isSelfHosted ? state.cloudOrigin : ""
-            emailDraft = state.accountEmail ?? ""
+            if state.cloudSignedIn {
+                Task { await state.refreshCloudWorkspaceAsync() }
+            }
         }
+    }
+
+    @ViewBuilder
+    private var accountAndSyncTab: some View {
+        Text("Server Origin (Cloud or Self-Hosted)")
+            .font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(t.text)
+
+        HStack(spacing: 8) {
+            TextField("https://api.qrybase.dev or https://qrybase.company.internal", text: $customOrigin)
+                .textFieldStyle(.roundedBorder)
+            Button("Apply") {
+                let trimmed = customOrigin.trimmingCharacters(in: .whitespacesAndNewlines)
+                if trimmed.isEmpty {
+                    state.cloudOrigin = "https://api.qrybase.dev"
+                    state.isSelfHosted = false
+                    feedback = "Switched to QryBase Cloud (https://api.qrybase.dev)"
+                    isError = false
+                } else if let normalized = QryBaseAppState.validateServerOrigin(trimmed) {
+                    state.cloudOrigin = normalized
+                    state.isSelfHosted = (normalized != "https://api.qrybase.dev")
+                    feedback = "Using server \(normalized)"
+                    isError = false
+                } else {
+                    feedback = "Origin must be https://host[:port] (or loopback http://) with no path."
+                    isError = true
+                }
+            }
+            .buttonStyle(NeutralOutlineButtonStyle(theme: t))
+            Button("Open Web Portal ↗") {
+                let urlStr = state.isSelfHosted ? "\(state.cloudOrigin)/portal.html" : "https://account.qrybase.dev"
+                if let url = URL(string: urlStr) { NSWorkspace.shared.open(url) }
+            }
+            .buttonStyle(NeutralOutlineButtonStyle(theme: t))
+        }
+
+        Divider().overlay(t.border)
+
+        if state.cloudSignedIn {
+            HStack {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Connected to Sync")
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(QryBasePalette.brandEmerald)
+                    Text("\(state.cloudOrganizations.count) Organization(s) · \(state.cloudTeams.count) Team(s) · \(state.cloudSyncScopes.count) Sync Scope(s)")
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .foregroundStyle(t.muted)
+                }
+                Spacer()
+                Button("Refresh") {
+                    Task { await state.refreshCloudWorkspaceAsync() }
+                }
+                .buttonStyle(NeutralOutlineButtonStyle(theme: t))
+                Button("Sign Out") {
+                    state.signOutCloud()
+                    feedback = "Signed out."
+                    isError = false
+                }
+                .buttonStyle(NeutralOutlineButtonStyle(theme: t))
+            }
+
+            Divider().overlay(t.border)
+
+            Text("Suite qb1 E2EE Vault Passphrase (Zero-Knowledge Password Sync)")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(t.text)
+            Text("Derives a 256-bit HKDF-SHA256 vault key locally in Rust and saves it in your macOS Keychain. Teammates sharing the same Org or Team vault passphrase decrypt shared passwords locally — the server never sees plaintext.")
+                .font(.system(size: 11.5))
+                .foregroundStyle(t.muted)
+
+            HStack(spacing: 8) {
+                Picker("Vault", selection: $selectedPassphraseScope) {
+                    ForEach(state.availableSyncVaults) { v in
+                        Text("\(v.label)\(state.hasVaultKey(for: v.scope) ? " ✓" : "")").tag(v.scope)
+                    }
+                }
+                .labelsHidden()
+                .frame(width: 190)
+
+                SecureField("Vault E2EE passphrase", text: $vaultPassphrase)
+                    .textFieldStyle(.roundedBorder)
+
+                Button("Unlock Vault") {
+                    let pass = vaultPassphrase
+                    let sc = selectedPassphraseScope
+                    Task {
+                        do {
+                            try await state.setVaultPassphraseAsync(scope: sc, passphrase: pass)
+                            vaultPassphrase = ""
+                            feedback = "Unlocked zero-knowledge Suite qb1 key for \(state.syncVaultDisplayLabel(for: sc))."
+                            isError = false
+                        } catch {
+                            feedback = error.localizedDescription
+                            isError = true
+                        }
+                    }
+                }
+                .buttonStyle(NeutralOutlineButtonStyle(theme: t))
+                .disabled(vaultPassphrase.isEmpty)
+            }
+        } else {
+            Text("Sign In for Personal, Organization & Team Sync")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(t.text)
+            Text("Sign in on the QryBase Web Portal, then paste your OAuth access token below (stored exclusively in macOS Keychain alongside your device Ed25519 DSK).")
+                .font(.system(size: 11.5))
+                .foregroundStyle(t.muted)
+            HStack(spacing: 8) {
+                SecureField("Bearer access token", text: $bearerTokenInput)
+                    .textFieldStyle(.roundedBorder)
+                Button("Connect & Register Device") {
+                    let tok = bearerTokenInput
+                    Task {
+                        do {
+                            try await state.signInCloudWithTokenAsync(tok)
+                            bearerTokenInput = ""
+                            feedback = state.lastSyncMessage
+                            isError = false
+                        } catch {
+                            feedback = error.localizedDescription
+                            isError = true
+                        }
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(QryBasePalette.brandEmerald)
+                .disabled(bearerTokenInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || state.isSyncingCloud)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var organizationsTab: some View {
+        if !state.cloudSignedIn {
+            Text("Sign in on the Account & Sync tab first to create or manage Organizations.")
+                .font(.system(size: 12))
+                .foregroundStyle(t.muted)
+        } else {
+            Text("Create Organization (includes org-wide E2EE sync vault)")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(t.text)
+            HStack(spacing: 8) {
+                TextField("Name (e.g. PixelHaven)", text: $newOrgName).textFieldStyle(.roundedBorder)
+                TextField("slug (e.g. pixelhaven)", text: $newOrgSlug).textFieldStyle(.roundedBorder).frame(width: 160)
+                Button("Create Org") {
+                    let n = newOrgName; let s = newOrgSlug
+                    Task {
+                        do {
+                            try await state.createOrganizationAsync(name: n, slug: s)
+                            newOrgName = ""; newOrgSlug = ""
+                            feedback = "Created organization \"\(n)\"."
+                            isError = false
+                        } catch {
+                            feedback = error.localizedDescription; isError = true
+                        }
+                    }
+                }
+                .buttonStyle(NeutralOutlineButtonStyle(theme: t))
+                .disabled(newOrgName.trimmingCharacters(in: .whitespaces).isEmpty || newOrgSlug.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+
+            if state.cloudOrganizations.isEmpty {
+                Text("No organizations yet.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(t.muted)
+                    .padding(.top, 6)
+            } else {
+                ForEach(state.cloudOrganizations) { org in
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("\(org.name) (\(org.slug))")
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .foregroundStyle(t.text)
+                            Text("Role: \(org.role) · \(org.member_count ?? 1) member(s) · \(org.team_count ?? 0) team(s) · \(org.sync_scope)")
+                                .font(.system(size: 10.5, design: .monospaced))
+                                .foregroundStyle(t.muted)
+                        }
+                        Spacer()
+                        Button("Invite…") {
+                            inviteKind = "org"
+                            inviteTargetId = org.organization_id
+                        }
+                        .buttonStyle(NeutralOutlineButtonStyle(theme: t))
+                    }
+                    .padding(8)
+                    .background(t.canvas)
+                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(t.border, lineWidth: 1))
+                    .cornerRadius(8)
+                }
+            }
+
+            if inviteKind == "org" && !inviteTargetId.isEmpty {
+                inviteBar(label: "Invite Member to Organization")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var teamsTab: some View {
+        if !state.cloudSignedIn {
+            Text("Sign in on the Account & Sync tab first to create or manage Teams.")
+                .font(.system(size: 12))
+                .foregroundStyle(t.muted)
+        } else {
+            Text("Create Team (standalone or inside an Organization)")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(t.text)
+            HStack(spacing: 8) {
+                TextField("Team Name", text: $newTeamName).textFieldStyle(.roundedBorder)
+                TextField("team-slug", text: $newTeamSlug).textFieldStyle(.roundedBorder).frame(width: 130)
+                Picker("Parent Org", selection: $newTeamOrgId) {
+                    Text("Standalone").tag("")
+                    ForEach(state.cloudOrganizations.filter { $0.role == "owner" || $0.role == "admin" }) { org in
+                        Text("Org: \(org.name)").tag(org.organization_id)
+                    }
+                }
+                .labelsHidden()
+                .frame(width: 140)
+                Button("Create") {
+                    let n = newTeamName; let s = newTeamSlug; let oid = newTeamOrgId
+                    Task {
+                        do {
+                            try await state.createTeamAsync(name: n, slug: s, orgId: oid)
+                            newTeamName = ""; newTeamSlug = ""
+                            feedback = "Created team \"\(n)\"."
+                            isError = false
+                        } catch {
+                            feedback = error.localizedDescription; isError = true
+                        }
+                    }
+                }
+                .buttonStyle(NeutralOutlineButtonStyle(theme: t))
+                .disabled(newTeamName.trimmingCharacters(in: .whitespaces).isEmpty || newTeamSlug.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+
+            if state.cloudTeams.isEmpty {
+                Text("No teams yet.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(t.muted)
+                    .padding(.top, 6)
+            } else {
+                ForEach(state.cloudTeams) { team in
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("\(team.name) (\(team.slug))")
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .foregroundStyle(t.text)
+                            Text("Sync Scope: \(team.syncScope)")
+                                .font(.system(size: 10.5, design: .monospaced))
+                                .foregroundStyle(t.muted)
+                        }
+                        Spacer()
+                        Button("Invite…") {
+                            inviteKind = "team"
+                            inviteTargetId = team.team_id
+                        }
+                        .buttonStyle(NeutralOutlineButtonStyle(theme: t))
+                    }
+                    .padding(8)
+                    .background(t.canvas)
+                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(t.border, lineWidth: 1))
+                    .cornerRadius(8)
+                }
+            }
+
+            if inviteKind == "team" && !inviteTargetId.isEmpty {
+                inviteBar(label: "Invite Member to Team")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var invitationsTab: some View {
+        if !state.cloudSignedIn {
+            Text("Sign in on the Account & Sync tab to see incoming Organization & Team invitations.")
+                .font(.system(size: 12))
+                .foregroundStyle(t.muted)
+        } else if state.cloudIncomingInvitations.isEmpty {
+            Text("No pending Organization or Team invitations for \(state.accountEmail ?? "your account").")
+                .font(.system(size: 12))
+                .foregroundStyle(t.muted)
+        } else {
+            ForEach(state.cloudIncomingInvitations) { inv in
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("[\(inv.kind.uppercased())] \(inv.target_name) (\(inv.target_slug))")
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(t.text)
+                        Text("Role: \(inv.role)\(inv.invited_by_email.map { " · Invited by \($0)" } ?? "")")
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(t.muted)
+                    }
+                    Spacer()
+                    Button("Decline") {
+                        Task {
+                            do {
+                                try await state.respondInvitationAsync(kind: inv.kind, invitationId: inv.invitation_id, action: "decline")
+                                feedback = "Declined invitation to \(inv.target_name)."
+                                isError = false
+                            } catch {
+                                feedback = error.localizedDescription; isError = true
+                            }
+                        }
+                    }
+                    .buttonStyle(NeutralOutlineButtonStyle(theme: t))
+                    Button("Accept") {
+                        Task {
+                            do {
+                                try await state.respondInvitationAsync(kind: inv.kind, invitationId: inv.invitation_id, action: "accept")
+                                feedback = "Joined \(inv.target_name)!"
+                                isError = false
+                            } catch {
+                                feedback = error.localizedDescription; isError = true
+                            }
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(QryBasePalette.brandEmerald)
+                }
+                .padding(9)
+                .background(t.canvas)
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(QryBasePalette.brandEmerald.opacity(0.35), lineWidth: 1))
+                .cornerRadius(8)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func inviteBar(label: String) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(label)
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(QryBasePalette.brandEmerald)
+            HStack(spacing: 8) {
+                TextField("teammate@company.com", text: $inviteEmail).textFieldStyle(.roundedBorder)
+                Picker("Role", selection: $inviteRole) {
+                    Text("Editor").tag("editor")
+                    Text("Admin").tag("admin")
+                    Text("Viewer").tag("viewer")
+                }
+                .labelsHidden()
+                .frame(width: 96)
+                Button("Send Invite") {
+                    let k = inviteKind; let tid = inviteTargetId; let em = inviteEmail; let rl = inviteRole
+                    Task {
+                        do {
+                            try await state.inviteMemberAsync(kind: k, targetId: tid, email: em, role: rl)
+                            inviteEmail = ""
+                            feedback = "Invited \(em) as \(rl)."
+                            isError = false
+                        } catch {
+                            feedback = error.localizedDescription; isError = true
+                        }
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(QryBasePalette.brandEmerald)
+                .disabled(inviteEmail.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+        }
+        .padding(10)
+        .background(t.canvas)
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(QryBasePalette.brandEmerald.opacity(0.35), lineWidth: 1))
+        .cornerRadius(8)
     }
 }
 
@@ -1543,6 +1946,9 @@ struct CreateConnectionSheet: View {
     @State private var engine: ConnectionEngine = .postgres
     @State private var name: String = "Local PostgreSQL"
     @State private var env: ConnectionEnvironment = .local
+    @State private var syncScope: String = "personal"
+    @State private var syncVersion: Int64 = 0
+    @State private var syncSecretVersion: Int64 = 0
 
     // Connection
     @State private var addressMode: ConnectionAddressMode = .hostAndPort
@@ -1667,6 +2073,9 @@ struct CreateConnectionSheet: View {
             postDisconnectScript = existing.postDisconnectScript
             preConnectTimeoutSeconds = existing.preConnectTimeoutSeconds
             connectTimeoutSeconds = existing.connectTimeoutSeconds
+            syncScope = existing.syncScope
+            syncVersion = existing.syncVersion
+            syncSecretVersion = existing.syncSecretVersion
         } else {
             let chosen = state.pendingNewConnectionEngine
             engine = chosen
@@ -1771,7 +2180,11 @@ struct CreateConnectionSheet: View {
             sshHost: sshHost.trimmingCharacters(in: .whitespacesAndNewlines),
             sshPort: resolvedSshPort,
             sshUser: sshUser.trimmingCharacters(in: .whitespacesAndNewlines),
-            sshKeyPath: sshKeyPath.trimmingCharacters(in: .whitespacesAndNewlines)
+            sshKeyPath: sshKeyPath.trimmingCharacters(in: .whitespacesAndNewlines),
+            syncScope: syncScope,
+            syncScopeLabel: state.syncVaultDisplayLabel(for: syncScope),
+            syncVersion: syncVersion,
+            syncSecretVersion: syncSecretVersion
         )
     }
 
@@ -2161,6 +2574,36 @@ struct CreateConnectionSheet: View {
                             .fill(env.accent)
                             .frame(width: 7, height: 7)
                         Text(environmentDisplay)
+                            .font(.system(size: 13))
+                            .foregroundStyle(t.text)
+                        Image(systemName: "chevron.up.chevron.down")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(t.muted)
+                    }
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+            }
+            settingsDivider
+            settingsRow("Sync Vault") {
+                Menu {
+                    ForEach(state.availableSyncVaults.filter { $0.canWrite }) { vault in
+                        Button {
+                            syncScope = vault.scope
+                        } label: {
+                            HStack {
+                                Text(vault.label)
+                                if vault.scope == syncScope { Image(systemName: "checkmark") }
+                            }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: syncScope == "personal" ? "person" : "person.3")
+                            .font(.system(size: 11))
+                            .foregroundStyle(QryBasePalette.brandEmerald)
+                        Text(state.syncVaultDisplayLabel(for: syncScope))
                             .font(.system(size: 13))
                             .foregroundStyle(t.text)
                         Image(systemName: "chevron.up.chevron.down")

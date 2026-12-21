@@ -307,6 +307,179 @@ pub struct SyncPushResponse {
     pub results: Vec<SyncChangeResult>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MeAccountResponse {
+    pub account_id: String,
+    pub email: String,
+    #[serde(default)]
+    pub display_name: String,
+    #[serde(default)]
+    pub capabilities: Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OrganizationSummary {
+    pub organization_id: String,
+    pub name: String,
+    pub slug: String,
+    pub role: String,
+    pub sync_scope: String,
+    #[serde(default)]
+    pub seat_limit: Option<i64>,
+    #[serde(default)]
+    pub password_sync_enabled: bool,
+    #[serde(default)]
+    pub member_count: i64,
+    #[serde(default)]
+    pub team_count: i64,
+    #[serde(default)]
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OrganizationListResponse {
+    #[serde(default)]
+    pub organizations: Vec<OrganizationSummary>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OrganizationMemberDto {
+    pub member_id: String,
+    pub organization_id: String,
+    pub account_id: String,
+    pub email: String,
+    #[serde(default)]
+    pub display_name: String,
+    pub role: String,
+    #[serde(default)]
+    pub joined_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OrganizationInvitationDto {
+    pub invitation_id: String,
+    pub organization_id: String,
+    pub email: String,
+    pub role: String,
+    #[serde(default)]
+    pub expires_at: String,
+    #[serde(default)]
+    pub accepted_at: Option<String>,
+    #[serde(default)]
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OrgTeamSummaryDto {
+    pub team_id: String,
+    #[serde(default)]
+    pub organization_id: Option<String>,
+    pub name: String,
+    pub slug: String,
+    pub sync_scope: String,
+    #[serde(default)]
+    pub member_count: i64,
+    #[serde(default)]
+    pub password_sync_enabled: bool,
+    #[serde(default)]
+    pub is_member: bool,
+    #[serde(default)]
+    pub role: Option<String>,
+    #[serde(default)]
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OrganizationDetailResponse {
+    pub organization: OrganizationSummary,
+    #[serde(default)]
+    pub members: Vec<OrganizationMemberDto>,
+    #[serde(default)]
+    pub teams: Vec<OrgTeamSummaryDto>,
+    #[serde(default)]
+    pub invitations: Vec<OrganizationInvitationDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TeamSummaryDto {
+    pub team_id: String,
+    pub name: String,
+    pub slug: String,
+    #[serde(default)]
+    pub seat_limit: Option<i64>,
+    #[serde(default)]
+    pub password_sync_enabled: bool,
+    #[serde(default)]
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TeamListResponse {
+    #[serde(default)]
+    pub teams: Vec<TeamSummaryDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TeamMemberDto {
+    pub member_id: String,
+    pub team_id: String,
+    pub account_id: String,
+    pub email: String,
+    #[serde(default)]
+    pub display_name: String,
+    pub role: String,
+    #[serde(default)]
+    pub has_seat: bool,
+    #[serde(default)]
+    pub joined_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TeamDetailResponse {
+    pub team: TeamSummaryDto,
+    #[serde(default)]
+    pub seats: Value,
+    #[serde(default)]
+    pub members: Vec<TeamMemberDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TeamInvitationDto {
+    pub invitation_id: String,
+    pub team_id: String,
+    pub email: String,
+    pub role: String,
+    #[serde(default)]
+    pub expires_at: String,
+    #[serde(default)]
+    pub accepted_at: Option<String>,
+    #[serde(default)]
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct IncomingInvitationDto {
+    pub kind: String,
+    pub invitation_id: String,
+    pub target_id: String,
+    pub target_name: String,
+    pub target_slug: String,
+    pub email: String,
+    pub role: String,
+    #[serde(default)]
+    pub invited_by_email: Option<String>,
+    #[serde(default)]
+    pub expires_at: String,
+    #[serde(default)]
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct IncomingInvitationListResponse {
+    #[serde(default)]
+    pub invitations: Vec<IncomingInvitationDto>,
+}
+
 /// Async `/v2` HTTP client talking to PixelHaven QryBase Cloud or any self-hosted origin.
 #[derive(Debug, Clone)]
 pub struct CloudClient {
@@ -568,6 +741,227 @@ impl CloudClient {
             .delete(url)
             .bearer_auth(bearer)
             .header("DPoP", dpop_proof)
+            .send()
+            .await
+            .map_err(|e| QbError::new(ErrorCode::TransportFailed, e.to_string()))?;
+        ensure_success_or_problem(resp).await
+    }
+
+    pub async fn get_me(&self, bearer: &str) -> QbResult<MeAccountResponse> {
+        let url = format!("{}/v2/me", self.origin.as_str());
+        let resp = self
+            .http
+            .get(url)
+            .bearer_auth(bearer)
+            .send()
+            .await
+            .map_err(|e| QbError::new(ErrorCode::TransportFailed, e.to_string()))?;
+        decode_or_problem(resp).await
+    }
+
+    pub async fn list_organizations(&self, bearer: &str) -> QbResult<OrganizationListResponse> {
+        let url = format!("{}/v2/orgs", self.origin.as_str());
+        let resp = self
+            .http
+            .get(url)
+            .bearer_auth(bearer)
+            .send()
+            .await
+            .map_err(|e| QbError::new(ErrorCode::TransportFailed, e.to_string()))?;
+        decode_or_problem(resp).await
+    }
+
+    pub async fn create_organization(
+        &self,
+        bearer: &str,
+        name: &str,
+        slug: &str,
+    ) -> QbResult<OrganizationSummary> {
+        let url = format!("{}/v2/orgs", self.origin.as_str());
+        let resp = self
+            .http
+            .post(url)
+            .bearer_auth(bearer)
+            .json(&serde_json::json!({ "name": name, "slug": slug }))
+            .send()
+            .await
+            .map_err(|e| QbError::new(ErrorCode::TransportFailed, e.to_string()))?;
+        decode_or_problem(resp).await
+    }
+
+    pub async fn get_organization(
+        &self,
+        bearer: &str,
+        org_id: &str,
+    ) -> QbResult<OrganizationDetailResponse> {
+        validate_path_segment(org_id, "org_id")?;
+        let url = format!("{}/v2/orgs/{org_id}", self.origin.as_str());
+        let resp = self
+            .http
+            .get(url)
+            .bearer_auth(bearer)
+            .send()
+            .await
+            .map_err(|e| QbError::new(ErrorCode::TransportFailed, e.to_string()))?;
+        decode_or_problem(resp).await
+    }
+
+    pub async fn create_org_team(
+        &self,
+        bearer: &str,
+        org_id: &str,
+        name: &str,
+        slug: &str,
+    ) -> QbResult<TeamSummaryDto> {
+        validate_path_segment(org_id, "org_id")?;
+        let url = format!("{}/v2/orgs/{org_id}/teams", self.origin.as_str());
+        let resp = self
+            .http
+            .post(url)
+            .bearer_auth(bearer)
+            .json(&serde_json::json!({ "name": name, "slug": slug }))
+            .send()
+            .await
+            .map_err(|e| QbError::new(ErrorCode::TransportFailed, e.to_string()))?;
+        decode_or_problem(resp).await
+    }
+
+    pub async fn invite_org_member(
+        &self,
+        bearer: &str,
+        org_id: &str,
+        email: &str,
+        role: &str,
+    ) -> QbResult<OrganizationInvitationDto> {
+        validate_path_segment(org_id, "org_id")?;
+        let url = format!("{}/v2/orgs/{org_id}/invitations", self.origin.as_str());
+        let resp = self
+            .http
+            .post(url)
+            .bearer_auth(bearer)
+            .json(&serde_json::json!({ "email": email, "role": role }))
+            .send()
+            .await
+            .map_err(|e| QbError::new(ErrorCode::TransportFailed, e.to_string()))?;
+        decode_or_problem(resp).await
+    }
+
+    pub async fn list_teams(&self, bearer: &str) -> QbResult<TeamListResponse> {
+        let url = format!("{}/v2/teams", self.origin.as_str());
+        let resp = self
+            .http
+            .get(url)
+            .bearer_auth(bearer)
+            .send()
+            .await
+            .map_err(|e| QbError::new(ErrorCode::TransportFailed, e.to_string()))?;
+        decode_or_problem(resp).await
+    }
+
+    pub async fn create_team(
+        &self,
+        bearer: &str,
+        name: &str,
+        slug: &str,
+    ) -> QbResult<TeamSummaryDto> {
+        let url = format!("{}/v2/teams", self.origin.as_str());
+        let resp = self
+            .http
+            .post(url)
+            .bearer_auth(bearer)
+            .json(&serde_json::json!({ "name": name, "slug": slug }))
+            .send()
+            .await
+            .map_err(|e| QbError::new(ErrorCode::TransportFailed, e.to_string()))?;
+        decode_or_problem(resp).await
+    }
+
+    pub async fn get_team(&self, bearer: &str, team_id: &str) -> QbResult<TeamDetailResponse> {
+        validate_path_segment(team_id, "team_id")?;
+        let url = format!("{}/v2/teams/{team_id}", self.origin.as_str());
+        let resp = self
+            .http
+            .get(url)
+            .bearer_auth(bearer)
+            .send()
+            .await
+            .map_err(|e| QbError::new(ErrorCode::TransportFailed, e.to_string()))?;
+        decode_or_problem(resp).await
+    }
+
+    pub async fn invite_team_member(
+        &self,
+        bearer: &str,
+        team_id: &str,
+        email: &str,
+        role: &str,
+    ) -> QbResult<TeamInvitationDto> {
+        validate_path_segment(team_id, "team_id")?;
+        let url = format!("{}/v2/teams/{team_id}/invitations", self.origin.as_str());
+        let resp = self
+            .http
+            .post(url)
+            .bearer_auth(bearer)
+            .json(&serde_json::json!({ "email": email, "role": role }))
+            .send()
+            .await
+            .map_err(|e| QbError::new(ErrorCode::TransportFailed, e.to_string()))?;
+        decode_or_problem(resp).await
+    }
+
+    pub async fn list_incoming_invitations(
+        &self,
+        bearer: &str,
+    ) -> QbResult<IncomingInvitationListResponse> {
+        let url = format!("{}/v2/invitations", self.origin.as_str());
+        let resp = self
+            .http
+            .get(url)
+            .bearer_auth(bearer)
+            .send()
+            .await
+            .map_err(|e| QbError::new(ErrorCode::TransportFailed, e.to_string()))?;
+        decode_or_problem(resp).await
+    }
+
+    pub async fn accept_invitation(
+        &self,
+        bearer: &str,
+        kind: &str,
+        invitation_id: &str,
+    ) -> QbResult<Value> {
+        validate_path_segment(kind, "kind")?;
+        validate_path_segment(invitation_id, "invitation_id")?;
+        let url = format!(
+            "{}/v2/invitations/{kind}/{invitation_id}/accept",
+            self.origin.as_str()
+        );
+        let resp = self
+            .http
+            .post(url)
+            .bearer_auth(bearer)
+            .send()
+            .await
+            .map_err(|e| QbError::new(ErrorCode::TransportFailed, e.to_string()))?;
+        decode_or_problem(resp).await
+    }
+
+    pub async fn decline_invitation(
+        &self,
+        bearer: &str,
+        kind: &str,
+        invitation_id: &str,
+    ) -> QbResult<()> {
+        validate_path_segment(kind, "kind")?;
+        validate_path_segment(invitation_id, "invitation_id")?;
+        let url = format!(
+            "{}/v2/invitations/{kind}/{invitation_id}/decline",
+            self.origin.as_str()
+        );
+        let resp = self
+            .http
+            .post(url)
+            .bearer_auth(bearer)
             .send()
             .await
             .map_err(|e| QbError::new(ErrorCode::TransportFailed, e.to_string()))?;

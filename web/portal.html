@@ -67,7 +67,7 @@
 
       <div class="portal-nav-label">Team</div>
       <button class="portal-nav-btn" data-pane="teams" type="button">
-        <span>Teams</span><span id="nav-team-count" class="badge badge-neutral mono">0</span>
+        <span>Orgs &amp; Teams</span><span id="nav-team-count" class="badge badge-neutral mono">0</span>
       </button>
       <button class="portal-nav-btn" data-pane="shares" type="button">
         <span>Shared Links</span><span id="nav-share-count" class="badge badge-neutral mono">0</span>
@@ -199,7 +199,10 @@
                 <h3 style="margin:0;">Encrypted Sync Vaults</h3>
                 <p id="sync-limits-line" class="mono" style="font-size:11.5px;margin-top:4px;"></p>
               </div>
-              <span id="sync-etag-badge" class="badge badge-neutral mono"></span>
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                <button id="btn-copy-native-token" class="btn btn-sm btn-primary" type="button" title="Copy your current session access token to paste into the QryBase macOS, Linux, or Windows app">Copy Token for Desktop App</button>
+                <span id="sync-etag-badge" class="badge badge-neutral mono"></span>
+              </div>
             </div>
             <div class="data-table-wrap">
               <table class="qb-grid">
@@ -212,13 +215,107 @@
           </div>
         </section>
 
-        <!-- PANE 4: TEAMS -->
+        <!-- PANE 4: ORGANIZATIONS & TEAMS -->
         <section id="pane-teams" class="portal-pane">
+          <div id="incoming-invites-card" class="card" style="display:none;margin-bottom:16px;border-color:rgba(34,197,94,0.45);">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+              <h3 style="margin:0;">Pending Invitations for You</h3>
+              <span id="incoming-invites-badge" class="badge mono">0 pending</span>
+            </div>
+            <div class="data-table-wrap">
+              <table class="qb-grid">
+                <thead><tr><th>Type</th><th>Workspace</th><th>Role</th><th>Invited By</th><th>Actions</th></tr></thead>
+                <tbody id="incoming-invites-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card" style="margin-bottom:16px;">
+            <h3 style="margin-bottom:6px;">Create Organization</h3>
+            <p style="margin:0 0 10px;font-size:12.5px;color:var(--qb-muted);">
+              Organizations provide an org-wide E2EE sync vault (<code>org:&lt;id&gt;</code>) and group multiple teams under one workspace.
+            </p>
+            <form id="create-org-form" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+              <input id="org-name" class="input" style="flex:1;min-width:min(180px, 100%);" placeholder="Organization Name (e.g. PixelHaven)" required>
+              <input id="org-slug" class="input mono" style="width:min(180px, 100%);" placeholder="pixelhaven" required>
+              <button class="btn btn-primary" type="submit">Create Organization</button>
+            </form>
+          </div>
+
+          <div class="card" style="margin-bottom:16px;">
+            <h3 style="margin-bottom:10px;">Your Organizations</h3>
+            <div class="data-table-wrap">
+              <table class="qb-grid">
+                <thead>
+                  <tr><th>Name</th><th>Slug</th><th>Your Role</th><th>Members</th><th>Teams</th><th>Sync Scope</th><th>Actions</th></tr>
+                </thead>
+                <tbody id="orgs-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div id="org-detail-panel" class="card" style="display:none;margin-bottom:16px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+              <h3 id="org-detail-title" style="margin:0;">Organization Details</h3>
+              <span id="org-detail-scope" class="badge mono"></span>
+            </div>
+            <p id="org-detail-meta" class="mono" style="font-size:12px;margin-bottom:12px;"></p>
+
+            <form id="invite-org-member-form" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:14px;">
+              <input id="invite-org-email" class="input" type="email" style="flex:1;min-width:min(220px, 100%);" placeholder="member@company.com" required>
+              <select id="invite-org-role" class="select">
+                <option value="editor">Editor (Read &amp; Sync)</option>
+                <option value="admin">Admin</option>
+                <option value="viewer">Viewer (Read-Only)</option>
+              </select>
+              <button class="btn btn-primary" type="submit">Invite to Org</button>
+            </form>
+
+            <div class="grid-2" style="margin-bottom:14px;">
+              <div>
+                <div class="wb-field-label mono" style="margin-bottom:6px;">ORG MEMBERS</div>
+                <div class="data-table-wrap">
+                  <table class="qb-grid">
+                    <thead><tr><th>Email</th><th>Role</th><th>Action</th></tr></thead>
+                    <tbody id="org-members-tbody"></tbody>
+                  </table>
+                </div>
+              </div>
+              <div>
+                <div class="wb-field-label mono" style="margin-bottom:6px;">PENDING ORG INVITES</div>
+                <div class="data-table-wrap">
+                  <table class="qb-grid">
+                    <thead><tr><th>Email</th><th>Role</th><th>Status</th><th>Action</th></tr></thead>
+                    <tbody id="org-invites-tbody"></tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+
+            <div style="padding-top:12px;border-top:1px solid var(--qb-border);">
+              <div class="wb-field-label mono" style="margin-bottom:8px;">TEAMS IN THIS ORGANIZATION</div>
+              <form id="create-org-team-form" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:10px;">
+                <input id="org-team-name" class="input" style="flex:1;min-width:min(180px, 100%);" placeholder="New Team Name (e.g. Data Platform)" required>
+                <input id="org-team-slug" class="input mono" style="width:min(180px, 100%);" placeholder="data-platform" required>
+                <button class="btn btn-sm btn-primary" type="submit">Add Team to Org</button>
+              </form>
+              <div class="data-table-wrap">
+                <table class="qb-grid">
+                  <thead><tr><th>Team</th><th>Slug</th><th>Members</th><th>Sync Scope</th><th>Action</th></tr></thead>
+                  <tbody id="org-teams-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
           <div class="card" style="margin-bottom:16px;">
             <h3 style="margin-bottom:10px;">Create Team</h3>
             <form id="create-team-form" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
               <input id="team-name" class="input" style="flex:1;min-width:min(180px, 100%);" placeholder="Team Name" required>
               <input id="team-slug" class="input mono" style="width:min(180px, 100%);" placeholder="team-slug" required>
+              <select id="team-parent-org" class="select" aria-label="Parent Organization">
+                <option value="">Standalone Team</option>
+              </select>
               <button class="btn btn-primary" type="submit">Create Team</button>
             </form>
           </div>
@@ -228,7 +325,7 @@
             <div class="data-table-wrap">
               <table class="qb-grid">
                 <thead>
-                  <tr><th>Name</th><th>Slug</th><th>Password Sync</th><th>Seats</th><th>ID</th><th>Actions</th></tr>
+                  <tr><th>Name</th><th>Slug</th><th>Password Sync</th><th>Seats</th><th>Sync Scope</th><th>Actions</th></tr>
                 </thead>
                 <tbody id="teams-tbody"></tbody>
               </table>
@@ -242,9 +339,9 @@
             <form id="invite-member-form" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:14px;">
               <input id="invite-email" class="input" type="email" style="flex:1;min-width:min(220px, 100%);" placeholder="teammate@company.com" required>
               <select id="invite-role" class="select">
-                <option value="editor">Editor</option>
+                <option value="editor">Editor (Read &amp; Sync)</option>
                 <option value="admin">Admin</option>
-                <option value="viewer">Viewer</option>
+                <option value="viewer">Viewer (Read-Only)</option>
               </select>
               <button class="btn btn-primary" type="submit">Invite</button>
             </form>
@@ -254,7 +351,7 @@
                 <div class="wb-field-label mono" style="margin-bottom:6px;">MEMBERS</div>
                 <div class="data-table-wrap">
                   <table class="qb-grid">
-                    <thead><tr><th>Email</th><th>Role</th></tr></thead>
+                    <thead><tr><th>Email</th><th>Role</th><th>Action</th></tr></thead>
                     <tbody id="team-members-tbody"></tbody>
                   </table>
                 </div>
@@ -467,6 +564,6 @@
   </div>
 
   <script src="/site.js?v=19"></script>
-  <script src="/portal.js?v=12"></script>
+  <script src="/portal.js?v=13"></script>
 </body>
 </html>
