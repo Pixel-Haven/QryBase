@@ -90,6 +90,7 @@ func TestGoogleOIDCExchangeVerifyAndKeyRotation(t *testing.T) {
 			w.Header().Set("Cache-Control", "public, max-age=3600")
 			_ = json.NewEncoder(w).Encode(map[string]any{"keys": keysCopy})
 		case "/token":
+			r.Body = http.MaxBytesReader(w, r.Body, 16*1024)
 			if err := r.ParseForm(); err != nil {
 				http.Error(w, "bad form", http.StatusBadRequest)
 				return

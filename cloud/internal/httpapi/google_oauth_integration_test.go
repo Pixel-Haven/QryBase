@@ -135,6 +135,7 @@ func TestGoogleSignInEndToEndPKCECSRFAndLinking(t *testing.T) {
 				}},
 			})
 		case "/token":
+			r.Body = http.MaxBytesReader(w, r.Body, 16*1024)
 			_ = r.ParseForm()
 			mu.Lock()
 			chal := expectedChal
