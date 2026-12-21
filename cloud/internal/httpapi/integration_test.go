@@ -62,7 +62,7 @@ func setupPostgresEnv(t *testing.T, profile config.Profile, rateLimit int) *test
 	}
 
 	if _, err := pool.Exec(ctx, `
-		TRUNCATE accounts, account_identities, bootstrap_claims, oauth_auth_codes,
+		TRUNCATE accounts, account_identities, bootstrap_claims, oauth_auth_codes, oauth_upstream_states,
 		         oauth_refresh_families, oauth_refresh_tokens,
 		         devices, organizations, organization_members, organization_invitations,
 		         teams, team_members, team_invitations, sync_scopes, sync_records,

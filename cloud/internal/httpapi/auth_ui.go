@@ -5,6 +5,7 @@ import (
 	"errors"
 	"html/template"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -28,6 +29,8 @@ type oauthLoginPageData struct {
 	DisplayName         string
 	Error               string
 	ServerOrigin        string
+	GoogleEnabled       bool
+	GoogleStartURL      string
 }
 
 var oauthLoginTmpl = template.Must(template.New("oauth_login").Parse(`<!doctype html>
@@ -73,6 +76,18 @@ var oauthLoginTmpl = template.Must(template.New("oauth_login").Parse(`<!doctype 
     font-size: 14px; font-weight: 600; cursor: pointer; margin-top: 4px;
   }
   .btn:hover { background: #16a34a; }
+  .btn-google {
+    display: flex; align-items: center; justify-content: center; gap: 10px;
+    width: 100%; height: 40px; border-radius: 8px; border: 1px solid #383838;
+    background: #191919; color: #f5f5f5; font-size: 13.5px; font-weight: 600;
+    text-decoration: none; cursor: pointer; transition: background 0.15s ease, border-color 0.15s ease;
+  }
+  .btn-google:hover { background: #292929; border-color: #4a4a4a; }
+  .divider {
+    display: flex; align-items: center; gap: 10px; margin: 16px 0;
+    color: #7a7a7a; font-size: 11.5px;
+  }
+  .divider::before, .divider::after { content: ""; flex: 1; height: 1px; background: #333333; }
   .foot { margin-top: 16px; font-size: 11.5px; color: #7a7a7a; text-align: center; line-height: 1.5; }
   code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; color: #a3a3a3; }
 </style>
@@ -103,6 +118,19 @@ var oauthLoginTmpl = template.Must(template.New("oauth_login").Parse(`<!doctype 
     {{end}}
 
     {{if .Error}}<div class="err">{{.Error}}</div>{{end}}
+
+    {{if .GoogleEnabled}}
+    <a class="btn-google" href="{{.GoogleStartURL}}">
+      <svg width="17" height="17" viewBox="0 0 24 24" aria-hidden="true">
+        <path fill="#4285F4" d="M23.49 12.27c0-.79-.07-1.54-.2-2.27H12v4.3h6.44a5.5 5.5 0 0 1-2.39 3.61v3h3.87c2.26-2.08 3.57-5.15 3.57-8.64z"/>
+        <path fill="#34A853" d="M12 24c3.24 0 5.95-1.07 7.93-2.91l-3.87-3c-1.07.72-2.44 1.14-4.06 1.14-3.12 0-5.77-2.11-6.72-4.95H1.28v3.1A12 12 0 0 0 12 24z"/>
+        <path fill="#FBBC05" d="M5.28 14.28A7.22 7.22 0 0 1 4.9 12c0-.79.14-1.56.38-2.28V6.62H1.28A12 12 0 0 0 0 12c0 1.94.46 3.77 1.28 5.38l4-3.1z"/>
+        <path fill="#EA4335" d="M12 4.77c1.76 0 3.34.61 4.58 1.8l3.44-3.44C17.95 1.19 15.24 0 12 0A12 12 0 0 0 1.28 6.62l4 3.1C6.23 6.88 8.88 4.77 12 4.77z"/>
+      </svg>
+      <span>Continue with Google</span>
+    </a>
+    <div class="divider"><span>or continue with email</span></div>
+    {{end}}
 
     <form method="POST" action="/oauth/authorize" autocomplete="on">
       <input type="hidden" name="mode" value="{{.Mode}}">
@@ -148,6 +176,20 @@ func (s *Server) renderOAuthLoginPage(w http.ResponseWriter, _ *http.Request, da
 	}
 	data.CSRFToken = csrf
 	data.ServerOrigin = s.cfg.PublicAPIOrigin
+	if s.googleAuth != nil {
+		data.GoogleEnabled = true
+		q := url.Values{}
+		q.Set("client_id", data.ClientID)
+		q.Set("redirect_uri", data.RedirectURI)
+		q.Set("scope", data.Scope)
+		q.Set("state", data.State)
+		q.Set("code_challenge", data.CodeChallenge)
+		q.Set("code_challenge_method", data.CodeChallengeMethod)
+		if strings.TrimSpace(data.Email) != "" {
+			q.Set("login_hint", strings.TrimSpace(data.Email))
+		}
+		data.GoogleStartURL = "/oauth/google/start?" + q.Encode()
+	}
 
 	http.SetCookie(w, &http.Cookie{
 		Name:     oauthCSRFCookieName,

@@ -86,6 +86,8 @@
   const refreshBtn = document.getElementById("portal-refresh-btn");
   const signoutBtn = document.getElementById("portal-signout-btn");
   const signinCard = document.getElementById("portal-signin-card");
+  const googleWrap = document.getElementById("portal-google-wrap");
+  const googleSignInBtn = document.getElementById("btn-google-signin");
   const bannerEl = document.getElementById("portal-banner");
 
   let activeTeamId = null;
@@ -347,14 +349,19 @@
     healthPill.className = "badge badge-neutral mono";
     healthPill.textContent = "Checking…";
     try {
-      const [hz, rz, oidc, jwks, pricing] = await Promise.all([
+      const [hz, rz, oidc, jwks, pricing, providers] = await Promise.all([
         apiFetch("/healthz", { noAuth: true, originOverride: origin }),
         apiFetch("/readyz", { noAuth: true, originOverride: origin }),
         apiFetch("/.well-known/openid-configuration", { noAuth: true, originOverride: origin }),
         apiFetch("/v2/entitlement-keys", { noAuth: true, originOverride: origin }),
         apiFetch("/v2/pricing", { noAuth: true, originOverride: origin }),
+        apiFetch("/v2/auth/providers", { noAuth: true, originOverride: origin }).catch(() => null),
       ]);
       if (myCheckSeq !== checkServerSeq) return false;
+      if (googleWrap) {
+        const googleEnabled = Boolean(providers && providers.data && providers.data.google === true);
+        googleWrap.style.display = googleEnabled ? "" : "none";
+      }
       const prof = (hz.data && hz.data.profile) || "unknown";
       const ver = (hz.data && hz.data.version) || "0.1.0";
       healthPill.className = "badge mono";
@@ -372,6 +379,7 @@
       return true;
     } catch (err) {
       if (myCheckSeq !== checkServerSeq) return false;
+      if (googleWrap) googleWrap.style.display = "none";
       healthPill.className = "badge badge-danger mono";
       healthPill.textContent = "Unreachable";
       profileBadge.className = "badge badge-danger mono";
@@ -887,7 +895,7 @@
     return `${window.location.origin}${window.location.pathname}`;
   }
 
-  async function startPKCESignIn(email) {
+  async function startPKCESignIn(email, { provider = "" } = {}) {
     let origin;
     try {
       origin = getOrigin();
@@ -922,8 +930,13 @@
       state,
       code_challenge: challenge,
       code_challenge_method: "S256",
-      login_hint: email,
     });
+    if (email) {
+      qs.set("login_hint", email);
+    }
+    if (provider) {
+      qs.set("provider", provider);
+    }
     window.location.assign(`${origin}/oauth/authorize?${qs.toString()}`);
   }
 
@@ -2084,6 +2097,13 @@
     if (!email) return;
     await startPKCESignIn(email);
   });
+
+  if (googleSignInBtn) {
+    googleSignInBtn.addEventListener("click", async () => {
+      const email = document.getElementById("signin-email").value.trim();
+      await startPKCESignIn(email, { provider: "google" });
+    });
+  }
 
   document.getElementById("register-device-form").addEventListener("submit", async (e) => {
     e.preventDefault();

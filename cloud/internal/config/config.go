@@ -74,6 +74,14 @@ type Config struct {
 	CFAIDailyUserLimit   int
 	CFAIDailyGlobalLimit int
 
+	// Optional Google Sign-In (OIDC Authorization Code + PKCE + RS256 JWKS verification).
+	// Strictly disabled when GOOGLE_OAUTH_CLIENT_ID is empty (preserves air-gapped selfhosted mode).
+	GoogleOAuthClientID     string
+	GoogleOAuthClientSecret string
+	GoogleOAuthAuthURL      string
+	GoogleOAuthTokenURL     string
+	GoogleOAuthJWKSURL      string
+
 	// Swipe Merchants API (https://api.swipe.mv) default payment acceptance in PROFILE=saas.
 	// Strictly disabled and unmounted when PROFILE=selfhosted.
 	SwipeAPIBaseURL       string
@@ -252,6 +260,27 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	googleClientID := get("GOOGLE_OAUTH_CLIENT_ID", "")
+	googleClientSecret := get("GOOGLE_OAUTH_CLIENT_SECRET", "")
+	if (googleClientID == "") != (googleClientSecret == "") {
+		return Config{}, errors.New("GOOGLE_OAUTH_CLIENT_ID and GOOGLE_OAUTH_CLIENT_SECRET must both be set when enabling Google Sign-In")
+	}
+	googleAuthURL := get("GOOGLE_OAUTH_AUTH_URL", "https://accounts.google.com/o/oauth2/v2/auth")
+	googleTokenURL := get("GOOGLE_OAUTH_TOKEN_URL", "https://oauth2.googleapis.com/token")
+	googleJWKSURL := get("GOOGLE_OAUTH_JWKS_URL", "https://www.googleapis.com/oauth2/v3/certs")
+	if googleClientID != "" {
+		for envName, rawURL := range map[string]string{
+			"GOOGLE_OAUTH_AUTH_URL":  googleAuthURL,
+			"GOOGLE_OAUTH_TOKEN_URL": googleTokenURL,
+			"GOOGLE_OAUTH_JWKS_URL":  googleJWKSURL,
+		} {
+			u, uErr := url.Parse(rawURL)
+			if uErr != nil || u.Host == "" || (u.Scheme != "https" && (u.Scheme != "http" || !isLoopbackHost(u.Hostname()))) {
+				return Config{}, fmt.Errorf("invalid %s %q", envName, rawURL)
+			}
+		}
+	}
+
 	swipeAPIBase := get("SWIPE_API_BASE_URL", "https://api.swipe.mv")
 	swipeTokenURL := get("SWIPE_TOKEN_URL", "https://api.swipe.mv/oauth2/token")
 	if profile == ProfileSaas {
@@ -264,44 +293,49 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 	}
 
 	cfg := Config{
-		Profile:               profile,
-		ListenAddr:            get("LISTEN_ADDR", ":8080"),
-		DatabaseURL:           dbURL,
-		PublicAPIOrigin:       apiOrigin,
-		PublicShareOrigin:     shareOrigin,
-		PublicAccountOrigin:   accountOrigin,
-		SigningPrivateKey:     signingKey,
-		ClientIPMode:          ipMode,
-		ClientIPHeader:        clientIPHeader,
-		TrustedProxyCIDRs:     trustedCIDRs,
-		PasswordSync:          passwordSync,
-		HistorySync:           historySync,
-		SharesEnabled:         sharesEnabled,
-		ShareMaxLinks:         shareMaxLinks,
-		ShareMaxRows:          shareMaxRows,
-		RateLimitPerMinute:    rateLimit,
-		AccessTokenTTL:        15 * time.Minute,
-		RefreshTokenTTL:       30 * 24 * time.Hour,
-		StepUpWindow:          5 * time.Minute,
-		OIDCIssuerURL:         oidcIssuer,
-		OIDCClientID:          get("OIDC_CLIENT_ID", ""),
-		OIDCClientSecret:      get("OIDC_CLIENT_SECRET", ""),
-		OIDCAdminGroupIDs:     adminGroups,
-		AllowDevAuth:          allowDevAuth,
-		UpdateManifestURL:     updateManifestURL,
-		UpdateManifestFile:    updateManifestFile,
-		CFAIAccountID:         get("CF_AI_ACCOUNT_ID", ""),
-		CFAIAPIToken:          get("CF_AI_API_TOKEN", ""),
-		CFAIModel:             get("CF_AI_MODEL", "@cf/qwen/qwen2.5-coder-32b-instruct"),
-		CFAIDailyUserLimit:    cfAIDailyUserLimit,
-		CFAIDailyGlobalLimit:  cfAIDailyGlobalLimit,
-		SwipeAPIBaseURL:       swipeAPIBase,
-		SwipeTokenURL:         swipeTokenURL,
-		SwipeClientID:         get("SWIPE_CLIENT_ID", ""),
-		SwipeClientSecret:     get("SWIPE_CLIENT_SECRET", ""),
-		SwipeWebhookSecret:    get("SWIPE_WEBHOOK_SECRET", ""),
-		SwipeMVRPerUSD:        swipeMVRPerUSD,
-		SwipeAmountMinorUnits: swipeAmountMinorUnits,
+		Profile:                 profile,
+		ListenAddr:              get("LISTEN_ADDR", ":8080"),
+		DatabaseURL:             dbURL,
+		PublicAPIOrigin:         apiOrigin,
+		PublicShareOrigin:       shareOrigin,
+		PublicAccountOrigin:     accountOrigin,
+		SigningPrivateKey:       signingKey,
+		ClientIPMode:            ipMode,
+		ClientIPHeader:          clientIPHeader,
+		TrustedProxyCIDRs:       trustedCIDRs,
+		PasswordSync:            passwordSync,
+		HistorySync:             historySync,
+		SharesEnabled:           sharesEnabled,
+		ShareMaxLinks:           shareMaxLinks,
+		ShareMaxRows:            shareMaxRows,
+		RateLimitPerMinute:      rateLimit,
+		AccessTokenTTL:          15 * time.Minute,
+		RefreshTokenTTL:         30 * 24 * time.Hour,
+		StepUpWindow:            5 * time.Minute,
+		OIDCIssuerURL:           oidcIssuer,
+		OIDCClientID:            get("OIDC_CLIENT_ID", ""),
+		OIDCClientSecret:        get("OIDC_CLIENT_SECRET", ""),
+		OIDCAdminGroupIDs:       adminGroups,
+		AllowDevAuth:            allowDevAuth,
+		UpdateManifestURL:       updateManifestURL,
+		UpdateManifestFile:      updateManifestFile,
+		CFAIAccountID:           get("CF_AI_ACCOUNT_ID", ""),
+		CFAIAPIToken:            get("CF_AI_API_TOKEN", ""),
+		CFAIModel:               get("CF_AI_MODEL", "@cf/qwen/qwen2.5-coder-32b-instruct"),
+		CFAIDailyUserLimit:      cfAIDailyUserLimit,
+		CFAIDailyGlobalLimit:    cfAIDailyGlobalLimit,
+		GoogleOAuthClientID:     googleClientID,
+		GoogleOAuthClientSecret: googleClientSecret,
+		GoogleOAuthAuthURL:      googleAuthURL,
+		GoogleOAuthTokenURL:     googleTokenURL,
+		GoogleOAuthJWKSURL:      googleJWKSURL,
+		SwipeAPIBaseURL:         swipeAPIBase,
+		SwipeTokenURL:           swipeTokenURL,
+		SwipeClientID:           get("SWIPE_CLIENT_ID", ""),
+		SwipeClientSecret:       get("SWIPE_CLIENT_SECRET", ""),
+		SwipeWebhookSecret:      get("SWIPE_WEBHOOK_SECRET", ""),
+		SwipeMVRPerUSD:          swipeMVRPerUSD,
+		SwipeAmountMinorUnits:   swipeAmountMinorUnits,
 	}
 
 	loaded = true
@@ -320,6 +354,11 @@ func (c Config) MaxDevicesPerAccount() *int {
 // BillingEnabled is strictly false in selfhosted deployments.
 func (c Config) BillingEnabled() bool {
 	return c.Profile == ProfileSaas
+}
+
+// GoogleOAuthEnabled returns true when Google Sign-In client credentials are configured.
+func (c Config) GoogleOAuthEnabled() bool {
+	return c.GoogleOAuthClientID != "" && c.GoogleOAuthClientSecret != ""
 }
 
 func isLoopbackHost(host string) bool {

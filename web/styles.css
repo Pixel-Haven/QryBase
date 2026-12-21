@@ -1682,6 +1682,48 @@ body.portal-page:not(.portal-authed) .portal-main {
   color: var(--qb-muted);
 }
 
+.auth-social-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  margin-bottom: 14px;
+}
+
+.btn-google {
+  width: 100%;
+  min-height: 40px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  background: var(--qb-canvas);
+  border: 1px solid var(--qb-border-hi);
+  color: var(--qb-text-strong);
+  font-weight: 600;
+  font-size: 13.5px;
+}
+
+.btn-google:hover {
+  background: var(--qb-hover);
+  border-color: var(--qb-muted);
+}
+
+.auth-divider {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--qb-muted);
+}
+
+.auth-divider::before,
+.auth-divider::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--qb-border);
+}
+
 .auth-form {
   display: flex;
   flex-direction: column;

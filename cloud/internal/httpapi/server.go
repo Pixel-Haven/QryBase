@@ -25,6 +25,7 @@ import (
 	"github.com/pixelhaven/qrybase/cloud/internal/config"
 	"github.com/pixelhaven/qrybase/cloud/internal/devices"
 	"github.com/pixelhaven/qrybase/cloud/internal/entitlements"
+	"github.com/pixelhaven/qrybase/cloud/internal/googleauth"
 	"github.com/pixelhaven/qrybase/cloud/internal/identity"
 	"github.com/pixelhaven/qrybase/cloud/internal/oauth"
 	"github.com/pixelhaven/qrybase/cloud/internal/orgs"
@@ -54,6 +55,7 @@ type Server struct {
 	shares       *shares.Service
 	updates      *updates.Service
 	freeAI       *ai.Service
+	googleAuth   *googleauth.Client
 	limiter      *RateLimiter
 }
 
@@ -98,6 +100,7 @@ func NewServer(cfg config.Config, pool *pgxpool.Pool, logger *slog.Logger) (*Ser
 	shareSvc := shares.New(pool, cfg, auditLog)
 	updateSvc := updates.New(cfg)
 	freeAISvc := ai.New(cfg)
+	googleSvc := googleauth.New(cfg)
 
 	return &Server{
 		cfg:          cfg,
@@ -117,6 +120,7 @@ func NewServer(cfg config.Config, pool *pgxpool.Pool, logger *slog.Logger) (*Ser
 		shares:       shareSvc,
 		updates:      updateSvc,
 		freeAI:       freeAISvc,
+		googleAuth:   googleSvc,
 		limiter:      NewRateLimiter(cfg.RateLimitPerMinute, time.Minute),
 	}, nil
 }
@@ -170,8 +174,11 @@ func (s *Server) Handler() http.Handler {
 	// Rate-limited daily free Cloudflare Workers AI completion relay (disabled unless configured).
 	mux.HandleFunc("GET /v2/ai/free-status", s.handleGetFreeAIStatus)
 	mux.HandleFunc("POST /v2/ai/free-complete", s.handlePostFreeAIComplete)
-	// Interactive Argon2id OAuth 2.0 PKCE login / account creation form submission.
+	// Interactive Argon2id OAuth 2.0 PKCE login / account creation & Google OIDC sign-in.
 	mux.HandleFunc("POST /oauth/authorize", s.handleOAuthAuthorizeSubmit)
+	mux.HandleFunc("GET /v2/auth/providers", s.handleGetAuthProviders)
+	mux.HandleFunc("GET /oauth/google/start", s.handleGoogleOAuthStart)
+	mux.HandleFunc("GET /oauth/google/callback", s.handleGoogleOAuthCallback)
 
 	// Organizations, nested org teams & unified incoming org/team invitation workflows.
 	mux.HandleFunc("GET /v2/orgs", s.handleListOrganizations)
@@ -400,6 +407,21 @@ func (s *Server) OauthAuthorize(w http.ResponseWriter, r *http.Request, params a
 	if s.cfg.Profile == config.ProfileSelfhosted && s.cfg.OIDCIssuerURL != "" {
 		w.Header().Set("Location", strings.TrimRight(s.cfg.OIDCIssuerURL, "/")+"/protocol/openid-connect/auth")
 		WriteProblem(w, http.StatusNotImplemented, "oidc_broker_pending_callback", "OIDC Redirect", "Configure upstream OIDC redirect callback to complete interactive login.")
+		return
+	}
+
+	// Direct Google OIDC shortcut (?provider=google) for 1-click sign-in from web portal & native apps.
+	if strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("provider")), "google") && s.googleAuth != nil {
+		s.startGoogleOAuth(
+			w, r,
+			params.ClientId,
+			params.RedirectUri,
+			params.Scope,
+			params.State,
+			params.CodeChallenge,
+			string(params.CodeChallengeMethod),
+			strings.TrimSpace(r.URL.Query().Get("login_hint")),
+		)
 		return
 	}
 

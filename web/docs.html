@@ -181,6 +181,9 @@ fi</pre>
       <pre class="code-box mono">cd cloud/deploy
 cp .env.example .env
 docker compose up -d --build</pre>
+      <p style="margin-top:10px;font-size:13.5px;">
+        Want <strong>Continue with Google</strong> on your self-hosted server? Set <code>GOOGLE_OAUTH_CLIENT_ID</code> and <code>GOOGLE_OAUTH_CLIENT_SECRET</code> in <code>.env</code> and register <code>https://your-server/oauth/google/callback</code> as an Authorized Redirect URI in Google Cloud Console (leave unset for air-gapped deploys).
+      </p>
       <p style="margin-top:12px;color:var(--qb-muted);font-size:13.5px;">
         For full technical specs (Kubernetes Helm, OIDC, encryption architecture, and REST API), see <a href="llms-full.txt">llms-full.txt</a>.
       </p>

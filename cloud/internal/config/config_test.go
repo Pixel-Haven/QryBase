@@ -119,4 +119,29 @@ func TestConfigValidation(t *testing.T) {
 			t.Fatalf("expected fail-fast error for invalid PUBLIC_API_ORIGIN %q", badOrigin)
 		}
 	}
+
+	// Google OAuth must be disabled by default and fail fast if only one of ID/Secret is set.
+	if cfg.GoogleOAuthEnabled() {
+		t.Fatal("expected Google OAuth disabled by default")
+	}
+	partialGoogle := map[string]string{}
+	for k, v := range base {
+		partialGoogle[k] = v
+	}
+	partialGoogle["GOOGLE_OAUTH_CLIENT_ID"] = "only-id.apps.googleusercontent.com"
+	if _, err := config.Load(lookup(partialGoogle)); err == nil {
+		t.Fatal("expected fail-fast error when GOOGLE_OAUTH_CLIENT_SECRET is missing")
+	}
+	fullGoogle := map[string]string{}
+	for k, v := range partialGoogle {
+		fullGoogle[k] = v
+	}
+	fullGoogle["GOOGLE_OAUTH_CLIENT_SECRET"] = "secret-value"
+	gCfg, err := config.Load(lookup(fullGoogle))
+	if err != nil {
+		t.Fatalf("expected valid Google OAuth config: %v", err)
+	}
+	if !gCfg.GoogleOAuthEnabled() {
+		t.Fatal("expected GoogleOAuthEnabled() == true when both ID and secret are set")
+	}
 }
