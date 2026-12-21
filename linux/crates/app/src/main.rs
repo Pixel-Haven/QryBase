@@ -1445,18 +1445,19 @@ fn build_workspace_window(app: &adw::Application, open_dialogs: Rc<Cell<u32>>) {
                 let token_entry = token_entry.clone();
                 let summary_lbl = summary_lbl.clone();
                 let load_btn = load_btn.clone();
-                let sign_out_btn = sign_out_btn.clone();
                 let footer_status_c = footer_status_c.clone();
                 let saved_token = Rc::clone(&saved_token);
                 let saved_summary = Rc::clone(&saved_summary);
-                sign_out_btn.connect_clicked(move |_| {
+                sign_out_btn.connect_clicked(move |btn| {
                     clear_linux_cloud_state();
                     saved_token.borrow_mut().clear();
                     saved_summary.borrow_mut().clear();
                     token_entry.set_text("");
                     load_btn.set_label("Connect & Load Vaults");
-                    sign_out_btn.set_visible(false);
-                    summary_lbl.set_text("Signed out. Paste a token from account.qrybase.dev to reconnect.");
+                    btn.set_visible(false);
+                    summary_lbl.set_text(
+                        "Signed out. Paste a token from account.qrybase.dev to reconnect.",
+                    );
                     footer_status_c.set_text("Signed out of cloud sync");
                 });
             }
