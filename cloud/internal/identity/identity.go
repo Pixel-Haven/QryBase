@@ -81,6 +81,9 @@ func (s *Service) RegisterWithPassword(
 	if err != nil {
 		return Account{}, err
 	}
+	if err := s.CheckEmailDomainAllowed(ctx, normEmail); err != nil {
+		return Account{}, err
+	}
 	if len(password) < 10 || len(password) > 128 {
 		return Account{}, fmt.Errorf("%w: password must be between 10 and 128 characters", ErrInvalidInput)
 	}
@@ -192,6 +195,9 @@ func (s *Service) AuthenticateWithPassword(
 	if acc.LockedAt != nil {
 		return Account{}, ErrAccountLocked
 	}
+	if err := s.CheckEmailDomainAllowed(ctx, acc.Email); err != nil {
+		return Account{}, err
+	}
 
 	_ = s.audit.Record(ctx, audit.Event{
 		ActorAccountID: &acc.ID,
@@ -221,6 +227,9 @@ func (s *Service) UpsertFromIdentity(
 ) (Account, error) {
 	email, err := normalizeAndValidateEmail(email)
 	if err != nil {
+		return Account{}, err
+	}
+	if err := s.CheckEmailDomainAllowed(ctx, email); err != nil {
 		return Account{}, err
 	}
 	explicitDisplayName := strings.TrimSpace(displayName)

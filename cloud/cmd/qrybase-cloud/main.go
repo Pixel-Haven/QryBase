@@ -89,9 +89,21 @@ func runServe(logger *slog.Logger) error {
 		return fmt.Errorf("ping PostgreSQL: %w", err)
 	}
 
+	if applied, err := migrations.Up(ctx, pool); err != nil {
+		return fmt.Errorf("apply startup migrations: %w", err)
+	} else if applied > 0 {
+		logger.Info("startup_migrations_applied", "applied", applied)
+	}
+
 	srv, err := httpapi.NewServer(cfg, pool, logger)
 	if err != nil {
 		return fmt.Errorf("init server: %w", err)
+	}
+
+	if cfg.Profile == config.ProfileSaas {
+		if err := srv.Adjustments().SeedCreatorAdjustments(ctx); err != nil {
+			logger.Warn("creator_adjustments_seed_warning", "error", err.Error())
+		}
 	}
 
 	httpServer := &http.Server{

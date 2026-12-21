@@ -91,6 +91,13 @@ type Config struct {
 	SwipeWebhookSecret    string
 	SwipeMVRPerUSD        float64
 	SwipeAmountMinorUnits bool
+
+	// Superadmin governance & optional email domain restrictions.
+	// In PROFILE=saas, pixelhaven.mv is a default superadmin domain.
+	// In PROFILE=selfhosted, operators configure their own superadmins and optional allowed domains.
+	SuperadminEmails     []string
+	SuperadminDomains    []string
+	AllowedSignupDomains []string
 }
 
 // LoadFromEnv parses and validates runtime configuration from environment variables.
@@ -292,6 +299,22 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 		}
 	}
 
+	superadminEmails := parseNormalizedList(get("SUPERADMIN_EMAILS", ""), false)
+	superadminDomains := parseNormalizedList(get("SUPERADMIN_DOMAINS", ""), true)
+	if profile == ProfileSaas {
+		hasPH := false
+		for _, d := range superadminDomains {
+			if d == "pixelhaven.mv" {
+				hasPH = true
+				break
+			}
+		}
+		if !hasPH {
+			superadminDomains = append([]string{"pixelhaven.mv"}, superadminDomains...)
+		}
+	}
+	allowedSignupDomains := parseNormalizedList(get("ALLOWED_SIGNUP_DOMAINS", ""), true)
+
 	cfg := Config{
 		Profile:                 profile,
 		ListenAddr:              get("LISTEN_ADDR", ":8080"),
@@ -336,6 +359,9 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 		SwipeWebhookSecret:      get("SWIPE_WEBHOOK_SECRET", ""),
 		SwipeMVRPerUSD:          swipeMVRPerUSD,
 		SwipeAmountMinorUnits:   swipeAmountMinorUnits,
+		SuperadminEmails:        superadminEmails,
+		SuperadminDomains:       superadminDomains,
+		AllowedSignupDomains:    allowedSignupDomains,
 	}
 
 	loaded = true
@@ -512,4 +538,27 @@ func parseIntStrict(name, raw string, minVal, maxVal int) (int, error) {
 		return 0, fmt.Errorf("invalid integer %s=%q: must be between %d and %d", name, raw, minVal, maxVal)
 	}
 	return n, nil
+}
+
+func parseNormalizedList(raw string, stripAt bool) []string {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	seen := make(map[string]struct{})
+	var out []string
+	for _, part := range strings.Split(raw, ",") {
+		v := strings.ToLower(strings.TrimSpace(part))
+		if stripAt {
+			v = strings.TrimPrefix(v, "@")
+		}
+		if v == "" {
+			continue
+		}
+		if _, ok := seen[v]; ok {
+			continue
+		}
+		seen[v] = struct{}{}
+		out = append(out, v)
+	}
+	return out
 }

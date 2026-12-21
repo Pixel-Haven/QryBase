@@ -72,7 +72,9 @@ type SubscriptionOverviewResponse struct {
 	SupportedMethods    []string           `json:"supported_methods"`
 	MVRPerUSD           float64            `json:"mvr_per_usd"`
 	Subscription        SubscriptionRecord `json:"subscription"`
+	ActiveAdjustment    *PlanAdjustment    `json:"active_adjustment,omitempty"`
 	Payments            []PaymentRecord    `json:"payments"`
+	Invoices            []InvoiceRecord    `json:"invoices"`
 }
 
 // CheckoutResponse is returned by POST /v2/billing/checkout and GET /v2/billing/payments/{id}.
@@ -83,23 +85,29 @@ type CheckoutResponse struct {
 
 // Service implements PostgreSQL 18 backed SaaS subscriptions and Swipe payment acceptance.
 type Service struct {
-	pool    *pgxpool.Pool
-	swipe   *SwipeClient
-	audit   *audit.Logger
-	nowFunc func() time.Time
+	pool        *pgxpool.Pool
+	swipe       *SwipeClient
+	adjustments *AdjustmentStore
+	audit       *audit.Logger
+	nowFunc     func() time.Time
 }
 
 var _ Provider = (*Service)(nil)
 
 // NewService creates a SaaS billing service backed by PostgreSQL 18 and Swipe Merchants API.
 func NewService(pool *pgxpool.Pool, swipeCfg SwipeConfig, auditLog *audit.Logger) *Service {
+	swipe := NewSwipeClient(swipeCfg)
 	return &Service{
-		pool:    pool,
-		swipe:   NewSwipeClient(swipeCfg),
-		audit:   auditLog,
-		nowFunc: func() time.Time { return time.Now().UTC() },
+		pool:        pool,
+		swipe:       swipe,
+		adjustments: NewAdjustmentStore(pool, swipe.Config().MVRPerUSD, auditLog),
+		audit:       auditLog,
+		nowFunc:     func() time.Time { return time.Now().UTC() },
 	}
 }
+
+// Adjustments returns the underlying plan adjustment & itemized invoice store.
+func (s *Service) Adjustments() *AdjustmentStore { return s.adjustments }
 
 // Enabled always returns true for the SaaS billing Service.
 func (s *Service) Enabled() bool { return true }
@@ -114,12 +122,14 @@ func (s *Service) ResolveEntitlements(_ bool) ([]api.FeatureCode, bool) {
 	return []api.FeatureCode{}, false
 }
 
-// ResolveAccountEntitlements queries PostgreSQL 18 for an active, unexpired subscription.
-// Always fails closed to the Free tier if no active paid subscription exists.
+// ResolveAccountEntitlements queries PostgreSQL 18 for an active, unexpired subscription
+// or an active superadmin plan adjustment (account or organization).
+// Always fails closed to the Free tier if neither grants a paid plan.
 func (s *Service) ResolveAccountEntitlements(ctx context.Context, accountID uuid.UUID, _ bool) ([]api.FeatureCode, bool, error) {
 	if s.pool == nil || accountID == uuid.Nil {
 		return []api.FeatureCode{}, false, nil
 	}
+	bestPlan := "free"
 	var planID string
 	err := s.pool.QueryRow(ctx, `
 		SELECT plan_id
@@ -128,24 +138,45 @@ func (s *Service) ResolveAccountEntitlements(ctx context.Context, accountID uuid
 		  AND status = 'active'
 		  AND current_period_end > NOW()
 	`, accountID).Scan(&planID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return []api.FeatureCode{}, false, nil
-	}
-	if err != nil {
+	if err == nil {
+		bestPlan = planID
+	} else if !errors.Is(err, pgx.ErrNoRows) {
 		return []api.FeatureCode{}, false, err
 	}
-	return FeaturesForPlan(planID), false, nil
+	if adj, adjErr := s.adjustments.ResolveEffectiveAdjustment(ctx, accountID); adjErr == nil && adj != nil {
+		if planRank(adj.PlanID) > planRank(bestPlan) {
+			bestPlan = adj.PlanID
+		}
+	}
+	return FeaturesForPlan(bestPlan), false, nil
 }
 
-// GetSubscriptionOverview returns the account's current subscription status, capabilities, and recent Swipe payments.
+// GetSubscriptionOverview returns the account's current subscription status, active adjustment, payments, and itemized bills.
 func (s *Service) GetSubscriptionOverview(ctx context.Context, accountID uuid.UUID) (SubscriptionOverviewResponse, error) {
 	sub, err := s.loadSubscription(ctx, accountID)
 	if err != nil {
 		return SubscriptionOverviewResponse{}, err
 	}
+	adj, _ := s.adjustments.ResolveEffectiveAdjustment(ctx, accountID)
+	if adj != nil && (sub.Status != "active" || planRank(adj.PlanID) >= planRank(sub.PlanID)) {
+		sub = SubscriptionRecord{
+			PlanID:             adj.PlanID,
+			BillingInterval:    adj.BillingInterval,
+			Seats:              adj.Seats,
+			Status:             "active",
+			Provider:           "adjustment",
+			CurrentPeriodStart: &adj.EffectiveFrom,
+			CurrentPeriodEnd:   adj.ExpiresAt,
+			Features:           FeaturesForPlan(adj.PlanID),
+		}
+	}
 	payments, err := s.listPayments(ctx, accountID, 20)
 	if err != nil {
 		return SubscriptionOverviewResponse{}, err
+	}
+	invoices, err := s.adjustments.ListInvoicesForAccount(ctx, accountID, 50)
+	if err != nil {
+		invoices = []InvoiceRecord{}
 	}
 	cfg := s.swipe.Config()
 	env := "production"
@@ -161,7 +192,9 @@ func (s *Service) GetSubscriptionOverview(ctx context.Context, accountID uuid.UU
 		SupportedMethods:    []string{string(SwipeTypeLink), string(SwipeTypeQR), string(SwipeTypeContact)},
 		MVRPerUSD:           cfg.MVRPerUSD,
 		Subscription:        sub,
+		ActiveAdjustment:    adj,
 		Payments:            payments,
+		Invoices:            invoices,
 	}, nil
 }
 
@@ -205,6 +238,48 @@ func (s *Service) CreateCheckout(ctx context.Context, accountID uuid.UUID, accou
 	amount, err := AuthoritativePlanAmount(planID, interval, seats, currency, s.swipe.Config().MVRPerUSD)
 	if err != nil {
 		return CheckoutResponse{}, err
+	}
+	// Apply active account/org plan adjustment discount if applicable to this plan.
+	if adj, adjErr := s.adjustments.ResolveEffectiveAdjustment(ctx, accountID); adjErr == nil && adj != nil && adj.PlanID == planID {
+		_, _, netCents, _ := ComputeAdjustmentAmounts(
+			planID, interval, seats, string(currency), s.swipe.Config().MVRPerUSD,
+			adj.DiscountType, adj.DiscountPercent, adj.FixedPriceCents,
+		)
+		if netCents == 0 {
+			inv, billErr := s.adjustments.GenerateBillForAdjustment(ctx, adj.ID, &accountID, ip)
+			if billErr != nil {
+				return CheckoutResponse{}, billErr
+			}
+			now := s.nowFunc().UTC()
+			sub := SubscriptionRecord{
+				PlanID:             adj.PlanID,
+				BillingInterval:    interval,
+				Seats:              seats,
+				Status:             "active",
+				Provider:           "adjustment",
+				CurrentPeriodStart: &inv.PeriodStart,
+				CurrentPeriodEnd:   &inv.PeriodEnd,
+				Features:           FeaturesForPlan(adj.PlanID),
+			}
+			return CheckoutResponse{
+				Payment: PaymentRecord{
+					ID:              inv.ID,
+					Provider:        "adjustment",
+					PlanID:          planID,
+					BillingInterval: interval,
+					Seats:           seats,
+					PaymentType:     "COMP",
+					Currency:        string(currency),
+					Amount:          0,
+					Status:          "COMPLETED",
+					Reference:       inv.InvoiceNumber,
+					CreatedAt:       now,
+					CompletedAt:     &now,
+				},
+				Subscription: sub,
+			}, nil
+		}
+		amount = math.Round(float64(netCents)) / 100.0
 	}
 
 	// Reuse an identical PENDING checkout created in the last 5 minutes to protect against duplicate clicks
@@ -508,6 +583,14 @@ func (s *Service) HandleSwipeWebhook(
 		if err := tx.Commit(ctx); err != nil {
 			return false, err
 		}
+		if activated {
+			now := s.nowFunc().UTC()
+			dur := 31 * 24 * time.Hour
+			if billingInterval == "annual" {
+				dur = 366 * 24 * time.Hour
+			}
+			_ = s.adjustments.CreatePaymentInvoice(ctx, accountID, orderID, planID, billingInterval, seats, currency, expectedAmount, "LINK", now, now.Add(dur))
+		}
 		if activated && s.audit != nil {
 			_ = s.audit.Record(ctx, audit.Event{
 				ActorAccountID: &accountID,
@@ -707,6 +790,16 @@ func (s *Service) completePaymentByID(
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return false, err
+	}
+	if activated {
+		if pay, pErr := s.loadPaymentForAccount(ctx, accountID, orderID); pErr == nil {
+			now := s.nowFunc().UTC()
+			dur := 31 * 24 * time.Hour
+			if billingInterval == "annual" {
+				dur = 366 * 24 * time.Hour
+			}
+			_ = s.adjustments.CreatePaymentInvoice(ctx, accountID, orderID, planID, billingInterval, seats, pay.Currency, pay.Amount, pay.PaymentType, now, now.Add(dur))
+		}
 	}
 	if activated && s.audit != nil {
 		_ = s.audit.Record(ctx, audit.Event{

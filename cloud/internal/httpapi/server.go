@@ -45,6 +45,7 @@ type Server struct {
 	audit        *audit.Logger
 	billing      billing.Provider
 	billingSvc   *billing.Service
+	adjustments  *billing.AdjustmentStore
 	identity     *identity.Service
 	oauth        *oauth.Service
 	devices      *devices.Service
@@ -74,6 +75,7 @@ func NewServer(cfg config.Config, pool *pgxpool.Pool, logger *slog.Logger) (*Ser
 
 	var billingProv billing.Provider = billing.DisabledProvider{}
 	var billingSvc *billing.Service
+	var adjStore *billing.AdjustmentStore
 	if cfg.BillingEnabled() {
 		billingSvc = billing.NewService(pool, billing.SwipeConfig{
 			APIBaseURL:       cfg.SwipeAPIBaseURL,
@@ -85,6 +87,9 @@ func NewServer(cfg config.Config, pool *pgxpool.Pool, logger *slog.Logger) (*Ser
 			AmountMinorUnits: cfg.SwipeAmountMinorUnits,
 		}, auditLog)
 		billingProv = billingSvc
+		adjStore = billingSvc.Adjustments()
+	} else {
+		adjStore = billing.NewAdjustmentStore(pool, cfg.SwipeMVRPerUSD, auditLog)
 	}
 
 	idSvc := identity.New(pool, cfg, auditLog)
@@ -110,6 +115,7 @@ func NewServer(cfg config.Config, pool *pgxpool.Pool, logger *slog.Logger) (*Ser
 		audit:        auditLog,
 		billing:      billingProv,
 		billingSvc:   billingSvc,
+		adjustments:  adjStore,
 		identity:     idSvc,
 		oauth:        oauthSvc,
 		devices:      devSvc,
@@ -133,6 +139,9 @@ func (s *Server) OAuth() *oauth.Service { return s.oauth }
 
 // Teams exposes the Teams service for integration tests.
 func (s *Server) Teams() *teams.Service { return s.teams }
+
+// Adjustments exposes the plan adjustment & invoice store for startup creator seeding and tests.
+func (s *Server) Adjustments() *billing.AdjustmentStore { return s.adjustments }
 
 // Handler returns the fully wired HTTP handler with OpenAPI routing and security middleware.
 func (s *Server) Handler() http.Handler {
@@ -168,6 +177,20 @@ func (s *Server) Handler() http.Handler {
 		mux.HandleFunc("GET /v2/billing/donations/{donationId}", s.handleGetBillingDonationStatus)
 		mux.HandleFunc("POST /v2/webhooks/swipe", s.handlePostSwipeWebhook)
 	}
+
+	// Superadmin governance: access policy (superadmins + optional domain restrictions),
+	// custom account/org plan adjustments, and itemized bill generation (works locally on SaaS & selfhosted).
+	mux.HandleFunc("GET /v2/billing/invoices", s.handleGetBillingInvoices)
+	mux.HandleFunc("GET /v2/admin/access", s.handleGetAdminAccess)
+	mux.HandleFunc("PUT /v2/admin/access", s.handlePutAdminAccess)
+	mux.HandleFunc("GET /v2/admin/accounts", s.handleGetAdminAccounts)
+	mux.HandleFunc("GET /v2/admin/orgs", s.handleGetAdminOrgs)
+	mux.HandleFunc("GET /v2/admin/plan-adjustments", s.handleListAdminPlanAdjustments)
+	mux.HandleFunc("POST /v2/admin/plan-adjustments", s.handleCreateAdminPlanAdjustment)
+	mux.HandleFunc("DELETE /v2/admin/plan-adjustments/{adjustmentId}", s.handleRevokeAdminPlanAdjustment)
+	mux.HandleFunc("POST /v2/admin/plan-adjustments/{adjustmentId}/generate-bill", s.handleGenerateBillForAdjustment)
+	mux.HandleFunc("GET /v2/admin/invoices", s.handleListAdminInvoices)
+	mux.HandleFunc("POST /v2/admin/invoices/{invoiceId}/void", s.handleVoidAdminInvoice)
 
 	// Signed OTA software update manifest feed dispatched directly from this QryBase server.
 	mux.HandleFunc("GET /v2/updates/latest", s.handleGetLatestUpdate)
@@ -376,6 +399,8 @@ func (s *Server) OauthAuthorize(w http.ResponseWriter, r *http.Request, params a
 			)
 			if err != nil {
 				switch {
+				case errors.Is(err, identity.ErrDomainNotAllowed):
+					WriteProblem(w, http.StatusForbidden, "domain_not_allowed", "Forbidden", err.Error())
 				case errors.Is(err, identity.ErrAccountLocked):
 					WriteProblem(w, http.StatusForbidden, "account_locked", "Forbidden", err.Error())
 				case errors.Is(err, identity.ErrEmailUnverified):
@@ -555,7 +580,12 @@ func (s *Server) GetMe(w http.ResponseWriter, r *http.Request) {
 		WriteProblem(w, http.StatusInternalServerError, "internal_error", "Internal Server Error", "failed to fetch account profile")
 		return
 	}
-	WriteJSON(w, http.StatusOK, profile)
+	acc, accErr := s.identity.GetByID(r.Context(), p.AccountID)
+	isSuperadmin := accErr == nil && s.identity.IsSuperadmin(r.Context(), acc)
+	WriteJSON(w, http.StatusOK, accountProfileWithAdmin{
+		AccountProfile: profile,
+		IsSuperadmin:   isSuperadmin,
+	})
 }
 
 func (s *Server) GetPricing(w http.ResponseWriter, _ *http.Request) {

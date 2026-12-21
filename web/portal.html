@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Manrope:wght@500;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/portal.css?v=1">
+  <link rel="stylesheet" href="/portal.css?v=2">
 </head>
 <body class="portal-page">
   <header class="topbar">
@@ -116,6 +116,11 @@
       </button>
       <button class="portal-nav-btn" data-pane="bootstrap" type="button">
         <span class="nav-btn-left"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="7" rx="1.5"/><rect x="2" y="14" width="20" height="7" rx="1.5"/><line x1="6" y1="6.5" x2="6.01" y2="6.5"/><line x1="6" y1="17.5" x2="6.01" y2="17.5"/></svg><span>Self-Host</span></span>
+      </button>
+
+      <div id="nav-admin-label" class="nav-section-label is-hidden">Administration</div>
+      <button id="nav-superadmin-btn" class="portal-nav-btn is-hidden" data-pane="superadmin" type="button">
+        <span class="nav-btn-left"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><circle cx="12" cy="11" r="2.5"/></svg><span>Superadmin</span></span>
       </button>
 
       <div class="sidebar-footer">
@@ -459,6 +464,13 @@
                 <span id="pricing-profile-pill" class="pill">QryBase Cloud</span>
               </div>
             </div>
+            <div id="sub-adjustment-row" class="list-row is-hidden">
+              <div>
+                <div class="list-row-title" id="sub-adjustment-title">Adjusted Plan</div>
+                <div class="list-row-sub" id="sub-adjustment-desc"></div>
+              </div>
+              <span id="sub-adjustment-pill" class="pill pill-accent mono">100% Comp</span>
+            </div>
           </div>
 
           <!-- Swipe Checkout Panel -->
@@ -515,6 +527,22 @@
 
           <div id="pricing-plans-grid" class="pricing-grid"></div>
 
+          <div id="billing-invoices-section" class="section-block">
+            <div class="section-head">
+              <div>
+                <h2>Bills &amp; Invoices</h2>
+                <p class="section-desc">Itemized bills generated for subscriptions and adjusted or complimentary plans.</p>
+              </div>
+              <button id="btn-refresh-invoices" class="btn btn-sm" type="button">Refresh</button>
+            </div>
+            <div class="table-surface">
+              <table class="p-table">
+                <thead><tr><th>Invoice #</th><th>Period</th><th>Plan</th><th>Subtotal</th><th>Discount</th><th>Total</th><th>Status</th><th class="cell-actions">Bill</th></tr></thead>
+                <tbody id="billing-invoices-tbody"><tr><td colspan="8" class="cell-muted" style="text-align:center;padding:28px;">No bills generated yet.</td></tr></tbody>
+              </table>
+            </div>
+          </div>
+
           <div id="billing-history-card" class="section-block">
             <div class="section-head">
               <h2>Payment History</h2>
@@ -556,6 +584,88 @@
               <pre id="discovery-json" class="code-box"></pre>
             </div>
           </details>
+        </section>
+
+        <!-- PANE 9: SUPERADMIN GOVERNANCE -->
+        <section id="pane-superadmin" class="portal-pane">
+          <div class="page-header">
+            <div>
+              <h1>Superadmin</h1>
+              <p id="sa-subtitle" class="page-sub">Manage adjusted plans for specific accounts or organizations, itemized bills, superadmins, and optional domain restrictions.</p>
+            </div>
+            <div class="page-actions">
+              <button id="btn-sa-refresh" class="btn" type="button">Refresh</button>
+              <button id="btn-open-adjustment-modal" class="btn btn-primary" type="button">New plan adjustment</button>
+            </div>
+          </div>
+
+          <div class="tab-bar" role="tablist">
+            <button class="tab-btn active" type="button" role="tab" data-sa-tab="adjustments">Adjusted Plans (<span id="sa-tab-adj-count">0</span>)</button>
+            <button class="tab-btn" type="button" role="tab" data-sa-tab="invoices">Generated Bills (<span id="sa-tab-inv-count">0</span>)</button>
+            <button class="tab-btn" type="button" role="tab" data-sa-tab="access">Access &amp; Domains</button>
+          </div>
+
+          <div id="sa-panel-adjustments" class="table-surface">
+            <table class="p-table">
+              <thead><tr><th>Target</th><th>Plan &amp; Seats</th><th>Discount</th><th>Net Rate</th><th>Reason</th><th>Status</th><th class="cell-actions">Actions</th></tr></thead>
+              <tbody id="sa-adjustments-tbody"><tr><td colspan="7" class="cell-muted" style="text-align:center;padding:28px;">Loading plan adjustments…</td></tr></tbody>
+            </table>
+          </div>
+
+          <div id="sa-panel-invoices" class="table-surface is-hidden">
+            <table class="p-table">
+              <thead><tr><th>Invoice #</th><th>Billed To</th><th>Plan</th><th>Subtotal</th><th>Discount</th><th>Net Total</th><th>Status</th><th class="cell-actions">Actions</th></tr></thead>
+              <tbody id="sa-invoices-tbody"><tr><td colspan="8" class="cell-muted" style="text-align:center;padding:28px;">Loading generated bills…</td></tr></tbody>
+            </table>
+          </div>
+
+          <div id="sa-panel-access" class="is-hidden">
+            <div class="list-surface section-block">
+              <div class="list-row">
+                <div>
+                  <div class="list-row-title">Server Profile &amp; Environment Baseline</div>
+                  <div class="list-row-sub" id="sa-env-baseline">Loading…</div>
+                </div>
+                <span id="sa-profile-pill" class="pill pill-accent mono">saas</span>
+              </div>
+              <div class="list-row">
+                <div>
+                  <div class="list-row-title">Effective Superadmins</div>
+                  <div class="list-row-sub mono" id="sa-effective-admins">—</div>
+                </div>
+                <span class="pill">Always allowed</span>
+              </div>
+              <div class="list-row">
+                <div>
+                  <div class="list-row-title">Effective Allowed Sign-In Domains</div>
+                  <div class="list-row-sub mono" id="sa-effective-domains">Any email domain (unrestricted)</div>
+                </div>
+              </div>
+            </div>
+
+            <div class="list-surface" style="padding:20px;">
+              <form id="sa-access-form">
+                <div class="field">
+                  <label for="sa-emails-input">Additional superadmin emails</label>
+                  <input id="sa-emails-input" class="input mono" placeholder="ops@company.com, admin@company.com">
+                  <span class="field-hint">Comma-separated emails granted superadmin access on top of environment defaults.</span>
+                </div>
+                <div class="field">
+                  <label for="sa-domains-input">Additional superadmin domains</label>
+                  <input id="sa-domains-input" class="input mono" placeholder="company.com">
+                  <span class="field-hint">Any verified account on these domains receives superadmin privileges.</span>
+                </div>
+                <div class="field">
+                  <label for="sa-allowed-domains-input">Restrict sign-in / sign-up to email domains (optional)</label>
+                  <input id="sa-allowed-domains-input" class="input mono" placeholder="Leave blank to allow all domains (e.g. company.com, subsidiary.io)">
+                  <span class="field-hint">When set, only users with matching email domains (plus superadmins) can sign in or register.</span>
+                </div>
+                <div style="display:flex;justify-content:flex-end;">
+                  <button class="btn btn-primary" type="submit">Save access policy</button>
+                </div>
+              </form>
+            </div>
+          </div>
         </section>
       </div>
     </main>
@@ -708,6 +818,155 @@
     </form>
   </dialog>
 
+  <dialog id="modal-create-adjustment" class="p-modal p-modal-wide" aria-labelledby="modal-adj-title">
+    <form id="create-adjustment-form">
+      <div class="p-modal-head">
+        <h2 id="modal-adj-title">New plan adjustment</h2>
+        <button class="icon-btn" type="button" data-close-modal="modal-create-adjustment" aria-label="Close">✕</button>
+      </div>
+      <div class="p-modal-body">
+        <div class="form-grid-2">
+          <div class="field">
+            <label for="adj-target-type">Applies to</label>
+            <select id="adj-target-type" class="select">
+              <option value="account">Specific Account (email)</option>
+              <option value="org">Organization</option>
+            </select>
+          </div>
+          <div id="adj-email-wrap" class="field">
+            <label for="adj-target-email">Account email</label>
+            <input id="adj-target-email" class="input mono" type="email" list="sa-accounts-datalist" placeholder="creator@company.com">
+            <datalist id="sa-accounts-datalist"></datalist>
+          </div>
+          <div id="adj-org-wrap" class="field is-hidden">
+            <label for="adj-target-org">Organization</label>
+            <select id="adj-target-org" class="select"></select>
+          </div>
+        </div>
+
+        <div class="form-grid-3">
+          <div class="field">
+            <label for="adj-plan">Plan</label>
+            <select id="adj-plan" class="select">
+              <option value="team">QryBase Team</option>
+              <option value="pro">QryBase Pro</option>
+              <option value="free">Local / Free</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="adj-interval">Billing cycle</label>
+            <select id="adj-interval" class="select">
+              <option value="annual">Annual</option>
+              <option value="monthly">Monthly</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="adj-seats">Seats</label>
+            <input id="adj-seats" class="input mono" type="number" min="1" max="1000" value="10">
+          </div>
+        </div>
+
+        <div class="form-grid-3">
+          <div class="field">
+            <label for="adj-discount-type">Discount type</label>
+            <select id="adj-discount-type" class="select">
+              <option value="comp">100% Comp ($0.00)</option>
+              <option value="percent">Percentage Off (%)</option>
+              <option value="fixed">Custom Fixed Rate</option>
+            </select>
+          </div>
+          <div id="adj-percent-wrap" class="field is-hidden">
+            <label for="adj-discount-percent">Discount %</label>
+            <input id="adj-discount-percent" class="input mono" type="number" min="0" max="100" step="1" value="50">
+          </div>
+          <div id="adj-fixed-wrap" class="field is-hidden">
+            <label for="adj-fixed-price">Net price (major units)</label>
+            <input id="adj-fixed-price" class="input mono" type="number" min="0" step="0.01" value="0.00">
+          </div>
+          <div class="field">
+            <label for="adj-currency">Currency</label>
+            <select id="adj-currency" class="select">
+              <option value="USD">USD</option>
+              <option value="MVR">MVR</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="adj-reason">Reason / Discount label on bill</label>
+          <input id="adj-reason" class="input" placeholder="e.g. Founding Creator — Pixel Haven, Partner Grant" required>
+        </div>
+
+        <div class="preview-strip">
+          <div>
+            <div class="preview-metric-label">List subtotal</div>
+            <div id="adj-prev-sub" class="preview-metric-val mono">$1,800.00 USD</div>
+          </div>
+          <div>
+            <div class="preview-metric-label">Discount</div>
+            <div id="adj-prev-disc" class="preview-metric-val is-discount mono">-$1,800.00 USD</div>
+          </div>
+          <div>
+            <div class="preview-metric-label">Net total on bill</div>
+            <div id="adj-prev-total" class="preview-metric-val mono">$0.00 USD</div>
+          </div>
+        </div>
+
+        <label style="display:inline-flex;align-items:center;gap:8px;font-size:13px;color:var(--p-muted);cursor:pointer;">
+          <input id="adj-generate-bill" type="checkbox" checked> Generate itemized bill immediately (includes discount details)
+        </label>
+      </div>
+      <div class="p-modal-foot">
+        <button class="btn" type="button" data-close-modal="modal-create-adjustment">Cancel</button>
+        <button class="btn btn-primary" type="submit">Save plan adjustment</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="modal-view-invoice" class="p-modal p-modal-wide" aria-labelledby="modal-inv-title">
+    <div class="p-modal-head">
+      <div>
+        <h2 id="modal-inv-title">Itemized Bill</h2>
+        <div class="field-hint">QryBase Cloud · by Pixel Haven</div>
+      </div>
+      <div class="inline-actions">
+        <span id="inv-modal-status" class="pill pill-accent mono">PAID</span>
+        <button class="icon-btn" type="button" data-close-modal="modal-view-invoice" aria-label="Close">✕</button>
+      </div>
+    </div>
+    <div class="p-modal-body">
+      <div class="invoice-meta-grid">
+        <div><div class="invoice-meta-label">Invoice Number</div><div id="inv-modal-number" class="invoice-meta-val mono">—</div></div>
+        <div><div class="invoice-meta-label">Issued Date</div><div id="inv-modal-issued" class="invoice-meta-val mono">—</div></div>
+        <div><div class="invoice-meta-label">Billed To</div><div id="inv-modal-billed-to" class="invoice-meta-val">—</div></div>
+        <div><div class="invoice-meta-label">Billing Period</div><div id="inv-modal-period" class="invoice-meta-val mono">—</div></div>
+        <div><div class="invoice-meta-label">Payment Method</div><div id="inv-modal-method" class="invoice-meta-val mono">—</div></div>
+        <div><div class="invoice-meta-label">Scope</div><div id="inv-modal-scope" class="invoice-meta-val">—</div></div>
+      </div>
+
+      <div class="invoice-lines">
+        <div class="invoice-line">
+          <span id="inv-modal-plan-line">Plan</span>
+          <span id="inv-modal-subtotal" class="mono">$0.00 USD</span>
+        </div>
+        <div id="inv-modal-discount-row" class="invoice-line invoice-line-discount">
+          <span id="inv-modal-discount-label">Discount</span>
+          <span id="inv-modal-discount-amt" class="mono">-$0.00 USD</span>
+        </div>
+        <div class="invoice-line invoice-line-total">
+          <span>Net Total</span>
+          <span id="inv-modal-total" class="mono">$0.00 USD</span>
+        </div>
+      </div>
+
+      <p id="inv-modal-notes" class="invoice-note"></p>
+    </div>
+    <div class="p-modal-foot">
+      <button class="btn" type="button" data-close-modal="modal-view-invoice">Close</button>
+      <button id="btn-print-invoice" class="btn btn-primary" type="button">Print / Save PDF</button>
+    </div>
+  </dialog>
+
   <!-- Command Palette (Cmd+K / Ctrl+K) -->
   <div id="portal-cmdk" class="cmdk-backdrop" role="dialog" aria-modal="true" aria-label="Quick jump">
     <div class="cmdk-dialog">
@@ -720,6 +979,6 @@
     </div>
   </div>
 
-  <script src="/portal.js?v=17"></script>
+  <script src="/portal.js?v=18"></script>
 </body>
 </html>

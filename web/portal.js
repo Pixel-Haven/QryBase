@@ -105,6 +105,7 @@
     shares: "Shared Links",
     pricing: "Billing",
     bootstrap: "Self-Host",
+    superadmin: "Superadmin",
   };
 
   function el(id) { return document.getElementById(id); }
@@ -171,6 +172,7 @@
       display_name: me.display_name || "",
       account_id: me.account_id || "",
       profile: caps.profile || "",
+      is_superadmin: Boolean(me.is_superadmin),
     }));
   }
 
@@ -260,6 +262,14 @@
   let activeSwipePayment = null;
   let swipePollTimer = null;
   let swipePollCount = 0;
+  let isSuperadmin = false;
+  let activeSuperadminTab = "adjustments";
+  let cachedUserInvoices = [];
+  let cachedAdminAdjustments = [];
+  let cachedAdminInvoices = [];
+  let cachedAdminAccounts = [];
+  let cachedAdminOrgs = [];
+  let cachedAdminAccess = null;
 
   function loadSavedWorkspace() {
     try {
@@ -789,6 +799,9 @@
     if (persist) {
       try { sessionStorage.setItem(STORAGE_ACTIVE_PANE, target); } catch {}
     }
+    if (target === "superadmin" && isSuperadmin) {
+      loadSuperadminData();
+    }
     setDrawerOpen(false);
   }
 
@@ -877,7 +890,19 @@
 
   function formatMoney(amount, currency) {
     const val = Number(amount || 0);
-    return currency === "MVR" ? `MVR ${val.toFixed(2)}` : `$${val.toFixed(2)} USD`;
+    const formatted = val.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    return currency === "MVR" ? `MVR ${formatted}` : `$${formatted} USD`;
+  }
+
+  function formatCents(cents, currency) {
+    return formatMoney(Number(cents || 0) / 100, currency || "USD");
+  }
+
+  function parseListInput(raw) {
+    return String(raw || "")
+      .split(/[\s,;]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
   }
 
   function formatDisplayPrice(planId, cadence, currency) {
@@ -1178,15 +1203,441 @@
         unlockedFeatures = new Set(data.subscription.features);
         renderFeatureGrid();
       }
+      renderActiveAdjustmentSummary(data.active_adjustment || null);
+      cachedUserInvoices = Array.isArray(data.invoices) ? data.invoices : [];
+      renderUserInvoices(cachedUserInvoices);
       renderBillingPayments(data.payments || []);
       renderPricing(lastPricingCatalog);
       updateSwipeCheckoutPreview();
     } catch (err) {
       if (err && (err.status === 404 || err.status === 403)) {
         billingOverview = null;
+        renderActiveAdjustmentSummary(null);
+        try {
+          const invRes = await apiFetch("/v2/billing/invoices", { originOverride: origin });
+          cachedUserInvoices = (invRes.data && invRes.data.invoices) || [];
+        } catch {
+          cachedUserInvoices = [];
+        }
+        renderUserInvoices(cachedUserInvoices);
         renderPricing(lastPricingCatalog);
       }
     }
+  }
+
+  function renderActiveAdjustmentSummary(adj) {
+    const row = el("sub-adjustment-row");
+    const titleEl = el("sub-adjustment-title");
+    const descEl = el("sub-adjustment-desc");
+    const pillEl = el("sub-adjustment-pill");
+    if (!row || !titleEl || !descEl || !pillEl) return;
+    if (!adj) {
+      row.classList.add("is-hidden");
+      return;
+    }
+    row.classList.remove("is-hidden");
+    const scopeLabel = adj.target_type === "org" ? `Organization (${adj.target_name || "Org"})` : `Account (${adj.target_email || currentAccountEmail})`;
+    const planName = adj.plan_id === "team" ? "QryBase Team" : (adj.plan_id === "pro" ? "QryBase Pro" : "Local / Free");
+    titleEl.textContent = `Adjusted Plan Active · ${planName} (${adj.billing_interval}${adj.seats > 1 ? ` × ${adj.seats} seats` : ""})`;
+    const reasonPart = adj.reason ? `${adj.reason} · ` : "";
+    descEl.textContent = `${reasonPart}${scopeLabel} · List ${formatCents(adj.subtotal_cents, adj.currency)} → Net ${formatCents(adj.final_total_cents, adj.currency)}`;
+    pillEl.textContent = adj.discount_type === "comp"
+      ? "100% Comp ($0.00)"
+      : (adj.discount_type === "percent" ? `${Math.round(adj.discount_percent || 0)}% Off` : formatCents(adj.final_total_cents, adj.currency));
+  }
+
+  function openInvoiceModal(inv) {
+    if (!inv) return;
+    const statusUpper = String(inv.status || "paid").toUpperCase();
+    const statusPill = el("inv-modal-status");
+    if (statusPill) {
+      statusPill.textContent = statusUpper;
+      statusPill.className = statusUpper === "PAID" ? "pill pill-accent mono" : (statusUpper === "VOID" ? "pill pill-danger mono" : "pill pill-warn mono");
+    }
+    if (el("modal-inv-title")) el("modal-inv-title").textContent = `Bill ${inv.invoice_number || ""}`;
+    if (el("inv-modal-number")) el("inv-modal-number").textContent = inv.invoice_number || inv.id || "—";
+    if (el("inv-modal-issued")) el("inv-modal-issued").textContent = formatUtcTimestamp(inv.issued_at).slice(0, 10);
+    if (el("inv-modal-billed-to")) {
+      const name = inv.billed_to_name && inv.billed_to_name !== inv.billed_to_email ? `${inv.billed_to_name} (${inv.billed_to_email || "—"})` : (inv.billed_to_email || inv.billed_to_name || "—");
+      el("inv-modal-billed-to").textContent = name;
+    }
+    if (el("inv-modal-period")) {
+      const pStart = inv.period_start ? String(inv.period_start).slice(0, 10) : "—";
+      const pEnd = inv.period_end ? String(inv.period_end).slice(0, 10) : "—";
+      el("inv-modal-period").textContent = `${pStart} → ${pEnd}`;
+    }
+    if (el("inv-modal-method")) el("inv-modal-method").textContent = inv.payment_method || "—";
+    if (el("inv-modal-scope")) el("inv-modal-scope").textContent = inv.target_type === "org" ? "Organization Plan" : "Account Plan";
+    const interval = inv.billing_interval || inv.billing_cycle || "annual";
+    const seatsStr = inv.seats > 1 ? ` × ${inv.seats} seats` : "";
+    if (el("inv-modal-plan-line")) el("inv-modal-plan-line").textContent = `${inv.plan_name || inv.plan_id || "Plan"} (${interval}${seatsStr})`;
+    if (el("inv-modal-subtotal")) el("inv-modal-subtotal").textContent = formatCents(inv.subtotal_cents, inv.currency);
+
+    const discRow = el("inv-modal-discount-row");
+    const hasDiscount = Number(inv.discount_cents || 0) > 0 || Boolean(inv.discount_label);
+    if (discRow) discRow.classList.toggle("is-hidden", !hasDiscount);
+    if (el("inv-modal-discount-label")) {
+      el("inv-modal-discount-label").textContent = inv.discount_label || `Plan Discount (${Math.round(inv.discount_percent || 0)}% off)`;
+    }
+    if (el("inv-modal-discount-amt")) el("inv-modal-discount-amt").textContent = `-${formatCents(inv.discount_cents, inv.currency)}`;
+    if (el("inv-modal-total")) el("inv-modal-total").textContent = formatCents(inv.total_cents, inv.currency);
+    if (el("inv-modal-notes")) {
+      el("inv-modal-notes").textContent = inv.notes || "Generated automatically by QryBase Cloud billing ledger.";
+    }
+    openModal("modal-view-invoice");
+  }
+
+  function renderUserInvoices(invoices) {
+    const tbody = el("billing-invoices-tbody");
+    if (!tbody) return;
+    tbody.innerHTML = "";
+    if (!invoices || invoices.length === 0) {
+      tbody.innerHTML = `<tr><td colspan="8" class="cell-muted" style="text-align:center;padding:28px;">No bills generated yet.</td></tr>`;
+      return;
+    }
+    for (const inv of invoices) {
+      const tr = document.createElement("tr");
+      const tdNum = document.createElement("td"); tdNum.className = "mono";
+      const strong = document.createElement("strong"); strong.textContent = inv.invoice_number || "—";
+      tdNum.appendChild(strong);
+
+      const tdPeriod = document.createElement("td"); tdPeriod.className = "mono cell-muted";
+      tdPeriod.textContent = `${String(inv.period_start || "").slice(0, 10)} → ${String(inv.period_end || "").slice(0, 10)}`;
+
+      const tdPlan = document.createElement("td");
+      tdPlan.textContent = `${inv.plan_name || inv.plan_id}${inv.seats > 1 ? ` ×${inv.seats}` : ""}`;
+
+      const tdSub = document.createElement("td"); tdSub.className = "mono cell-muted";
+      tdSub.textContent = formatCents(inv.subtotal_cents, inv.currency);
+
+      const tdDisc = document.createElement("td");
+      if (Number(inv.discount_cents || 0) > 0 || inv.discount_label) {
+        const amt = document.createElement("div");
+        amt.className = "mono";
+        amt.style.color = "var(--p-accent)";
+        amt.textContent = `-${formatCents(inv.discount_cents, inv.currency)}`;
+        const lbl = document.createElement("div");
+        lbl.className = "cell-muted";
+        lbl.style.fontSize = "12px";
+        lbl.textContent = inv.discount_label || `${Math.round(inv.discount_percent || 0)}% off`;
+        tdDisc.append(amt, lbl);
+      } else {
+        tdDisc.className = "cell-muted";
+        tdDisc.textContent = "—";
+      }
+
+      const tdTot = document.createElement("td"); tdTot.className = "mono";
+      const totStrong = document.createElement("strong"); totStrong.textContent = formatCents(inv.total_cents, inv.currency);
+      tdTot.appendChild(totStrong);
+
+      const tdSt = document.createElement("td");
+      const st = document.createElement("span");
+      const stUp = String(inv.status || "paid").toUpperCase();
+      st.className = stUp === "PAID" ? "pill pill-accent mono" : (stUp === "VOID" ? "pill pill-danger mono" : "pill pill-warn mono");
+      st.textContent = stUp;
+      tdSt.appendChild(st);
+
+      const tdAct = document.createElement("td"); tdAct.className = "cell-actions";
+      const viewBtn = document.createElement("button");
+      viewBtn.type = "button";
+      viewBtn.className = "btn btn-sm";
+      viewBtn.textContent = "View bill";
+      viewBtn.addEventListener("click", () => openInvoiceModal(inv));
+      tdAct.appendChild(viewBtn);
+
+      tr.append(tdNum, tdPeriod, tdPlan, tdSub, tdDisc, tdTot, tdSt, tdAct);
+      tbody.appendChild(tr);
+    }
+  }
+
+  // ================= Superadmin Governance =================
+  function updateSuperadminChrome(enabled) {
+    isSuperadmin = Boolean(enabled);
+    el("nav-admin-label")?.classList.toggle("is-hidden", !isSuperadmin);
+    el("nav-superadmin-btn")?.classList.toggle("is-hidden", !isSuperadmin);
+    if (!isSuperadmin && activePane === "superadmin") {
+      activatePane("overview", { persist: false });
+    }
+  }
+
+  async function loadSuperadminData() {
+    if (!isSignedIn || !isSuperadmin) return;
+    let origin;
+    try { origin = getOrigin(); } catch { return; }
+    try {
+      const [adjRes, invRes, accRes, acctRes, orgRes] = await Promise.all([
+        apiFetch("/v2/admin/plan-adjustments", { originOverride: origin }),
+        apiFetch("/v2/admin/invoices", { originOverride: origin }),
+        apiFetch("/v2/admin/access", { originOverride: origin }),
+        apiFetch("/v2/admin/accounts", { originOverride: origin }).catch(() => ({ data: { accounts: [] } })),
+        apiFetch("/v2/admin/orgs", { originOverride: origin }).catch(() => ({ data: { organizations: [] } })),
+      ]);
+      cachedAdminAdjustments = (adjRes.data && adjRes.data.adjustments) || [];
+      cachedAdminInvoices = (invRes.data && invRes.data.invoices) || [];
+      cachedAdminAccess = accRes.data || null;
+      cachedAdminAccounts = (acctRes.data && acctRes.data.accounts) || [];
+      cachedAdminOrgs = (orgRes.data && orgRes.data.organizations) || [];
+      renderSuperadminAdjustments();
+      renderSuperadminInvoices();
+      renderSuperadminAccess();
+      populateAdjustmentTargetPickers();
+    } catch (err) {
+      showBanner(`Failed to load superadmin data: ${err.message}`, "error");
+    }
+  }
+
+  function populateAdjustmentTargetPickers() {
+    const dl = el("sa-accounts-datalist");
+    if (dl) {
+      dl.innerHTML = "";
+      for (const a of cachedAdminAccounts) {
+        const opt = document.createElement("option");
+        opt.value = a.email;
+        opt.textContent = a.display_name ? `${a.display_name} (${a.email})` : a.email;
+        dl.appendChild(opt);
+      }
+    }
+    const orgSel = el("adj-target-org");
+    if (orgSel) {
+      orgSel.innerHTML = "";
+      if (cachedAdminOrgs.length === 0) {
+        const opt = document.createElement("option");
+        opt.value = "";
+        opt.textContent = "No organizations created yet";
+        orgSel.appendChild(opt);
+      } else {
+        for (const o of cachedAdminOrgs) {
+          const opt = document.createElement("option");
+          opt.value = o.organization_id;
+          opt.textContent = `${o.name} (${o.slug}) · ${o.member_count} member${o.member_count === 1 ? "" : "s"}`;
+          orgSel.appendChild(opt);
+        }
+      }
+    }
+  }
+
+  function updateAdjustmentPreview() {
+    const targetType = el("adj-target-type")?.value || "account";
+    el("adj-email-wrap")?.classList.toggle("is-hidden", targetType !== "account");
+    el("adj-org-wrap")?.classList.toggle("is-hidden", targetType !== "org");
+
+    const discType = el("adj-discount-type")?.value || "comp";
+    el("adj-percent-wrap")?.classList.toggle("is-hidden", discType !== "percent");
+    el("adj-fixed-wrap")?.classList.toggle("is-hidden", discType !== "fixed");
+
+    const planId = el("adj-plan")?.value || "team";
+    const interval = el("adj-interval")?.value || "annual";
+    const seats = planId === "team" ? Math.max(1, parseInt(el("adj-seats")?.value, 10) || 1) : 1;
+    const currency = el("adj-currency")?.value || "USD";
+    const listMajor = computeCheckoutTotal(planId, interval, seats, currency);
+    const subCents = Math.round(listMajor * 100);
+
+    let discCents = 0;
+    let totalCents = subCents;
+    if (discType === "comp") {
+      discCents = subCents;
+      totalCents = 0;
+    } else if (discType === "percent") {
+      const pct = Math.max(0, Math.min(100, parseFloat(el("adj-discount-percent")?.value) || 0));
+      discCents = Math.round(subCents * (pct / 100));
+      totalCents = Math.max(0, subCents - discCents);
+    } else if (discType === "fixed") {
+      const fixedMajor = Math.max(0, parseFloat(el("adj-fixed-price")?.value) || 0);
+      totalCents = Math.round(fixedMajor * 100);
+      discCents = Math.max(0, subCents - totalCents);
+    }
+    if (el("adj-prev-sub")) el("adj-prev-sub").textContent = formatCents(subCents, currency);
+    if (el("adj-prev-disc")) el("adj-prev-disc").textContent = `-${formatCents(discCents, currency)}`;
+    if (el("adj-prev-total")) el("adj-prev-total").textContent = formatCents(totalCents, currency);
+  }
+
+  function renderSuperadminAdjustments() {
+    const tbody = el("sa-adjustments-tbody");
+    const countEl = el("sa-tab-adj-count");
+    if (countEl) countEl.textContent = String(cachedAdminAdjustments.length);
+    if (!tbody) return;
+    tbody.innerHTML = "";
+    if (cachedAdminAdjustments.length === 0) {
+      tbody.innerHTML = `<tr><td colspan="7"><div class="empty-state"><h3>No plan adjustments yet</h3><p>Grant complimentary or discounted plans to specific accounts or organizations with automatic itemized bills.</p><button class="btn btn-primary btn-sm" type="button" id="empty-create-adj-btn">New plan adjustment</button></div></td></tr>`;
+      el("empty-create-adj-btn")?.addEventListener("click", () => { updateAdjustmentPreview(); openModal("modal-create-adjustment"); });
+      return;
+    }
+    for (const adj of cachedAdminAdjustments) {
+      const tr = document.createElement("tr");
+
+      const tdTarget = document.createElement("td");
+      const strong = document.createElement("strong");
+      strong.textContent = adj.target_type === "org" ? (adj.target_name || "Organization") : (adj.target_email || adj.target_name || "Account");
+      const sub = document.createElement("div");
+      sub.className = "cell-muted mono";
+      sub.style.fontSize = "12px";
+      sub.textContent = adj.target_type === "org" ? "Organization" : (adj.target_account_id ? "Linked account" : "Pre-assigned email");
+      tdTarget.append(strong, sub);
+
+      const tdPlan = document.createElement("td");
+      tdPlan.textContent = `${planDisplayLabel(adj.plan_id)} (${adj.billing_interval})${adj.seats > 1 ? ` ×${adj.seats}` : ""}`;
+
+      const tdDisc = document.createElement("td");
+      const dPill = document.createElement("span");
+      dPill.className = "pill pill-accent mono";
+      dPill.textContent = adj.discount_type === "comp" ? "100% Comp" : (adj.discount_type === "percent" ? `${Math.round(adj.discount_percent || 0)}% Off` : "Custom Rate");
+      tdDisc.appendChild(dPill);
+
+      const tdNet = document.createElement("td"); tdNet.className = "mono";
+      const netMain = document.createElement("strong"); netMain.textContent = formatCents(adj.final_total_cents, adj.currency);
+      const netList = document.createElement("div"); netList.className = "cell-muted"; netList.style.fontSize = "12px"; netList.textContent = `List ${formatCents(adj.subtotal_cents, adj.currency)}`;
+      tdNet.append(netMain, netList);
+
+      const tdReason = document.createElement("td"); tdReason.className = "cell-muted"; tdReason.textContent = adj.reason || "—";
+
+      const tdStatus = document.createElement("td");
+      const st = document.createElement("span");
+      st.className = adj.active ? "pill pill-accent mono" : "pill mono";
+      st.textContent = adj.active ? "ACTIVE" : "REVOKED";
+      tdStatus.appendChild(st);
+
+      const tdAct = document.createElement("td"); tdAct.className = "cell-actions";
+      const actWrap = document.createElement("div"); actWrap.className = "inline-actions";
+      if (adj.active) {
+        const billBtn = document.createElement("button");
+        billBtn.type = "button";
+        billBtn.className = "btn btn-sm";
+        billBtn.textContent = "Issue bill";
+        billBtn.addEventListener("click", async () => {
+          try {
+            const { data } = await apiFetch(`/v2/admin/plan-adjustments/${encodeURIComponent(adj.id)}/generate-bill`, { method: "POST" });
+            showBanner(`Generated itemized bill ${data.invoice?.invoice_number || ""}.`, "ok");
+            await Promise.all([loadSuperadminData(), loadBillingOverview()]);
+            if (data.invoice) openInvoiceModal(data.invoice);
+          } catch (err) {
+            showBanner(`Failed to generate bill: ${err.message}`, "error");
+          }
+        });
+        const revBtn = document.createElement("button");
+        revBtn.type = "button";
+        revBtn.className = "btn btn-sm btn-danger";
+        revBtn.textContent = "Revoke";
+        revBtn.addEventListener("click", async () => {
+          try {
+            await apiFetch(`/v2/admin/plan-adjustments/${encodeURIComponent(adj.id)}`, { method: "DELETE" });
+            showBanner("Plan adjustment revoked.", "ok");
+            await Promise.all([loadSuperadminData(), loadBillingOverview()]);
+          } catch (err) {
+            showBanner(`Failed to revoke adjustment: ${err.message}`, "error");
+          }
+        });
+        actWrap.append(billBtn, revBtn);
+      } else {
+        actWrap.textContent = "—";
+        actWrap.className = "cell-muted";
+      }
+      tdAct.appendChild(actWrap);
+
+      tr.append(tdTarget, tdPlan, tdDisc, tdNet, tdReason, tdStatus, tdAct);
+      tbody.appendChild(tr);
+    }
+  }
+
+  function renderSuperadminInvoices() {
+    const tbody = el("sa-invoices-tbody");
+    const countEl = el("sa-tab-inv-count");
+    if (countEl) countEl.textContent = String(cachedAdminInvoices.length);
+    if (!tbody) return;
+    tbody.innerHTML = "";
+    if (cachedAdminInvoices.length === 0) {
+      tbody.innerHTML = `<tr><td colspan="8" class="cell-muted" style="text-align:center;padding:28px;">No bills generated yet.</td></tr>`;
+      return;
+    }
+    for (const inv of cachedAdminInvoices) {
+      const tr = document.createElement("tr");
+      const tdNum = document.createElement("td"); tdNum.className = "mono";
+      const sNum = document.createElement("strong"); sNum.textContent = inv.invoice_number || "—";
+      tdNum.appendChild(sNum);
+
+      const tdTo = document.createElement("td");
+      const toMain = document.createElement("div"); toMain.textContent = inv.billed_to_email || inv.billed_to_name || "—";
+      const toSub = document.createElement("div"); toSub.className = "cell-muted"; toSub.style.fontSize = "12px"; toSub.textContent = inv.target_type === "org" ? `Org · ${inv.billed_to_name}` : "Account";
+      tdTo.append(toMain, toSub);
+
+      const tdPlan = document.createElement("td");
+      tdPlan.textContent = `${inv.plan_name || inv.plan_id}${inv.seats > 1 ? ` ×${inv.seats}` : ""}`;
+
+      const tdSub = document.createElement("td"); tdSub.className = "mono cell-muted";
+      tdSub.textContent = formatCents(inv.subtotal_cents, inv.currency);
+
+      const tdDisc = document.createElement("td");
+      if (Number(inv.discount_cents || 0) > 0 || inv.discount_label) {
+        const amt = document.createElement("div"); amt.className = "mono"; amt.style.color = "var(--p-accent)";
+        amt.textContent = `-${formatCents(inv.discount_cents, inv.currency)}`;
+        const lbl = document.createElement("div"); lbl.className = "cell-muted"; lbl.style.fontSize = "12px";
+        lbl.textContent = inv.discount_label || `${Math.round(inv.discount_percent || 0)}% off`;
+        tdDisc.append(amt, lbl);
+      } else {
+        tdDisc.className = "cell-muted"; tdDisc.textContent = "—";
+      }
+
+      const tdTot = document.createElement("td"); tdTot.className = "mono";
+      const tStr = document.createElement("strong"); tStr.textContent = formatCents(inv.total_cents, inv.currency);
+      tdTot.appendChild(tStr);
+
+      const tdSt = document.createElement("td");
+      const st = document.createElement("span");
+      const stUp = String(inv.status || "paid").toUpperCase();
+      st.className = stUp === "PAID" ? "pill pill-accent mono" : (stUp === "VOID" ? "pill pill-danger mono" : "pill pill-warn mono");
+      st.textContent = stUp;
+      tdSt.appendChild(st);
+
+      const tdAct = document.createElement("td"); tdAct.className = "cell-actions";
+      const wrap = document.createElement("div"); wrap.className = "inline-actions";
+      const viewBtn = document.createElement("button"); viewBtn.type = "button"; viewBtn.className = "btn btn-sm"; viewBtn.textContent = "View";
+      viewBtn.addEventListener("click", () => openInvoiceModal(inv));
+      wrap.appendChild(viewBtn);
+      if (stUp !== "VOID") {
+        const voidBtn = document.createElement("button"); voidBtn.type = "button"; voidBtn.className = "btn btn-sm btn-danger"; voidBtn.textContent = "Void";
+        voidBtn.addEventListener("click", async () => {
+          try {
+            await apiFetch(`/v2/admin/invoices/${encodeURIComponent(inv.id)}/void`, { method: "POST" });
+            showBanner(`Voided invoice ${inv.invoice_number}.`, "ok");
+            await Promise.all([loadSuperadminData(), loadBillingOverview()]);
+          } catch (err) {
+            showBanner(`Failed to void invoice: ${err.message}`, "error");
+          }
+        });
+        wrap.appendChild(voidBtn);
+      }
+      tdAct.appendChild(wrap);
+
+      tr.append(tdNum, tdTo, tdPlan, tdSub, tdDisc, tdTot, tdSt, tdAct);
+      tbody.appendChild(tr);
+    }
+  }
+
+  function renderSuperadminAccess() {
+    const s = cachedAdminAccess;
+    if (!s) return;
+    if (el("sa-profile-pill")) el("sa-profile-pill").textContent = s.profile || "saas";
+    const envParts = [];
+    if ((s.env_superadmin_domains || []).length) envParts.push(`Domains: ${s.env_superadmin_domains.join(", ")}`);
+    if ((s.env_superadmin_emails || []).length) envParts.push(`Emails: ${s.env_superadmin_emails.join(", ")}`);
+    if ((s.env_allowed_domains || []).length) envParts.push(`Allowed domains: ${s.env_allowed_domains.join(", ")}`);
+    if (el("sa-env-baseline")) {
+      el("sa-env-baseline").textContent = envParts.length ? envParts.join(" · ") : "No environment-level overrides (using server defaults & bootstrap admin)";
+    }
+    const effAdminParts = [
+      ...(s.effective_superadmin_domains || []).map((d) => `*@${d}`),
+      ...(s.effective_superadmin_emails || []),
+    ];
+    if (el("sa-effective-admins")) {
+      el("sa-effective-admins").textContent = effAdminParts.length ? effAdminParts.join(", ") : "Bootstrapped Server Admin accounts only";
+    }
+    if (el("sa-effective-domains")) {
+      el("sa-effective-domains").textContent = (s.effective_allowed_domains || []).length
+        ? s.effective_allowed_domains.join(", ")
+        : "Any email domain (unrestricted)";
+    }
+    if (el("sa-emails-input")) el("sa-emails-input").value = (s.superadmin_emails || []).join(", ");
+    if (el("sa-domains-input")) el("sa-domains-input").value = (s.superadmin_domains || []).join(", ");
+    if (el("sa-allowed-domains-input")) el("sa-allowed-domains-input").value = (s.allowed_domains || []).join(", ");
   }
 
   function renderPricing(catalog) {
@@ -1470,6 +1921,10 @@
     if (swipeCard) swipeCard.style.display = "none";
     renderActiveSwipePayment(null);
     renderBillingPayments([]);
+    renderActiveAdjustmentSummary(null);
+    cachedUserInvoices = [];
+    renderUserInvoices([]);
+    updateSuperadminChrome(false);
     el("incoming-invites-strip")?.classList.remove("visible");
     el("entitlement-inspector")?.classList.add("is-hidden");
     const callout = el("created-share-callout");
@@ -1518,6 +1973,7 @@
       if (accEl && cached.account_id) { accEl.textContent = cached.account_id; accEl.dataset.rawId = cached.account_id; }
       const profEl = el("ov-profile");
       if (profEl && cached.profile) profEl.textContent = cached.profile === "selfhosted" ? "Self-Hosted" : "QryBase Cloud";
+      updateSuperadminChrome(Boolean(cached.is_superadmin));
     }
     updateWorkspaceChrome();
     const hashPane = (window.location.hash || "").replace(/^#/, "").toLowerCase();
@@ -1583,6 +2039,9 @@
       const postTasks = [loadBillingOverview()];
       if (activeWorkspace.kind === "org") postTasks.push(fetchOrgDetail(activeWorkspace.id));
       else if (activeWorkspace.kind === "team") postTasks.push(fetchTeamDetail(activeWorkspace.id));
+      if (cachedMe && cachedMe.is_superadmin && activePane === "superadmin") {
+        postTasks.push(loadSuperadminData());
+      }
       await Promise.all(postTasks);
       setSyncingState(false);
     } catch (err) {
@@ -1635,6 +2094,7 @@
     if (polEl) polEl.textContent = `${maxDev} · Password sync ${caps.password_sync ? "ON" : "OFF"} · Shared links ${caps.shares_enabled ? "ON" : "OFF"}`;
 
     if (caps.profile === "selfhosted") unlockedFeatures = new Set(ALL_12_FEATURES);
+    updateSuperadminChrome(Boolean(me.is_superadmin));
     renderFeatureGrid();
     renderPricing(lastPricingCatalog);
   }
@@ -2691,6 +3151,98 @@
     if (activeSwipePayment && activeSwipePayment.id) pollSwipePaymentStatus(activeSwipePayment.id, false);
   });
   el("btn-refresh-billing")?.addEventListener("click", () => loadBillingOverview());
+  el("btn-refresh-invoices")?.addEventListener("click", () => loadBillingOverview());
+  el("btn-print-invoice")?.addEventListener("click", () => window.print());
+  el("btn-sa-refresh")?.addEventListener("click", () => loadSuperadminData());
+  el("btn-open-adjustment-modal")?.addEventListener("click", () => {
+    populateAdjustmentTargetPickers();
+    updateAdjustmentPreview();
+    openModal("modal-create-adjustment");
+  });
+
+  document.querySelectorAll("[data-sa-tab]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      activeSuperadminTab = btn.dataset.saTab || "adjustments";
+      document.querySelectorAll("[data-sa-tab]").forEach((b) => b.classList.toggle("active", b.dataset.saTab === activeSuperadminTab));
+      el("sa-panel-adjustments")?.classList.toggle("is-hidden", activeSuperadminTab !== "adjustments");
+      el("sa-panel-invoices")?.classList.toggle("is-hidden", activeSuperadminTab !== "invoices");
+      el("sa-panel-access")?.classList.toggle("is-hidden", activeSuperadminTab !== "access");
+    });
+  });
+
+  ["adj-target-type", "adj-plan", "adj-interval", "adj-seats", "adj-discount-type", "adj-discount-percent", "adj-fixed-price", "adj-currency"].forEach((id) => {
+    el(id)?.addEventListener("input", updateAdjustmentPreview);
+    el(id)?.addEventListener("change", updateAdjustmentPreview);
+  });
+
+  el("create-adjustment-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const targetType = el("adj-target-type")?.value || "account";
+    const planId = el("adj-plan")?.value || "team";
+    const interval = el("adj-interval")?.value || "annual";
+    const seats = Math.max(1, parseInt(el("adj-seats")?.value, 10) || 1);
+    const discountType = el("adj-discount-type")?.value || "comp";
+    const currency = el("adj-currency")?.value || "USD";
+    const reason = (el("adj-reason")?.value || "").trim();
+    const generateBill = Boolean(el("adj-generate-bill")?.checked);
+
+    const payload = {
+      target_type: targetType,
+      plan_id: planId,
+      billing_interval: interval,
+      seats,
+      discount_type: discountType,
+      currency,
+      reason,
+      generate_bill: generateBill,
+    };
+    if (targetType === "account") {
+      payload.target_email = (el("adj-target-email")?.value || "").trim();
+    } else {
+      payload.target_org_id = el("adj-target-org")?.value || "";
+    }
+    if (discountType === "percent") {
+      payload.discount_percent = parseFloat(el("adj-discount-percent")?.value) || 0;
+    } else if (discountType === "fixed") {
+      payload.fixed_price_cents = Math.round((parseFloat(el("adj-fixed-price")?.value) || 0) * 100);
+    }
+
+    try {
+      const { data } = await apiFetch("/v2/admin/plan-adjustments", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      e.target.reset();
+      closeModal("modal-create-adjustment");
+      const billPart = data.invoice ? ` Bill ${data.invoice.invoice_number} generated.` : "";
+      showBanner(`Plan adjustment saved.${billPart}`, "ok");
+      await Promise.all([loadSuperadminData(), loadBillingOverview()]);
+      if (data.invoice) openInvoiceModal(data.invoice);
+    } catch (err) {
+      showBanner(`Failed to save plan adjustment: ${err.message}`, "error");
+    }
+  });
+
+  el("sa-access-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    try {
+      const { data } = await apiFetch("/v2/admin/access", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          superadmin_emails: parseListInput(el("sa-emails-input")?.value),
+          superadmin_domains: parseListInput(el("sa-domains-input")?.value),
+          allowed_domains: parseListInput(el("sa-allowed-domains-input")?.value),
+        }),
+      });
+      cachedAdminAccess = data;
+      renderSuperadminAccess();
+      showBanner("Server superadmin & domain access policy saved.", "ok");
+    } catch (err) {
+      showBanner(`Failed to save access policy: ${err.message}`, "error");
+    }
+  });
 
   el("swipe-checkout-form")?.addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -2708,7 +3260,11 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
       });
-      if (data && data.payment) {
+      if (data && data.invoice && !data.payment) {
+        showBanner(`Complimentary adjusted plan activated — Bill ${data.invoice.invoice_number} ($0.00) generated.`, "ok");
+        await loadBillingOverview();
+        openInvoiceModal(data.invoice);
+      } else if (data && data.payment) {
         renderActiveSwipePayment(data.payment);
         if (data.payment.status === "PENDING") {
           startSwipePolling(data.payment.id);
@@ -2766,6 +3322,7 @@
         { label: "Sync Vaults", hint: "Suite qb1", run: () => activatePane("sync") },
         { label: "Plan & Billing", hint: "Swipe USD/MVR", run: () => activatePane("pricing") },
         { label: "Self-Host Setup", hint: "OIDC & bootstrap", run: () => activatePane("bootstrap") },
+        ...(isSuperadmin ? [{ label: "Superadmin", hint: "Adjusted plans, bills & domains", run: () => activatePane("superadmin") }] : []),
         { label: "Copy Desktop Token", hint: "Pair desktop app", run: copyDesktopToken },
         { label: "Refresh Data", hint: "Sync now", run: () => loadAllAuthenticatedData(true) },
         { label: "Toggle Dark / Light Theme", hint: "Appearance", run: () => themeToggleBtn?.click() },

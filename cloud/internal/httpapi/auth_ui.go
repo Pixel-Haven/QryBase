@@ -277,6 +277,8 @@ func (s *Server) handleOAuthAuthorizeSubmit(w http.ResponseWriter, r *http.Reque
 		acc, err = s.identity.RegisterWithPassword(r.Context(), email, displayName, password, ip)
 		if err != nil {
 			switch {
+			case errors.Is(err, identity.ErrDomainNotAllowed):
+				pageData.Error = err.Error()
 			case errors.Is(err, identity.ErrAccountExists):
 				pageData.Error = "An account with this email already exists. Switch to Sign In."
 			case errors.Is(err, identity.ErrInvalidInput):
@@ -291,6 +293,8 @@ func (s *Server) handleOAuthAuthorizeSubmit(w http.ResponseWriter, r *http.Reque
 		acc, err = s.identity.AuthenticateWithPassword(r.Context(), email, password, ip)
 		if err != nil {
 			switch {
+			case errors.Is(err, identity.ErrDomainNotAllowed):
+				pageData.Error = err.Error()
 			case errors.Is(err, identity.ErrAccountLocked):
 				pageData.Error = "This account has been locked. Contact your server administrator."
 			default:
