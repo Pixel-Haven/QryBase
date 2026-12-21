@@ -7,6 +7,7 @@ using System.Net.Http;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
+using Windows.Security.Credentials;
 using Windows.Security.Credentials.UI;
 
 namespace QryBase.App;
@@ -45,12 +46,22 @@ public sealed partial class MainWindow : Window
     private bool _checkingUpdates;
     private string _syncOrigin = "https://api.qrybase.dev";
     private string _syncBearerToken = "";
+    private string _cachedAccountEmail = "";
+    private string _cachedVaultSummary = "";
+    private const string VaultResourceName = "dev.qrybase.cloudsync";
     private static readonly HttpClient UpdateHttp = new() { Timeout = TimeSpan.FromSeconds(8) };
     private const string ActiveSafeMode = "alert";
 
+    private sealed record CloudUiCache(string Origin, string Email, string Summary);
+
     public MainWindow()
     {
+        LoadPersistedCloudSession();
         InitializeComponent();
+        if (!string.IsNullOrEmpty(_cachedAccountEmail))
+        {
+            FooterStatus.Text = $"Signed in as {_cachedAccountEmail}";
+        }
         UpdateSqlLineGutter();
         Closed += OnWindowClosed;
         RootGrid.Loaded += OnRootGridLoaded;
@@ -59,6 +70,80 @@ public sealed partial class MainWindow : Window
         {
             _ = CheckForUpdatesAsync();
         }
+    }
+
+    private static string CloudCachePath()
+    {
+        var dir = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "QryBase");
+        Directory.CreateDirectory(dir);
+        return Path.Combine(dir, "cloud_ui_cache.json");
+    }
+
+    private void LoadPersistedCloudSession()
+    {
+        try
+        {
+            var path = CloudCachePath();
+            if (File.Exists(path))
+            {
+                var cache = JsonSerializer.Deserialize<CloudUiCache>(File.ReadAllText(path));
+                if (cache is not null)
+                {
+                    if (!string.IsNullOrWhiteSpace(cache.Origin)) _syncOrigin = cache.Origin.Trim();
+                    _cachedAccountEmail = cache.Email ?? "";
+                    _cachedVaultSummary = cache.Summary ?? "";
+                }
+            }
+            var vault = new PasswordVault();
+            var cred = vault.Retrieve(VaultResourceName, _syncOrigin);
+            cred.RetrievePassword();
+            _syncBearerToken = cred.Password ?? "";
+        }
+        catch
+        {
+            // No persisted credential yet or unavailable outside desktop session
+        }
+    }
+
+    private void SavePersistedCloudSession(string origin, string token, string email, string summary)
+    {
+        _syncOrigin = origin;
+        _syncBearerToken = token;
+        _cachedAccountEmail = email;
+        _cachedVaultSummary = summary;
+        try
+        {
+            var cache = new CloudUiCache(origin, email, summary);
+            File.WriteAllText(CloudCachePath(), JsonSerializer.Serialize(cache));
+            if (!string.IsNullOrEmpty(token))
+            {
+                var vault = new PasswordVault();
+                try { vault.Remove(vault.Retrieve(VaultResourceName, origin)); } catch { }
+                vault.Add(new PasswordCredential(VaultResourceName, origin, token));
+            }
+        }
+        catch { }
+    }
+
+    private void ClearPersistedCloudSession()
+    {
+        try
+        {
+            var vault = new PasswordVault();
+            try { vault.Remove(vault.Retrieve(VaultResourceName, _syncOrigin)); } catch { }
+        }
+        catch { }
+        try
+        {
+            var path = CloudCachePath();
+            if (File.Exists(path)) File.Delete(path);
+        }
+        catch { }
+        _syncBearerToken = "";
+        _cachedAccountEmail = "";
+        _cachedVaultSummary = "";
     }
 
     private async void OnRootGridLoaded(object sender, RoutedEventArgs e)
@@ -1346,19 +1431,33 @@ public sealed partial class MainWindow : Window
             };
             var statusBlock = new TextBlock
             {
-                Text = "Connect to inspect Personal, Organization (org:<id>), and Team (team:<id>) E2EE sync vaults.",
+                Text = !string.IsNullOrEmpty(_cachedVaultSummary)
+                    ? _cachedVaultSummary
+                    : "Connect to inspect Personal, Organization (org:<id>), and Team (team:<id>) E2EE sync vaults.",
                 TextWrapping = TextWrapping.Wrap,
                 FontFamily = new FontFamily("Cascadia Mono, Consolas"),
                 FontSize = 11.5
             };
 
             var btnRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-            var loadBtn = new Button { Content = "Connect & Load Vaults" };
+            var loadBtn = new Button { Content = string.IsNullOrEmpty(_cachedAccountEmail) ? "Connect & Load Vaults" : "Refresh Vaults" };
             var orgBtn = new Button { Content = "Create Org" };
             var teamBtn = new Button { Content = "Create Team" };
+            var signOutBtn = new Button { Content = "Sign Out", Visibility = string.IsNullOrEmpty(_syncBearerToken) ? Visibility.Collapsed : Visibility.Visible };
             btnRow.Children.Add(loadBtn);
             btnRow.Children.Add(orgBtn);
             btnRow.Children.Add(teamBtn);
+            btnRow.Children.Add(signOutBtn);
+
+            signOutBtn.Click += (_, _) =>
+            {
+                ClearPersistedCloudSession();
+                tokenBox.Password = "";
+                loadBtn.Content = "Connect & Load Vaults";
+                signOutBtn.Visibility = Visibility.Collapsed;
+                statusBlock.Text = "Signed out. Paste a token from account.qrybase.dev to reconnect.";
+                FooterStatus.Text = "Signed out of cloud sync";
+            };
 
             loadBtn.Click += async (_, _) =>
             {
@@ -1396,8 +1495,12 @@ public sealed partial class MainWindow : Window
                             && syncEl.TryGetProperty("scopes", out var scEl)
                             && scEl.ValueKind == JsonValueKind.Array
                             ? scEl.GetArrayLength() : 0;
-                        statusBlock.Text = $"Signed in as {email}\nScopes: {scopeCount} (Personal + Org + Team)\nOrganizations: {orgCount} · Teams: {teamCount} · Pending Invites: {invCount}";
-                        FooterStatus.Text = $"Vaults connected ({orgCount} org, {teamCount} team)";
+                        var summaryText = $"Signed in as {email}\nScopes: {scopeCount} (Personal + Org + Team)\nOrganizations: {orgCount} · Teams: {teamCount} · Pending Invites: {invCount}";
+                        statusBlock.Text = summaryText;
+                        SavePersistedCloudSession(_syncOrigin, _syncBearerToken, email, summaryText);
+                        loadBtn.Content = "Refresh Vaults";
+                        signOutBtn.Visibility = Visibility.Visible;
+                        FooterStatus.Text = $"Signed in as {email} ({orgCount} org, {teamCount} team)";
                     }
                 }
                 catch (Exception ex)

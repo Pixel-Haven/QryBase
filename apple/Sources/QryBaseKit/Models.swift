@@ -920,12 +920,24 @@ public struct StagedCellKey: Hashable, Sendable {
 
 @MainActor
 public final class QryBaseAppState: ObservableObject {
-    // Theme (pure-neutral Dark & Light)
-    @Published public var isDarkMode: Bool = true
+    // Theme (pure-neutral Dark & Light — persisted to UserDefaults so launch never flashes wrong theme)
+    @Published public var isDarkMode: Bool = true {
+        didSet {
+            if persistenceEnabled {
+                UserDefaults.standard.set(isDarkMode, forKey: "qrybase.isDarkMode")
+            }
+        }
+    }
     public var theme: QryBaseTheme { isDarkMode ? .dark : .light }
 
     // Runtime Cloud / Self-Host Server Switcher (AGENTS.md §5)
-    @Published public var cloudOrigin: String = "https://api.qrybase.dev"
+    @Published public var cloudOrigin: String = "https://api.qrybase.dev" {
+        didSet {
+            if persistenceEnabled {
+                UserDefaults.standard.set(cloudOrigin, forKey: "qrybase.cloudOrigin")
+            }
+        }
+    }
     @Published public var isSelfHosted: Bool = false
     @Published public var accountEmail: String? = nil
 
@@ -1197,9 +1209,20 @@ public final class QryBaseAppState: ObservableObject {
         }
         self.aiSettingsByProvider = defaults
         if persistToDisk {
+            if UserDefaults.standard.object(forKey: "qrybase.isDarkMode") != nil {
+                self.isDarkMode = UserDefaults.standard.bool(forKey: "qrybase.isDarkMode")
+            }
+            if let savedOrigin = UserDefaults.standard.string(forKey: "qrybase.cloudOrigin"),
+               let validated = Self.validateServerOrigin(savedOrigin) {
+                self.cloudOrigin = validated
+                self.isSelfHosted = (validated != "https://api.qrybase.dev")
+            }
             if UserDefaults.standard.object(forKey: "qrybase.autoCheckUpdates") != nil {
                 self.autoCheckUpdates = UserDefaults.standard.bool(forKey: "qrybase.autoCheckUpdates")
             }
+            // Synchronously restore non-secret cached cloud session before frame 0 (zero flash of signed-out UI,
+            // and zero Keychain prompt for users who haven't signed in).
+            self.restoreCachedCloudSessionMetadata()
         }
         if persistToDisk, let cfg = Self.loadSavedAiConfig() {
             self.isLoadingAiConfig = true

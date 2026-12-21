@@ -1354,20 +1354,30 @@ fn build_workspace_window(app: &adw::Application, open_dialogs: Rc<Cell<u32>>) {
     }
 
     // Wire Org & Team E2EE Sync Vaults modal (non-blocking background tokio worker -> qb-cloud-api)
+    // Load persisted non-secret metadata and 0600 session token synchronously before building UI so
+    // already-signed-in users never see the logged-out prompt flash.
+    let (init_origin, init_summary, init_token) = load_linux_cloud_state();
     let saved_origin = Rc::new(RefCell::new(
         std::env::var("QRYBASE_CLOUD_ORIGIN")
             .ok()
             .map(|s| s.trim().trim_end_matches('/').to_owned())
             .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "https://api.qrybase.dev".to_owned()),
+            .unwrap_or(init_origin),
     ));
-    let saved_token: Rc<RefCell<String>> = Rc::new(RefCell::new(String::new()));
+    let saved_token: Rc<RefCell<String>> = Rc::new(RefCell::new(init_token));
+    let saved_summary: Rc<RefCell<String>> = Rc::new(RefCell::new(init_summary));
+    if !saved_summary.borrow().is_empty() {
+        if let Some(first_line) = saved_summary.borrow().lines().next() {
+            footer_status.set_text(first_line);
+        }
+    }
     {
         let window_c = window.clone();
         let footer_status_c = footer_status.clone();
         let open_dialogs_c = Rc::clone(&open_dialogs);
         let saved_origin = Rc::clone(&saved_origin);
         let saved_token = Rc::clone(&saved_token);
+        let saved_summary = Rc::clone(&saved_summary);
         vaults_btn.connect_clicked(move |_| {
             let dialog = adw::AlertDialog::new(
                 Some("Organizations, Teams & E2EE Sync"),
@@ -1399,17 +1409,28 @@ fn build_workspace_window(app: &adw::Application, open_dialogs: Rc<Cell<u32>>) {
             name_row.append(&ws_name_entry);
             name_row.append(&ws_slug_entry);
 
+            let has_session = !saved_token.borrow().is_empty();
             let btn_row = GtkBox::new(Orientation::Horizontal, 6);
-            let load_btn = Button::with_label("Connect & Load Vaults");
+            let load_btn = Button::with_label(if has_session {
+                "Refresh Vaults"
+            } else {
+                "Connect & Load Vaults"
+            });
             let create_org_btn = Button::with_label("Create Org");
             let create_team_btn = Button::with_label("Create Team");
+            let sign_out_btn = Button::with_label("Sign Out");
+            sign_out_btn.set_visible(has_session);
             btn_row.append(&load_btn);
             btn_row.append(&create_org_btn);
             btn_row.append(&create_team_btn);
+            btn_row.append(&sign_out_btn);
 
-            let summary_lbl = Label::new(Some(
-                "Sign in at account.qrybase.dev (or your self-hosted portal) and paste your token to load Personal, Org, and Team vaults.",
-            ));
+            let initial_label_text = if !saved_summary.borrow().is_empty() {
+                saved_summary.borrow().clone()
+            } else {
+                "Sign in at account.qrybase.dev (or your self-hosted portal) and paste your token to load Personal, Org, and Team vaults.".to_owned()
+            };
+            let summary_lbl = Label::new(Some(&initial_label_text));
             summary_lbl.set_wrap(true);
             summary_lbl.set_xalign(0.0);
 
@@ -1420,18 +1441,44 @@ fn build_workspace_window(app: &adw::Application, open_dialogs: Rc<Cell<u32>>) {
             content.append(&summary_lbl);
             dialog.set_extra_child(Some(&content));
 
+            {
+                let token_entry = token_entry.clone();
+                let summary_lbl = summary_lbl.clone();
+                let load_btn = load_btn.clone();
+                let sign_out_btn = sign_out_btn.clone();
+                let footer_status_c = footer_status_c.clone();
+                let saved_token = Rc::clone(&saved_token);
+                let saved_summary = Rc::clone(&saved_summary);
+                sign_out_btn.connect_clicked(move |_| {
+                    clear_linux_cloud_state();
+                    saved_token.borrow_mut().clear();
+                    saved_summary.borrow_mut().clear();
+                    token_entry.set_text("");
+                    load_btn.set_label("Connect & Load Vaults");
+                    sign_out_btn.set_visible(false);
+                    summary_lbl.set_text("Signed out. Paste a token from account.qrybase.dev to reconnect.");
+                    footer_status_c.set_text("Signed out of cloud sync");
+                });
+            }
+
             let run_cloud_action = {
                 let origin_entry = origin_entry.clone();
                 let token_entry = token_entry.clone();
                 let summary_lbl = summary_lbl.clone();
+                let load_btn = load_btn.clone();
+                let sign_out_btn = sign_out_btn.clone();
                 let footer_status_c = footer_status_c.clone();
                 let saved_origin = Rc::clone(&saved_origin);
                 let saved_token = Rc::clone(&saved_token);
+                let saved_summary = Rc::clone(&saved_summary);
                 move |action: String, name: String, slug: String| {
                     let origin_str = origin_entry.text().to_string();
                     let token_str = token_entry.text().to_string();
                     *saved_origin.borrow_mut() = origin_str.clone();
                     *saved_token.borrow_mut() = token_str.clone();
+                    let origin_for_save = origin_str.clone();
+                    let token_for_save = token_str.clone();
+                    let is_load_action = action == "load";
                     summary_lbl.set_text("Contacting sync server…");
 
                     let (tx, rx) = std::sync::mpsc::channel::<Result<String, String>>();
@@ -1520,12 +1567,25 @@ fn build_workspace_window(app: &adw::Application, open_dialogs: Rc<Cell<u32>>) {
 
                     let summary_lbl = summary_lbl.clone();
                     let footer_status_c = footer_status_c.clone();
+                    let load_btn = load_btn.clone();
+                    let sign_out_btn = sign_out_btn.clone();
+                    let saved_summary = Rc::clone(&saved_summary);
                     gtk4::glib::timeout_add_local(
                         std::time::Duration::from_millis(100),
                         move || match rx.try_recv() {
                             Ok(Ok(msg)) => {
                                 summary_lbl.set_text(&msg);
-                                footer_status_c.set_text("Org & Team Sync status updated");
+                                if is_load_action {
+                                    *saved_summary.borrow_mut() = msg.clone();
+                                    save_linux_cloud_state(&origin_for_save, &msg, &token_for_save);
+                                    load_btn.set_label("Refresh Vaults");
+                                    sign_out_btn.set_visible(true);
+                                    if let Some(first) = msg.lines().next() {
+                                        footer_status_c.set_text(first);
+                                    }
+                                } else {
+                                    footer_status_c.set_text("Org & Team Sync status updated");
+                                }
                                 gtk4::glib::ControlFlow::Break
                             }
                             Ok(Err(err)) => {
@@ -1736,4 +1796,68 @@ fn build_workspace_window(app: &adw::Application, open_dialogs: Rc<Cell<u32>>) {
 
     window.add_controller(key_ctrl);
     window.present();
+}
+
+fn linux_cloud_dir() -> Option<std::path::PathBuf> {
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config")))?;
+    Some(base.join("qrybase"))
+}
+
+fn write_mode_0600(path: &std::path::Path, content: &str) {
+    use std::io::Write;
+    #[cfg(unix)]
+    use std::os::unix::fs::OpenOptionsExt;
+
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let mut opts = std::fs::OpenOptions::new();
+    opts.create(true).write(true).truncate(true);
+    #[cfg(unix)]
+    opts.mode(0o600);
+    if let Ok(mut file) = opts.open(path) {
+        let _ = file.write_all(content.as_bytes());
+    }
+}
+
+fn load_linux_cloud_state() -> (String, String, String) {
+    let default_origin = "https://api.qrybase.dev".to_owned();
+    let Some(dir) = linux_cloud_dir() else {
+        return (default_origin, String::new(), String::new());
+    };
+    let origin = std::fs::read_to_string(dir.join("cloud_origin"))
+        .ok()
+        .map(|s| s.trim().trim_end_matches('/').to_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(default_origin);
+    let summary = std::fs::read_to_string(dir.join("cloud_summary"))
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .unwrap_or_default();
+    let token = std::fs::read_to_string(dir.join("cloud_session"))
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .unwrap_or_default();
+    (origin, summary, token)
+}
+
+fn save_linux_cloud_state(origin: &str, summary: &str, token: &str) {
+    let Some(dir) = linux_cloud_dir() else {
+        return;
+    };
+    write_mode_0600(&dir.join("cloud_origin"), origin.trim());
+    write_mode_0600(&dir.join("cloud_summary"), summary.trim());
+    if !token.trim().is_empty() {
+        write_mode_0600(&dir.join("cloud_session"), token.trim());
+    }
+}
+
+fn clear_linux_cloud_state() {
+    let Some(dir) = linux_cloud_dir() else {
+        return;
+    };
+    let _ = std::fs::remove_file(dir.join("cloud_summary"));
+    let _ = std::fs::remove_file(dir.join("cloud_session"));
 }

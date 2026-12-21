@@ -123,6 +123,7 @@
       const data = await safeParseJSON(resp);
       if (myLoadSeq !== loadSeq) return;
       if (!resp.ok || !data || !data.snapshot || !Array.isArray(data.snapshot.columns) || !Array.isArray(data.snapshot.rows)) {
+        document.documentElement.classList.remove("share-loading", "share-loaded");
         viewEl.style.display = "none";
         lastSnapshot = null;
         const code = (data && data.code) || "error";
@@ -145,6 +146,7 @@
       setStatus(`Loaded ${data.snapshot.rows.length} rows (${data.snapshot.columns.length} columns).`);
     } catch (err) {
       if (myLoadSeq !== loadSeq) return;
+      document.documentElement.classList.remove("share-loading", "share-loaded");
       viewEl.style.display = "none";
       lastSnapshot = null;
       setStatus(`Network error: ${err.message}`, true);
@@ -158,6 +160,8 @@
   }
 
   function renderSnapshot(data) {
+    document.documentElement.classList.remove("share-loading");
+    document.documentElement.classList.add("share-loaded");
     viewEl.style.display = "block";
     titleEl.textContent = data.title || "Untitled Share";
     const metaParts = [
@@ -273,10 +277,14 @@
 
   formEl.addEventListener("submit", loadSnapshot);
   if (rawQueryOrigin && !queryOrigin) {
+    document.documentElement.classList.remove("share-loading");
     setStatus("Ignored invalid ?origin= parameter; using default server origin.", true);
   } else if (requiresOriginConfirmation) {
+    document.documentElement.classList.remove("share-loading");
     setStatus(`Link requests external server origin ${queryOrigin}. Verify it above and click "Load Snapshot" to confirm.`);
   } else if (initialToken) {
     loadSnapshot();
+  } else {
+    document.documentElement.classList.remove("share-loading");
   }
 })();

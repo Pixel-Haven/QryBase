@@ -18,12 +18,89 @@
   const STORAGE_REFRESH = "qb_portal_refresh_token";
   const STORAGE_TOKEN_ORIGIN = "qb_portal_token_origin";
   const STORAGE_ORIGIN = "qb_portal_api_origin";
+  const STORAGE_PROFILE_CACHE = "qb_portal_profile_cache";
+  const STORAGE_PROVIDERS_CACHE = "qb_portal_providers_cache";
+  const STORAGE_ACTIVE_PANE = "qb_portal_active_pane";
   const STORAGE_PKCE_VERIFIER = "qb_portal_pkce_verifier";
   const STORAGE_PKCE_STATE = "qb_portal_pkce_state";
   const STORAGE_PKCE_ORIGIN = "qb_portal_pkce_origin";
   const STORAGE_DESIRED_PLAN = "qb_portal_desired_plan";
   const STORAGE_DESIRED_BILLING = "qb_portal_desired_billing";
   const STORAGE_DESIRED_CURRENCY = "qb_portal_desired_currency";
+  const AUTH_HINT_COOKIE = "qb_authed";
+
+  function safeLocalGet(key) {
+    try { return window.localStorage.getItem(key); } catch { return null; }
+  }
+  function safeLocalSet(key, val) {
+    try { window.localStorage.setItem(key, val); } catch {}
+  }
+  function safeLocalRemove(key) {
+    try { window.localStorage.removeItem(key); } catch {}
+  }
+
+  function setAuthHintCookie(signedIn) {
+    try {
+      const host = (window.location.hostname || "").toLowerCase();
+      const secure = window.location.protocol === "https:" ? "; Secure" : "";
+      const isQryBaseHost = host === "qrybase.dev" || host.endsWith(".qrybase.dev");
+      const domainAttr = isQryBaseHost ? "; Domain=.qrybase.dev" : "";
+      if (signedIn) {
+        document.cookie = `${AUTH_HINT_COOKIE}=1${domainAttr}; Path=/; Max-Age=2592000${secure}; SameSite=Lax`;
+      } else {
+        document.cookie = `${AUTH_HINT_COOKIE}=${domainAttr}; Path=/; Max-Age=0${secure}; SameSite=Lax`;
+        if (domainAttr) {
+          document.cookie = `${AUTH_HINT_COOKIE}=; Path=/; Max-Age=0${secure}; SameSite=Lax`;
+        }
+      }
+      document.documentElement.classList.toggle("is-signed-in", Boolean(signedIn));
+    } catch {}
+  }
+
+  function loadCachedProfile(forOrigin) {
+    try {
+      const raw = safeLocalGet(STORAGE_PROFILE_CACHE);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (!parsed || parsed.origin !== forOrigin || !parsed.email) return null;
+      return parsed;
+    } catch {
+      return null;
+    }
+  }
+
+  function saveCachedProfile(origin, me) {
+    if (!origin || !me || !me.email) return;
+    const caps = me.capabilities || {};
+    safeLocalSet(STORAGE_PROFILE_CACHE, JSON.stringify({
+      origin,
+      email: me.email,
+      display_name: me.display_name || "",
+      account_id: me.account_id || "",
+      profile: caps.profile || "",
+    }));
+  }
+
+  function clearCachedProfile() {
+    safeLocalRemove(STORAGE_PROFILE_CACHE);
+  }
+
+  function setGoogleButtonVisible(enabled, originForCache) {
+    document.documentElement.classList.toggle("portal-google-ready", Boolean(enabled));
+    if (googleWrap) {
+      googleWrap.style.display = "";
+    }
+    if (originForCache) {
+      safeLocalSet(STORAGE_PROVIDERS_CACHE, JSON.stringify({
+        origin: originForCache,
+        google: Boolean(enabled),
+      }));
+    }
+  }
+
+  function setSyncingState(syncing) {
+    document.documentElement.classList.toggle("portal-syncing", Boolean(syncing));
+  }
 
   const FEATURE_LABELS = {
     compare_sync: "Schema & Data Compare + Sync",
@@ -159,7 +236,7 @@
 
   const urlParams = new URLSearchParams(window.location.search);
   const queryOrigin = validateOrigin(urlParams.get("origin"));
-  const savedOrigin = validateOrigin(sessionStorage.getItem(STORAGE_ORIGIN));
+  const savedOrigin = validateOrigin(safeLocalGet(STORAGE_ORIGIN) || sessionStorage.getItem(STORAGE_ORIGIN));
   const defaultOrigin = resolveDefaultOrigin();
   const hasOAuthCallback = Boolean(urlParams.get("code") || urlParams.get("error"));
 
@@ -190,9 +267,14 @@
   function clearTokens() {
     authSessionSeq += 1;
     refreshInFlight = null;
+    safeLocalRemove(STORAGE_ACCESS);
+    safeLocalRemove(STORAGE_REFRESH);
+    safeLocalRemove(STORAGE_TOKEN_ORIGIN);
     sessionStorage.removeItem(STORAGE_ACCESS);
     sessionStorage.removeItem(STORAGE_REFRESH);
     sessionStorage.removeItem(STORAGE_TOKEN_ORIGIN);
+    clearCachedProfile();
+    setAuthHintCookie(false);
   }
 
   function clearPkce() {
@@ -206,26 +288,31 @@
       authSessionSeq += 1;
       refreshInFlight = null;
     }
-    sessionStorage.setItem(STORAGE_TOKEN_ORIGIN, origin);
-    sessionStorage.setItem(STORAGE_ACCESS, accessToken);
+    safeLocalSet(STORAGE_TOKEN_ORIGIN, origin);
+    safeLocalSet(STORAGE_ACCESS, accessToken);
     if (typeof refreshToken === "string" && refreshToken.length > 0) {
-      sessionStorage.setItem(STORAGE_REFRESH, refreshToken);
+      safeLocalSet(STORAGE_REFRESH, refreshToken);
     } else if (!isRefresh) {
-      sessionStorage.removeItem(STORAGE_REFRESH);
+      safeLocalRemove(STORAGE_REFRESH);
     }
+    // Remove any legacy sessionStorage duplicates once persisted cleanly in localStorage
+    sessionStorage.removeItem(STORAGE_ACCESS);
+    sessionStorage.removeItem(STORAGE_REFRESH);
+    sessionStorage.removeItem(STORAGE_TOKEN_ORIGIN);
+    setAuthHintCookie(true);
   }
 
   // Strictly bind tokens to the exact origin that minted them (prevents cross-origin token exfiltration)
   function getAccessToken(forOrigin) {
     const target = forOrigin || validateOrigin(originInput.value);
-    if (!target || sessionStorage.getItem(STORAGE_TOKEN_ORIGIN) !== target) return "";
-    return sessionStorage.getItem(STORAGE_ACCESS) || "";
+    if (!target || safeLocalGet(STORAGE_TOKEN_ORIGIN) !== target) return "";
+    return safeLocalGet(STORAGE_ACCESS) || "";
   }
 
   function getRefreshToken(forOrigin) {
     const target = forOrigin || validateOrigin(originInput.value);
-    if (!target || sessionStorage.getItem(STORAGE_TOKEN_ORIGIN) !== target) return "";
-    return sessionStorage.getItem(STORAGE_REFRESH) || "";
+    if (!target || safeLocalGet(STORAGE_TOKEN_ORIGIN) !== target) return "";
+    return safeLocalGet(STORAGE_REFRESH) || "";
   }
 
   function showBanner(msg, kind = "info") {
@@ -312,13 +399,50 @@
   }
 
   // ================= Navigation Tabs =================
-  function activatePane(name) {
+  const PANE_TITLES = {
+    overview: "Overview",
+    devices: "Connected Devices",
+    sync: "Encrypted Sync Vaults",
+    teams: "Orgs & Teams",
+    shares: "Shared Query Links",
+    pricing: "Plan & Swipe Billing",
+    bootstrap: "Self-Host Setup",
+  };
+
+  function computeInitials(email, displayName) {
+    const src = (displayName || email || "Q").trim();
+    const parts = src.split(/[\s@._-]+/).filter(Boolean);
+    if (parts.length >= 2) return (parts[0][0] + parts[1][0]).toUpperCase();
+    return src.slice(0, 2).toUpperCase() || "Q";
+  }
+
+  function syncIdentityChrome(email, displayName, profile) {
+    const initials = computeInitials(email, displayName);
+    ["portal-topbar-avatar", "portal-sidebar-avatar", "portal-hero-avatar"].forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) el.textContent = initials;
+    });
+    const sideEmail = document.getElementById("portal-sidebar-email");
+    if (sideEmail) sideEmail.textContent = displayName || email || "QryBase Account";
+    const sideEnv = document.getElementById("portal-sidebar-env");
+    if (sideEnv) {
+      sideEnv.textContent = profile === "selfhosted" ? "Self-Hosted Server" : "QryBase Cloud";
+    }
+  }
+
+  function activatePane(name, { persist = true } = {}) {
+    const target = document.getElementById(`pane-${name}`) ? name : "overview";
     document.querySelectorAll(".portal-nav-btn").forEach((b) => {
-      b.classList.toggle("active", b.dataset.pane === name);
+      b.classList.toggle("active", b.dataset.pane === target);
     });
     document.querySelectorAll(".portal-pane").forEach((p) => {
-      p.classList.toggle("active", p.id === `pane-${name}`);
+      p.classList.toggle("active", p.id === `pane-${target}`);
     });
+    const crumb = document.getElementById("portal-breadcrumb-label");
+    if (crumb) crumb.textContent = PANE_TITLES[target] || "Overview";
+    if (persist) {
+      try { sessionStorage.setItem(STORAGE_ACTIVE_PANE, target); } catch {}
+    }
   }
 
   document.querySelectorAll(".portal-nav-btn").forEach((btn) => {
@@ -337,7 +461,7 @@
       showBanner(err.message, "error");
       return false;
     }
-    const tokenOrigin = sessionStorage.getItem(STORAGE_TOKEN_ORIGIN);
+    const tokenOrigin = safeLocalGet(STORAGE_TOKEN_ORIGIN);
     if (tokenOrigin && tokenOrigin !== origin) {
       // Zero-trust isolation: never reuse tokens issued by a different server origin.
       clearTokens();
@@ -345,7 +469,7 @@
       clearAuthenticatedDOM();
       updateAuthChrome(null);
     }
-    sessionStorage.setItem(STORAGE_ORIGIN, origin);
+    safeLocalSet(STORAGE_ORIGIN, origin);
     healthPill.className = "badge badge-neutral mono";
     healthPill.textContent = "Checking…";
     try {
@@ -358,16 +482,14 @@
         apiFetch("/v2/auth/providers", { noAuth: true, originOverride: origin }).catch(() => null),
       ]);
       if (myCheckSeq !== checkServerSeq) return false;
-      if (googleWrap) {
-        const googleEnabled = Boolean(providers && providers.data && providers.data.google === true);
-        googleWrap.style.display = googleEnabled ? "" : "none";
-      }
+      const googleEnabled = Boolean(providers && providers.data && providers.data.google === true);
+      setGoogleButtonVisible(googleEnabled, origin);
       const prof = (hz.data && hz.data.profile) || "unknown";
       const ver = (hz.data && hz.data.version) || "0.1.0";
       healthPill.className = "badge mono";
       healthPill.textContent = `Ready · ${(rz.data && rz.data.database) || "pg18"} · v${ver}`;
-      profileBadge.className = prof === "selfhosted" ? "badge mono" : "badge badge-warn mono";
-      profileBadge.textContent = `PROFILE=${prof}`;
+      profileBadge.className = prof === "selfhosted" ? "badge mono portal-topbar-authed" : "badge badge-warn mono portal-topbar-authed";
+      profileBadge.textContent = prof === "selfhosted" ? "Self-Hosted" : "Cloud";
 
       document.getElementById("discovery-json").textContent = JSON.stringify(oidc.data, null, 2);
 
@@ -379,10 +501,10 @@
       return true;
     } catch (err) {
       if (myCheckSeq !== checkServerSeq) return false;
-      if (googleWrap) googleWrap.style.display = "none";
+      setGoogleButtonVisible(false);
       healthPill.className = "badge badge-danger mono";
       healthPill.textContent = "Unreachable";
-      profileBadge.className = "badge badge-danger mono";
+      profileBadge.className = "badge badge-danger mono portal-topbar-authed";
       profileBadge.textContent = "Offline";
       document.getElementById("discovery-json").textContent = "Server unreachable.";
       document.getElementById("ov-jwks-count").textContent = "—";
@@ -904,9 +1026,9 @@
       return;
     }
     const hasExistingSession = Boolean(
-      sessionStorage.getItem(STORAGE_TOKEN_ORIGIN)
-      || sessionStorage.getItem(STORAGE_ACCESS)
-      || sessionStorage.getItem(STORAGE_REFRESH)
+      safeLocalGet(STORAGE_TOKEN_ORIGIN)
+      || safeLocalGet(STORAGE_ACCESS)
+      || safeLocalGet(STORAGE_REFRESH)
     );
     if (hasExistingSession) {
       clearTokens();
@@ -914,7 +1036,7 @@
       clearAuthenticatedDOM();
       updateAuthChrome(null);
     }
-    sessionStorage.setItem(STORAGE_ORIGIN, origin);
+    safeLocalSet(STORAGE_ORIGIN, origin);
     const verifier = randomBase64Url(48);
     const state = randomBase64Url(18);
     const challenge = await sha256Base64Url(verifier);
@@ -986,7 +1108,7 @@
     }
 
     originInput.value = pkceOrigin;
-    sessionStorage.setItem(STORAGE_ORIGIN, pkceOrigin);
+    safeLocalSet(STORAGE_ORIGIN, pkceOrigin);
 
     try {
       const form = new URLSearchParams({
@@ -1161,7 +1283,7 @@
   }
 
   async function signOut() {
-    const tokenOrigin = sessionStorage.getItem(STORAGE_TOKEN_ORIGIN);
+    const tokenOrigin = safeLocalGet(STORAGE_TOKEN_ORIGIN);
     const rt = tokenOrigin ? getRefreshToken(tokenOrigin) : "";
     // Clear local session state first so in-flight requests/refreshes immediately observe the authSessionSeq bump
     clearTokens();
@@ -1193,14 +1315,69 @@
   function updateAuthChrome(profile) {
     const signedIn = Boolean(profile);
     isSignedIn = signedIn;
+    document.documentElement.classList.remove("portal-booting");
+    document.documentElement.classList.toggle("portal-authed", signedIn);
     document.body.classList.toggle("portal-authed", signedIn);
-    signinCard.style.display = signedIn ? "none" : "block";
-    userPill.style.display = signedIn ? "inline-block" : "none";
-    refreshBtn.style.display = signedIn && getRefreshToken() ? "inline-flex" : "none";
-    signoutBtn.style.display = signedIn ? "inline-flex" : "none";
+    document.title = signedIn ? "Account Portal — QryBase" : "Sign In — QryBase";
+    signinCard.style.display = "";
+    userPill.style.display = "";
+    refreshBtn.style.display = "";
+    signoutBtn.style.display = "";
+    refreshBtn.classList.toggle("is-hidden", !(signedIn && getRefreshToken()));
     if (signedIn) {
-      userPill.textContent = profile.email;
+      userPill.textContent = profile.email || "";
+      syncIdentityChrome(profile.email, profile.display_name, (profile.capabilities && profile.capabilities.profile) || currentServerProfile);
+      setAuthHintCookie(true);
+    } else {
+      userPill.textContent = "";
+      syncIdentityChrome("", "", "");
     }
+  }
+
+  function preHydrateFromCache() {
+    let origin;
+    try {
+      origin = getOrigin();
+    } catch {
+      return false;
+    }
+    if (!getAccessToken(origin)) return false;
+    const cached = loadCachedProfile(origin);
+    document.documentElement.classList.remove("portal-booting");
+    document.documentElement.classList.add("portal-authed");
+    document.body.classList.add("portal-authed");
+    document.title = "Account Portal — QryBase";
+    isSignedIn = true;
+    setAuthHintCookie(true);
+    refreshBtn.classList.toggle("is-hidden", !getRefreshToken(origin));
+    if (cached) {
+      userPill.textContent = cached.email;
+      syncIdentityChrome(cached.email, cached.display_name, cached.profile);
+      document.getElementById("ov-email").textContent = cached.display_name
+        ? `${cached.display_name} (${cached.email})`
+        : cached.email;
+      if (cached.account_id) {
+        const accEl = document.getElementById("ov-account-id");
+        accEl.textContent = cached.account_id;
+        accEl.dataset.rawId = cached.account_id;
+      }
+      if (cached.profile) {
+        document.getElementById("ov-profile").textContent = cached.profile === "selfhosted" ? "Self-Hosted" : "QryBase Cloud";
+        profileBadge.className = cached.profile === "selfhosted"
+          ? "badge mono portal-topbar-authed"
+          : "badge badge-warn mono portal-topbar-authed";
+        profileBadge.textContent = cached.profile === "selfhosted" ? "Self-Hosted" : "Cloud";
+      }
+      currentAccountEmail = cached.email;
+      if (cached.profile) currentServerProfile = cached.profile;
+    }
+    const hashPane = (window.location.hash || "").replace(/^#/, "").toLowerCase();
+    const savedPane = sessionStorage.getItem(STORAGE_ACTIVE_PANE);
+    const initialPane = (hashPane === "teams" || hashPane === "orgs")
+      ? "teams"
+      : (hashPane && document.getElementById(`pane-${hashPane}`) ? hashPane : (savedPane || "overview"));
+    activatePane(initialPane, { persist: false });
+    return true;
   }
 
   // ================= Load Live Authenticated Portal Data =================
@@ -1209,20 +1386,24 @@
     try {
       origin = getOrigin();
     } catch {
+      setSyncingState(false);
       clearAuthenticatedDOM();
       updateAuthChrome(null);
       return;
     }
     if (!getAccessToken(origin)) {
+      setSyncingState(false);
       clearAuthenticatedDOM();
       updateAuthChrome(null);
       return;
     }
     const myAuthSeq = authSessionSeq;
     const myLoadSeq = ++loadDataSeq;
+    setSyncingState(true);
     try {
-      const [meRes, devRes, syncRes, orgsRes, teamsRes, invRes, sharesRes, limRes] = await Promise.all([
-        apiFetch("/v2/me", { originOverride: origin }),
+      // Kick off all requests in parallel, but resolve /v2/me immediately so auth chrome never waits on slower panes.
+      const mePromise = apiFetch("/v2/me", { originOverride: origin });
+      const restPromise = Promise.all([
         apiFetch("/v2/devices", { originOverride: origin }),
         apiFetch("/v2/sync/scopes", { originOverride: origin }),
         apiFetch("/v2/orgs", { originOverride: origin }).catch(() => ({ data: { organizations: [] } })),
@@ -1231,10 +1412,16 @@
         apiFetch("/v2/shares", { originOverride: origin }),
         apiFetch("/v2/share-limits", { originOverride: origin }),
       ]);
-      if (myAuthSeq !== authSessionSeq || myLoadSeq !== loadDataSeq) return;
 
+      const meRes = await mePromise;
+      if (myAuthSeq !== authSessionSeq || myLoadSeq !== loadDataSeq) return;
+      saveCachedProfile(origin, meRes.data);
       updateAuthChrome(meRes.data);
       renderOverview(meRes.data);
+
+      const [devRes, syncRes, orgsRes, teamsRes, invRes, sharesRes, limRes] = await restPromise;
+      if (myAuthSeq !== authSessionSeq || myLoadSeq !== loadDataSeq) return;
+
       renderDevices((devRes.data && devRes.data.devices) || []);
       renderSyncScopes(syncRes.data || {}, syncRes.resp.headers.get("ETag") || "—");
       renderIncomingInvitations((invRes.data && invRes.data.invitations) || []);
@@ -1242,6 +1429,7 @@
       renderTeams((teamsRes.data && teamsRes.data.teams) || []);
       renderShares((sharesRes.data && sharesRes.data.shares) || [], limRes.data);
       await loadBillingOverview();
+      setSyncingState(false);
     } catch (err) {
       if (myAuthSeq !== authSessionSeq || myLoadSeq !== loadDataSeq) return;
       if (err.status === 401) {
@@ -1253,6 +1441,7 @@
           } catch (refreshErr) {
             if (myAuthSeq !== authSessionSeq) return;
             if (refreshErr && refreshErr.status !== 401 && refreshErr.status !== 400) {
+              setSyncingState(false);
               showBanner(`Failed to refresh session: ${refreshErr.message}`, "error");
               return;
             }
@@ -1260,27 +1449,49 @@
           }
         }
         if (myAuthSeq !== authSessionSeq) return;
+        setSyncingState(false);
         clearTokens();
         clearAuthenticatedDOM();
         updateAuthChrome(null);
         showBanner("Session expired — please sign in again.", "error");
       } else {
+        setSyncingState(false);
+        document.documentElement.classList.remove("portal-booting");
         showBanner(`Failed to load portal data: ${err.message}`, "error");
       }
     }
   }
 
+  const FEATURE_META = {
+    compare_sync: { title: "Schema & Data Compare", desc: "Diff schemas or table rows safely", color: "blue" },
+    data_rewind: { title: "Data Rewind", desc: "Point-in-time undo for accidental edits", color: "amber" },
+    query_insights: { title: "Query Insights", desc: "EXPLAIN plan & bottleneck visualizer", color: "violet" },
+    result_charts: { title: "Native Result Charts", desc: "Instant bar, line & pie visualizations", color: "emerald" },
+    encrypted_export: { title: "Encrypted Exports", desc: "Zero-knowledge encrypted snapshots", color: "emerald" },
+    env_var_references: { title: "Env Var References", desc: "Bind secrets cleanly from environment", color: "amber" },
+    linked_folders: { title: "Linked Folders", desc: "Organize SQL files alongside connections", color: "blue" },
+    team_catalog: { title: "Team Catalog", desc: "Publish vetted connections via Git", color: "violet" },
+    icloud_sync: { title: "iCloud / Apple Sync", desc: "Native Apple device sync bridge", color: "blue" },
+    service_sync: { title: "E2EE Cloud Sync", desc: "Suite qb1 encrypted multi-device sync", color: "emerald" },
+    team_library: { title: "Shared Team Vaults", desc: "Role-based org & team connection vaults", color: "violet" },
+    shared_links: { title: "Hosted Share Links", desc: "Expiring read-only SQL result snapshots", color: "blue" },
+  };
+
   function renderOverview(me) {
     document.getElementById("ov-email").textContent = me.display_name
       ? `${me.display_name} (${me.email})`
       : me.email;
-    document.getElementById("ov-account-id").textContent = `account_id: ${me.account_id}`;
+    const accEl = document.getElementById("ov-account-id");
+    accEl.textContent = me.account_id;
+    accEl.dataset.rawId = me.account_id;
     const caps = me.capabilities || {};
-    document.getElementById("ov-profile").textContent = `PROFILE=${caps.profile || "selfhosted"}`;
+    const profLabel = caps.profile === "selfhosted" ? "Self-Hosted" : "QryBase Cloud";
+    document.getElementById("ov-profile").textContent = profLabel;
+    syncIdentityChrome(me.email, me.display_name, caps.profile);
     const maxDevVal = caps.max_devices_per_account !== undefined ? caps.max_devices_per_account : caps.max_devices;
-    const maxDev = (maxDevVal == null || maxDevVal <= 0) ? "Unlimited devices" : `Max ${maxDevVal} devices`;
+    const maxDev = (maxDevVal == null || maxDevVal <= 0) ? "Unlimited devices" : `Up to ${maxDevVal} devices`;
     document.getElementById("ov-policies").textContent =
-      `${maxDev} · Password Sync: ${caps.password_sync ? "ON" : "OFF"} · Shares: ${caps.shares_enabled ? "ON" : "OFF"}`;
+      `${maxDev} · Password Sync ${caps.password_sync ? "ON" : "OFF"} · Shares ${caps.shares_enabled ? "ON" : "OFF"}`;
 
     if (caps.profile === "selfhosted") {
       unlockedFeatures = new Set(ALL_12_FEATURES);
@@ -1296,21 +1507,55 @@
     container.innerHTML = "";
     for (const code of ALL_12_FEATURES) {
       const active = unlockedFeatures.has(code);
-      const chip = document.createElement("div");
-      chip.className = "feature-chip mono";
-      const nameSpan = document.createElement("span");
-      nameSpan.textContent = code;
-      const badge = document.createElement("span");
-      badge.className = active ? "badge" : "badge badge-neutral";
-      badge.textContent = active ? "UNLOCKED" : (isSignedIn ? "LOCKED" : "SIGN IN");
-      chip.append(nameSpan, badge);
-      container.appendChild(chip);
+      const meta = FEATURE_META[code] || { title: FEATURE_LABELS[code] || code, desc: code, color: "emerald" };
+      const card = document.createElement("div");
+      card.className = "portal-feature-card";
+
+      const left = document.createElement("div");
+      left.className = "portal-feature-left";
+
+      const dotIcon = document.createElement("span");
+      dotIcon.className = `portal-tile-icon sm ${active ? meta.color : ""}`;
+      dotIcon.style.width = "28px";
+      dotIcon.style.height = "28px";
+      if (!active) {
+        dotIcon.style.background = "var(--qb-hover)";
+        dotIcon.style.color = "var(--qb-muted)";
+        dotIcon.style.borderColor = "var(--qb-border)";
+      }
+      dotIcon.innerHTML = active
+        ? '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>'
+        : '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>';
+
+      const textWrap = document.createElement("div");
+      textWrap.style.minWidth = "0";
+      const titleEl = document.createElement("div");
+      titleEl.className = "portal-feature-name";
+      titleEl.textContent = meta.title;
+      const descEl = document.createElement("div");
+      descEl.className = "portal-feature-desc";
+      descEl.textContent = meta.desc;
+      textWrap.append(titleEl, descEl);
+      left.append(dotIcon, textWrap);
+
+      const pill = document.createElement("span");
+      pill.className = `portal-status-pill ${active ? "on" : "off"}`;
+      const sDot = document.createElement("span");
+      sDot.className = "portal-status-dot";
+      const sTxt = document.createElement("span");
+      sTxt.textContent = active ? "Active" : (isSignedIn ? "Pro" : "Sign in");
+      pill.append(sDot, sTxt);
+
+      card.append(left, pill);
+      container.appendChild(card);
     }
   }
 
   function renderDevices(devices) {
     document.getElementById("nav-device-count").textContent = String(devices.length);
     document.getElementById("devices-count-label").textContent = String(devices.length);
+    const kpiDev = document.getElementById("kpi-devices");
+    if (kpiDev) kpiDev.textContent = String(devices.length);
     const tbody = document.getElementById("devices-tbody");
     tbody.innerHTML = "";
     if (devices.length === 0) {
@@ -1429,6 +1674,8 @@
   function renderSyncScopes(syncResp, etag) {
     const scopes = syncResp.scopes || [];
     document.getElementById("nav-scope-count").textContent = String(scopes.length);
+    const kpiSc = document.getElementById("kpi-scopes");
+    if (kpiSc) kpiSc.textContent = String(scopes.length);
     document.getElementById("sync-etag-badge").textContent = `ETag: ${etag}`;
     const lim = syncResp.limits || {};
     document.getElementById("sync-limits-line").textContent =
@@ -1462,14 +1709,27 @@
   }
 
   function updateOrgTeamCountBadge() {
+    const total = cachedOrgs.length + cachedTeams.length;
     const el = document.getElementById("nav-team-count");
-    if (el) el.textContent = String(cachedOrgs.length + cachedTeams.length);
+    if (el) el.textContent = String(total);
+    const kpiTeams = document.getElementById("kpi-teams");
+    if (kpiTeams) kpiTeams.textContent = String(total);
   }
 
   function renderIncomingInvitations(invitations) {
     const card = document.getElementById("incoming-invites-card");
     const badge = document.getElementById("incoming-invites-badge");
     const tbody = document.getElementById("incoming-invites-tbody");
+    const kpiSub = document.getElementById("kpi-teams-sub");
+    if (kpiSub) {
+      if (invitations && invitations.length > 0) {
+        kpiSub.textContent = `${invitations.length} pending invite(s) →`;
+        kpiSub.style.color = "var(--qb-emerald)";
+      } else {
+        kpiSub.textContent = "Shared team vaults →";
+        kpiSub.style.color = "";
+      }
+    }
     if (!card || !tbody) return;
     tbody.innerHTML = "";
     if (!invitations || invitations.length === 0) {
@@ -2556,13 +2816,156 @@
     return tab === "pricing" || savedPlan === "pro" || savedPlan === "team";
   }
 
-  // Boot sequence
+  // Quick-jump buttons, account ID copy, Overview copy-token, and Portal Cmd+K Command Palette
+  document.querySelectorAll("[data-jump-pane]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      activatePane(btn.dataset.jumpPane);
+      if (btn.dataset.jumpPane === "teams") {
+        const orgInp = document.getElementById("org-name");
+        if (orgInp && btn.textContent.includes("New Org")) {
+          setTimeout(() => orgInp.focus(), 60);
+        }
+      }
+    });
+  });
+
+  const ovCopyTokenBtn = document.getElementById("ov-copy-token-btn");
+  if (ovCopyTokenBtn) {
+    ovCopyTokenBtn.addEventListener("click", () => {
+      const nativeBtn = document.getElementById("btn-copy-native-token");
+      if (nativeBtn) nativeBtn.click();
+    });
+  }
+
+  const copyAccIdBtn = document.getElementById("btn-copy-account-id");
+  if (copyAccIdBtn) {
+    copyAccIdBtn.addEventListener("click", async () => {
+      const accEl = document.getElementById("ov-account-id");
+      const raw = (accEl && (accEl.dataset.rawId || accEl.textContent)) || "";
+      if (!raw || raw === "—") return;
+      try {
+        await navigator.clipboard.writeText(raw.trim());
+        showBanner("Account ID copied to clipboard.", "ok");
+      } catch {
+        showBanner("Could not copy Account ID.", "error");
+      }
+    });
+  }
+
+  (function initPortalCmdK() {
+    const backdrop = document.getElementById("portal-cmdk");
+    const input = document.getElementById("portal-cmdk-input");
+    const list = document.getElementById("portal-cmdk-list");
+    const trigger = document.getElementById("portal-cmdk-btn");
+    if (!backdrop || !input || !list) return;
+
+    const actions = [
+      { label: "Overview", hint: "Account summary", run: () => activatePane("overview") },
+      { label: "Connected Devices", hint: "Manage & revoke devices", run: () => activatePane("devices") },
+      { label: "Encrypted Sync Vaults", hint: "Suite qb1 scopes", run: () => activatePane("sync") },
+      { label: "Organizations & Teams", hint: "Workspaces & invites", run: () => activatePane("teams") },
+      { label: "Shared Query Links", hint: "share.qrybase.dev", run: () => activatePane("shares") },
+      { label: "Plan & Swipe Billing", hint: "USD / MVR subscriptions", run: () => activatePane("pricing") },
+      { label: "Self-Host Setup & Discovery", hint: "OIDC & bootstrap", run: () => activatePane("bootstrap") },
+      { label: "Copy Desktop App Token", hint: "Pair macOS / Linux / Windows", run: () => document.getElementById("btn-copy-native-token")?.click() },
+      { label: "Refresh Portal Data", hint: "Sync now", run: () => loadAllAuthenticatedData() },
+      { label: "Toggle Dark / Light Theme", hint: "Appearance", run: () => document.getElementById("theme-toggle")?.click() },
+      { label: "Open Documentation", hint: "docs.qrybase.dev", run: () => window.open("docs.html", "_blank", "noopener") },
+      { label: "Sign Out", hint: "Revoke session", run: () => signOut() },
+    ];
+
+    let activeIdx = 0;
+    let filtered = actions;
+
+    function render() {
+      const q = (input.value || "").trim().toLowerCase();
+      filtered = q ? actions.filter((a) => (a.label + " " + a.hint).toLowerCase().includes(q)) : actions;
+      if (activeIdx >= filtered.length) activeIdx = 0;
+      list.innerHTML = "";
+      if (filtered.length === 0) {
+        const empty = document.createElement("div");
+        empty.style.padding = "14px 12px";
+        empty.style.fontSize = "12.5px";
+        empty.style.color = "var(--qb-muted)";
+        empty.textContent = "No matching commands.";
+        list.appendChild(empty);
+        return;
+      }
+      filtered.forEach((item, idx) => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "portal-cmdk-item" + (idx === activeIdx ? " active" : "");
+        const left = document.createElement("span");
+        left.textContent = item.label;
+        const right = document.createElement("span");
+        right.className = "portal-cmdk-item-hint";
+        right.textContent = item.hint;
+        btn.append(left, right);
+        btn.addEventListener("click", () => { close(); item.run(); });
+        list.appendChild(btn);
+      });
+    }
+
+    function open() {
+      if (!isSignedIn) return;
+      backdrop.classList.add("open");
+      input.value = "";
+      activeIdx = 0;
+      render();
+      setTimeout(() => input.focus(), 10);
+    }
+    function close() {
+      backdrop.classList.remove("open");
+    }
+
+    if (trigger) trigger.addEventListener("click", open);
+    backdrop.addEventListener("click", (e) => { if (e.target === backdrop) close(); });
+    input.addEventListener("input", () => { activeIdx = 0; render(); });
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "ArrowDown") { e.preventDefault(); activeIdx = (activeIdx + 1) % Math.max(1, filtered.length); render(); }
+      else if (e.key === "ArrowUp") { e.preventDefault(); activeIdx = (activeIdx - 1 + Math.max(1, filtered.length)) % Math.max(1, filtered.length); render(); }
+      else if (e.key === "Enter" && filtered[activeIdx]) { e.preventDefault(); const fn = filtered[activeIdx].run; close(); fn(); }
+      else if (e.key === "Escape") { close(); }
+    });
+    document.addEventListener("keydown", (e) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k" && isSignedIn) {
+        e.preventDefault();
+        if (backdrop.classList.contains("open")) close();
+        else open();
+      } else if (e.key === "Escape" && backdrop.classList.contains("open")) {
+        close();
+      }
+    });
+  })();
+
+  // Cross-tab sign-out / sign-in synchronization
+  window.addEventListener("storage", (ev) => {
+    if (ev.key === STORAGE_ACCESS && !ev.newValue && isSignedIn) {
+      clearAuthenticatedDOM();
+      updateAuthChrome(null);
+      showBanner("Signed out in another tab.", "info");
+    } else if (ev.key === STORAGE_ACCESS && ev.newValue && !isSignedIn) {
+      preHydrateFromCache();
+      loadAllAuthenticatedData();
+    }
+  });
+
+  // Boot sequence (zero-flash: pre-hydrate from cache immediately, run checkServer + /v2/me in parallel)
   (async () => {
     clearBanner();
     const openPricingAfterAuth = capturePlanIntentFromURL();
+    if (!hasOAuthCallback) {
+      preHydrateFromCache();
+    }
     await handleOAuthCallbackIfPresent();
-    await checkServer();
-    await loadAllAuthenticatedData();
+    if (hasOAuthCallback) {
+      preHydrateFromCache();
+    }
+    await Promise.all([
+      checkServer(),
+      loadAllAuthenticatedData(),
+    ]);
+    document.documentElement.classList.remove("portal-booting");
     if (isSignedIn && openPricingAfterAuth) {
       activatePane("pricing");
       const savedPlan = sessionStorage.getItem(STORAGE_DESIRED_PLAN);

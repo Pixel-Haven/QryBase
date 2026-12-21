@@ -543,10 +543,54 @@ extension QryBaseAppState {
         setStatus("Signed in as \(ws.me.email) · \(ws.organizations.count) org(s), \(ws.teams.count) team(s)")
     }
 
+    private struct CachedCloudSessionMetadata: Codable {
+        let origin: String
+        let email: String
+        let organizations: [CloudOrganization]
+        let teams: [CloudTeam]
+        let syncScopes: [CloudSyncScopeInfo]
+    }
+
+    private static let cachedCloudSessionDefaultsKey = "qrybase.cachedCloudSessionMeta"
+
+    public func restoreCachedCloudSessionMetadata() {
+        guard let data = UserDefaults.standard.data(forKey: Self.cachedCloudSessionDefaultsKey),
+              let cached = try? JSONDecoder().decode(CachedCloudSessionMetadata.self, from: data),
+              cached.origin == cloudOrigin,
+              !cached.email.isEmpty else {
+            return
+        }
+        cloudSignedIn = true
+        accountEmail = cached.email
+        cloudOrganizations = cached.organizations
+        cloudTeams = cached.teams
+        cloudSyncScopes = cached.syncScopes
+        lastSyncMessage = "Connected · \(cached.organizations.count) org(s), \(cached.teams.count) team(s)"
+    }
+
+    private func saveCachedCloudSessionMetadata(origin: String, ws: CloudSyncWorkspace) {
+        let payload = CachedCloudSessionMetadata(
+            origin: origin,
+            email: ws.me.email,
+            organizations: ws.organizations,
+            teams: ws.teams,
+            syncScopes: ws.sync?.scopes ?? []
+        )
+        if let data = try? JSONEncoder().encode(payload) {
+            UserDefaults.standard.set(data, forKey: Self.cachedCloudSessionDefaultsKey)
+        }
+    }
+
+    private func clearCachedCloudSessionMetadata() {
+        UserDefaults.standard.removeObject(forKey: Self.cachedCloudSessionDefaultsKey)
+    }
+
     public func refreshCloudWorkspaceAsync() async {
         let origin = cloudOrigin
         guard let token = CloudSyncKeychain.load(account: CloudSyncKeychain.bearerAccount(origin: origin)), !token.isEmpty else {
             cloudSignedIn = false
+            accountEmail = nil
+            clearCachedCloudSessionMetadata()
             return
         }
         let dsk = CloudSyncKeychain.load(account: CloudSyncKeychain.dskAccount(origin: origin)) ?? ""
@@ -558,7 +602,13 @@ extension QryBaseAppState {
             }.value
             applyCloudWorkspace(ws)
         } catch {
-            lastSyncMessage = error.localizedDescription
+            let msg = error.localizedDescription.lowercased()
+            if msg.contains("401") || msg.contains("unauthorized") || msg.contains("invalid_token") {
+                signOutCloud()
+                lastSyncMessage = "Session expired — please sign in again."
+            } else {
+                lastSyncMessage = "Offline · using cached vaults (\(error.localizedDescription))"
+            }
         }
     }
 
@@ -569,12 +619,15 @@ extension QryBaseAppState {
         cloudTeams = ws.teams
         cloudIncomingInvitations = ws.invitations
         cloudSyncScopes = ws.sync?.scopes ?? []
+        saveCachedCloudSessionMetadata(origin: cloudOrigin, ws: ws)
         lastSyncMessage = "Connected · \(ws.organizations.count) org(s), \(ws.teams.count) team(s), \(ws.invitations.count) invite(s)"
     }
 
     public func signOutCloud() {
         CloudSyncKeychain.delete(account: CloudSyncKeychain.bearerAccount(origin: cloudOrigin))
+        clearCachedCloudSessionMetadata()
         cloudSignedIn = false
+        accountEmail = nil
         cloudOrganizations = []
         cloudTeams = []
         cloudIncomingInvitations = []

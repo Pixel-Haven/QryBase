@@ -548,6 +548,13 @@ private struct QryBaseWindowRoot: View {
             QryBaseAppDelegate.shared?.registerState(state)
             onFirstAppear()
             let args = CommandLine.arguments
+            if state.cloudSignedIn,
+               !args.contains("--render-snapshots"),
+               !args.contains("--verify-lifecycle") {
+                Task {
+                    await state.refreshCloudWorkspaceAsync()
+                }
+            }
             if state.autoCheckUpdates,
                !args.contains("--render-snapshots"),
                !args.contains("--verify-lifecycle") {

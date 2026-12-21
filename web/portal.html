@@ -5,10 +5,11 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="referrer" content="no-referrer">
   <title>Sign In — QryBase</title>
+  <script src="/boot.js?v=1"></script>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Manrope:wght@500;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/styles.css?v=21">
+  <link rel="stylesheet" href="/styles.css?v=22">
 </head>
 <body class="portal-page">
   <header class="topbar">
@@ -32,7 +33,12 @@
         <img src="/pixel-haven-logo.svg" alt="" width="15" height="15">
         <strong>Pixel Haven</strong>
       </a>
-      <span id="portal-profile-badge" class="badge badge-neutral mono portal-authed-only" style="display:none;"></span>
+      <span class="portal-breadcrumb" aria-label="Current section">
+        <span class="portal-breadcrumb-sep">/</span>
+        <span id="portal-breadcrumb-label" class="portal-breadcrumb-current">Overview</span>
+      </span>
+      <span id="portal-profile-badge" class="badge badge-neutral mono portal-topbar-authed"></span>
+      <span id="portal-sync-pill" class="badge badge-neutral mono" aria-live="polite"><span class="sync-dot-mini" aria-hidden="true"></span><span>Syncing…</span></span>
     </div>
     <button class="nav-toggle" type="button" aria-label="Toggle navigation menu" aria-expanded="false" aria-controls="primary-nav">
       <svg class="icon-menu" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
@@ -43,52 +49,88 @@
       </svg>
     </button>
     <nav id="primary-nav" class="nav">
-      <a href="index.html">Home</a>
-      <a href="pricing.html">Pricing</a>
-      <a href="docs.html">Docs</a>
-      <a class="nav-link-icon" href="agents.html"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2z"/></svg><span>AI Agents</span></a>
-      <a class="btn btn-sm btn-donate" href="donate.html" title="Support QryBase with a one-time donation"><svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/></svg><span>Donate</span></a>
-      <a class="btn btn-sm btn-icon" href="https://github.com/Pixel-Haven/QryBase" target="_blank" rel="noopener noreferrer" aria-label="GitHub Repository" title="GitHub — Pixel-Haven/QryBase"><svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5C5.65.5.5 5.65.5 12c0 5.09 3.29 9.4 7.86 10.92.58.11.79-.25.79-.55 0-.27-.01-1.17-.02-2.12-3.2.7-3.87-1.36-3.87-1.36-.52-1.33-1.28-1.69-1.28-1.69-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.76 2.7 1.25 3.36.96.1-.75.4-1.25.73-1.54-2.55-.29-5.24-1.28-5.24-5.68 0-1.25.45-2.28 1.18-3.08-.12-.29-.51-1.46.11-3.04 0 0 .97-.31 3.16 1.18a10.9 10.9 0 0 1 5.76 0c2.19-1.49 3.16-1.18 3.16-1.18.62 1.58.23 2.75.11 3.04.74.8 1.18 1.83 1.18 3.08 0 4.41-2.69 5.38-5.26 5.67.41.36.78 1.06.78 2.14 0 1.55-.01 2.79-.01 3.17 0 .31.21.67.8.55A11.5 11.5 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5z"/></svg><span class="icon-label">GitHub</span></a>
+      <a class="portal-marketing-link" href="index.html">Home</a>
+      <a class="portal-marketing-link" href="pricing.html">Pricing</a>
+      <a class="portal-marketing-link" href="docs.html">Docs</a>
+      <a class="nav-link-icon portal-marketing-link" href="agents.html"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2z"/></svg><span>AI Agents</span></a>
+      <a class="btn btn-sm btn-donate portal-marketing-link" href="donate.html" title="Support QryBase with a one-time donation"><svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/></svg><span>Donate</span></a>
+      <a class="btn btn-sm btn-icon portal-marketing-link" href="https://github.com/Pixel-Haven/QryBase" target="_blank" rel="noopener noreferrer" aria-label="GitHub Repository" title="GitHub — Pixel-Haven/QryBase"><svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5C5.65.5.5 5.65.5 12c0 5.09 3.29 9.4 7.86 10.92.58.11.79-.25.79-.55 0-.27-.01-1.17-.02-2.12-3.2.7-3.87-1.36-3.87-1.36-.52-1.33-1.28-1.69-1.28-1.69-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.76 2.7 1.25 3.36.96.1-.75.4-1.25.73-1.54-2.55-.29-5.24-1.28-5.24-5.68 0-1.25.45-2.28 1.18-3.08-.12-.29-.51-1.46.11-3.04 0 0 .97-.31 3.16 1.18a10.9 10.9 0 0 1 5.76 0c2.19-1.49 3.16-1.18 3.16-1.18.62 1.58.23 2.75.11 3.04.74.8 1.18 1.83 1.18 3.08 0 4.41-2.69 5.38-5.26 5.67.41.36.78 1.06.78 2.14 0 1.55-.01 2.79-.01 3.17 0 .31.21.67.8.55A11.5 11.5 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5z"/></svg><span class="icon-label">GitHub</span></a>
+      <button id="portal-cmdk-btn" class="portal-icon-btn portal-topbar-authed" type="button" title="Quick Jump (⌘K / Ctrl+K)" aria-label="Open command palette">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+        <span class="mono" style="font-size:11px;">⌘K</span>
+      </button>
+      <a class="portal-icon-btn portal-topbar-authed" href="docs.html" title="Documentation" aria-label="Documentation">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/></svg>
+      </a>
       <button id="theme-toggle" class="btn btn-sm btn-icon" type="button" aria-label="Switch to Light Mode" title="Toggle Light/Dark Mode"><svg class="icon-sun" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg><svg class="icon-moon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg><span class="icon-label">Light Mode</span></button>
-      <span id="portal-user-pill" class="badge mono" style="display:none;"></span>
-      <button id="portal-refresh-btn" class="btn btn-sm" type="button" style="display:none;">Refresh Session</button>
-      <button id="portal-signout-btn" class="btn btn-sm btn-danger" type="button" style="display:none;">Sign Out</button>
+      <button id="portal-refresh-btn" class="portal-icon-btn portal-topbar-authed" type="button" title="Refresh Session & Sync Data" aria-label="Refresh session">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>
+      </button>
+      <div class="portal-topbar-chip portal-topbar-authed" title="Signed-in account">
+        <span id="portal-topbar-avatar" class="portal-avatar">Q</span>
+        <span id="portal-user-pill" class="portal-topbar-email mono"></span>
+      </div>
+      <button id="portal-signout-btn" class="portal-icon-btn portal-icon-btn-danger portal-topbar-authed" type="button" title="Sign Out" aria-label="Sign Out">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
+      </button>
     </nav>
   </header>
 
   <div class="portal-shell">
     <!-- Left Navigation Sidebar (shown ONLY after sign-in) -->
     <aside id="portal-sidebar" class="portal-sidebar" aria-label="Account sections">
+      <div class="portal-ws-card">
+        <span id="portal-sidebar-avatar" class="portal-avatar">Q</span>
+        <div class="portal-ws-meta">
+          <div id="portal-sidebar-email" class="portal-ws-name">QryBase Account</div>
+          <div class="portal-ws-sub"><span class="portal-live-dot" aria-hidden="true"></span><span id="portal-sidebar-env">QryBase Cloud</span></div>
+        </div>
+      </div>
+
       <div class="portal-nav-label">Account</div>
       <button class="portal-nav-btn active" data-pane="overview" type="button">
-        <span>Overview</span>
+        <span class="portal-nav-left"><svg class="portal-nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg><span>Overview</span></span>
       </button>
       <button class="portal-nav-btn" data-pane="devices" type="button">
-        <span>Devices</span><span id="nav-device-count" class="badge badge-neutral mono">0</span>
+        <span class="portal-nav-left"><svg class="portal-nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><line x1="2" y1="20" x2="22" y2="20"/></svg><span>Devices</span></span>
+        <span id="nav-device-count" class="badge badge-neutral mono">0</span>
       </button>
       <button class="portal-nav-btn" data-pane="sync" type="button">
-        <span>Sync</span><span id="nav-scope-count" class="badge badge-neutral mono">0</span>
+        <span class="portal-nav-left"><svg class="portal-nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg><span>Sync Vaults</span></span>
+        <span id="nav-scope-count" class="badge badge-neutral mono">0</span>
       </button>
 
-      <div class="portal-nav-label">Team</div>
+      <div class="portal-nav-label">Workspace</div>
       <button class="portal-nav-btn" data-pane="teams" type="button">
-        <span>Orgs &amp; Teams</span><span id="nav-team-count" class="badge badge-neutral mono">0</span>
+        <span class="portal-nav-left"><svg class="portal-nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg><span>Orgs &amp; Teams</span></span>
+        <span id="nav-team-count" class="badge badge-neutral mono">0</span>
       </button>
       <button class="portal-nav-btn" data-pane="shares" type="button">
-        <span>Shared Links</span><span id="nav-share-count" class="badge badge-neutral mono">0</span>
+        <span class="portal-nav-left"><svg class="portal-nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg><span>Shared Links</span></span>
+        <span id="nav-share-count" class="badge badge-neutral mono">0</span>
       </button>
 
       <div class="portal-nav-label">Settings</div>
       <button class="portal-nav-btn" data-pane="pricing" type="button">
-        <span>Plan &amp; Subscription</span>
+        <span class="portal-nav-left"><svg class="portal-nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="2"/><line x1="2" y1="10" x2="22" y2="10"/></svg><span>Plan &amp; Billing</span></span>
       </button>
       <button class="portal-nav-btn" data-pane="bootstrap" type="button">
-        <span>Self-Host Setup</span>
+        <span class="portal-nav-left"><svg class="portal-nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="7" rx="1.5"/><rect x="2" y="14" width="20" height="7" rx="1.5"/><line x1="6" y1="6.5" x2="6.01" y2="6.5"/><line x1="6" y1="17.5" x2="6.01" y2="17.5"/></svg><span>Self-Host Setup</span></span>
       </button>
 
-      <div class="portal-sidebar-note">
-        <div style="color:var(--qb-emerald);font-weight:600;margin-bottom:3px;">End-to-End Encrypted</div>
-        Your database passwords and keys stay encrypted on your devices.
+      <div class="portal-sidebar-footer">
+        <div class="portal-e2ee-card">
+          <div class="portal-e2ee-head">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+            <span>Suite <code>qb1</code> E2EE</span>
+          </div>
+          Database passwords &amp; SSH keys stay encrypted client-side on your devices.
+        </div>
+        <div class="portal-sidebar-links">
+          <a href="index.html">qrybase.dev ↗</a>
+          <a href="docs.html">Docs ↗</a>
+          <a href="donate.html">Donate ♥</a>
+        </div>
       </div>
     </aside>
 
@@ -96,13 +138,28 @@
     <main class="portal-main">
       <div id="portal-banner" class="alert-banner" style="display:none;"></div>
 
+      <!-- PRE-PAINT OAUTH / SESSION LOADER (shown only while completing OAuth callback) -->
+      <section id="portal-boot-loader" class="auth-card" aria-live="polite">
+        <div class="boot-spinner" aria-hidden="true"></div>
+        <h2 style="margin:0;font-size:17px;color:var(--qb-text-strong);">Completing sign-in…</h2>
+        <p class="auth-sub" style="margin:0;">Verifying your encrypted session with QryBase Cloud.</p>
+      </section>
+
       <!-- CLEAN SIGN-IN GATE (Only thing visible before signing in) -->
       <section id="portal-signin-card" class="auth-card">
+        <div class="auth-brand-badge" aria-hidden="true">
+          <svg width="24" height="24" viewBox="0 0 64 64" fill="none">
+            <path d="M32 8L54 20.5L32 33L10 20.5Z" stroke="currentColor" stroke-width="4.5" stroke-linejoin="round"/>
+            <path d="M10 31.5L32 44L44.5 36.8" stroke="currentColor" stroke-width="4.5" stroke-linecap="round"/>
+            <path d="M10 42.5L32 55L40.5 50.2" stroke="currentColor" stroke-width="4.5" stroke-linecap="round"/>
+            <path d="M38 39L55 51" stroke="#22C55E" stroke-width="5.2" stroke-linecap="round"/>
+          </svg>
+        </div>
         <div id="signin-plan-note" class="badge" style="display:none;margin-bottom:12px;"></div>
         <h1>Sign in to QryBase</h1>
         <p class="auth-sub">Sync connections across your devices and collaborate with your team.</p>
 
-        <div id="portal-google-wrap" class="auth-social-wrap" style="display:none;">
+        <div id="portal-google-wrap" class="auth-social-wrap">
           <button id="btn-google-signin" class="btn btn-google" type="button">
             <svg width="17" height="17" viewBox="0 0 24 24" aria-hidden="true">
               <path fill="#4285F4" d="M23.49 12.27c0-.79-.07-1.54-.2-2.27H12v4.3h6.44a5.5 5.5 0 0 1-2.39 3.61v3h3.87c2.26-2.08 3.57-5.15 3.57-8.64z"/>
@@ -149,38 +206,115 @@
       <div class="portal-authed-only">
         <!-- PANE 1: OVERVIEW -->
         <section id="pane-overview" class="portal-pane active">
-          <div class="grid" style="margin-bottom:18px;">
-            <div class="card">
-              <div class="wb-field-label mono">ACCOUNT</div>
-              <h3 id="ov-email" style="margin:4px 0;">—</h3>
-              <p id="ov-account-id" class="mono" style="font-size:11.5px;"></p>
+          <div class="portal-hero-banner">
+            <div class="portal-hero-left">
+              <span id="portal-hero-avatar" class="portal-avatar portal-avatar-lg">Q</span>
+              <div style="min-width:0;">
+                <div class="portal-hero-eyebrow"><span class="portal-live-dot" aria-hidden="true"></span><span>QryBase Account Workspace</span></div>
+                <h1 id="ov-email" class="portal-hero-title">—</h1>
+                <div class="portal-hero-meta">
+                  <button id="btn-copy-account-id" class="portal-copy-chip" type="button" title="Copy Account ID">
+                    <span id="ov-account-id">—</span>
+                    <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                  </button>
+                  <span id="ov-profile" class="badge badge-neutral mono">—</span>
+                  <span id="ov-policies">Sync &amp; sharing policies</span>
+                </div>
+              </div>
             </div>
-            <div class="card">
-              <div class="wb-field-label mono">SERVER</div>
-              <h3 id="ov-profile" class="mono" style="margin:4px 0;">—</h3>
-              <p id="ov-policies" style="font-size:12px;">Sync &amp; sharing policies</p>
-            </div>
-            <div class="card">
-              <div class="wb-field-label mono">SECURITY</div>
-              <h3 id="ov-jwks-count" class="mono" style="margin:4px 0;">—</h3>
-              <p id="ov-jwks-kid" class="mono" style="font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;"></p>
+            <div class="portal-hero-actions">
+              <button id="ov-copy-token-btn" class="btn btn-sm btn-primary" type="button">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>
+                <span>Copy Desktop Token</span>
+              </button>
+              <button class="btn btn-sm" type="button" data-jump-pane="teams">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+                <span>New Org</span>
+              </button>
+              <button id="btn-reload-all" class="btn btn-sm" type="button">Refresh</button>
             </div>
           </div>
 
-          <div class="card">
-            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;flex-wrap:wrap;gap:8px;">
-              <div>
-                <h3 style="margin:0;">Included Features</h3>
-                <p style="font-size:12.5px;">Features unlocked on your account.</p>
+          <!-- 4-Card KPI Strip -->
+          <div class="portal-kpi-grid">
+            <button class="portal-kpi-card" type="button" data-jump-pane="devices">
+              <div class="portal-kpi-top">
+                <span class="portal-kpi-label">Devices</span>
+                <span class="portal-tile-icon sm blue"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><line x1="2" y1="20" x2="22" y2="20"/></svg></span>
               </div>
-              <button id="btn-reload-all" class="btn btn-sm" type="button">Refresh</button>
+              <div id="kpi-devices" class="portal-kpi-value mono">0</div>
+              <div class="portal-kpi-foot">Linked native clients →</div>
+            </button>
+            <button class="portal-kpi-card" type="button" data-jump-pane="sync">
+              <div class="portal-kpi-top">
+                <span class="portal-kpi-label">Sync Vaults</span>
+                <span class="portal-tile-icon sm emerald"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg></span>
+              </div>
+              <div id="kpi-scopes" class="portal-kpi-value mono">0</div>
+              <div class="portal-kpi-foot">Suite qb1 zero-knowledge →</div>
+            </button>
+            <button class="portal-kpi-card" type="button" data-jump-pane="teams">
+              <div class="portal-kpi-top">
+                <span class="portal-kpi-label">Orgs &amp; Teams</span>
+                <span class="portal-tile-icon sm violet"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg></span>
+              </div>
+              <div id="kpi-teams" class="portal-kpi-value mono">0</div>
+              <div id="kpi-teams-sub" class="portal-kpi-foot">Shared team vaults →</div>
+            </button>
+            <button class="portal-kpi-card" type="button" data-jump-pane="bootstrap">
+              <div class="portal-kpi-top">
+                <span class="portal-kpi-label">Signing Keys</span>
+                <span class="portal-tile-icon sm amber"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6"/><path d="m15.5 7.5 3 3L22 7l-3-3"/></svg></span>
+              </div>
+              <div id="ov-jwks-count" class="portal-kpi-value mono" style="font-size:18px;">—</div>
+              <div id="ov-jwks-kid" class="portal-kpi-foot mono">Ed25519 JWKS</div>
+            </button>
+          </div>
+
+          <div class="card">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;flex-wrap:wrap;gap:8px;">
+              <div>
+                <h3 style="margin:0;font-size:15.5px;">Account Capabilities &amp; Modules</h3>
+                <p style="margin:3px 0 0;font-size:12.5px;color:var(--qb-muted);">Features unlocked across your QryBase desktop, CLI, and cloud workspace.</p>
+              </div>
+              <button class="btn btn-sm" type="button" data-jump-pane="pricing">Manage Plan →</button>
             </div>
-            <div id="ov-features" class="feature-grid"></div>
+            <div id="ov-features" class="portal-feature-grid"></div>
+
+            <div class="portal-quickstart-grid">
+              <div class="portal-qs-step">
+                <span class="portal-qs-num">01 · DESKTOP</span>
+                <span class="portal-qs-title">Install Native Client</span>
+                <span class="portal-qs-desc">Native macOS, Linux GTK 4, and Windows WinUI 3 builds with zero Electron bloat.</span>
+                <a class="btn btn-sm" href="index.html#downloads" style="align-self:flex-start;">Download App ↗</a>
+              </div>
+              <div class="portal-qs-step">
+                <span class="portal-qs-num">02 · PAIR</span>
+                <span class="portal-qs-title">Link Your Vaults</span>
+                <span class="portal-qs-desc">Copy your session token and paste it in Account → Orgs &amp; Sync inside QryBase.</span>
+                <button class="btn btn-sm" type="button" data-jump-pane="sync" style="align-self:flex-start;">Open Sync Vaults →</button>
+              </div>
+              <div class="portal-qs-step">
+                <span class="portal-qs-num">03 · COLLABORATE</span>
+                <span class="portal-qs-title">Invite Your Team</span>
+                <span class="portal-qs-desc">Create an Organization and invite engineers with Admin, Editor, or Viewer roles.</span>
+                <button class="btn btn-sm" type="button" data-jump-pane="teams" style="align-self:flex-start;">Orgs &amp; Teams →</button>
+              </div>
+            </div>
           </div>
         </section>
 
         <!-- PANE 2: DEVICES -->
         <section id="pane-devices" class="portal-pane">
+          <div class="portal-pane-header">
+            <div class="portal-pane-title-wrap">
+              <span class="portal-tile-icon blue"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><line x1="2" y1="20" x2="22" y2="20"/></svg></span>
+              <div>
+                <h2 class="portal-pane-title">Connected Devices</h2>
+                <p class="portal-pane-sub">Register, inspect, or revoke native QryBase devices linked to your encrypted sync account.</p>
+              </div>
+            </div>
+          </div>
           <div class="card" style="margin-bottom:16px;">
             <h3 style="margin-bottom:10px;">Add Device</h3>
             <form id="register-device-form" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
@@ -219,6 +353,15 @@
 
         <!-- PANE 3: SYNC -->
         <section id="pane-sync" class="portal-pane">
+          <div class="portal-pane-header">
+            <div class="portal-pane-title-wrap">
+              <span class="portal-tile-icon emerald"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg></span>
+              <div>
+                <h2 class="portal-pane-title">Encrypted Sync Vaults</h2>
+                <p class="portal-pane-sub">Zero-knowledge Suite <code>qb1</code> personal, organization, and team sync scopes.</p>
+              </div>
+            </div>
+          </div>
           <div class="card" style="margin-bottom:16px;">
             <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
               <div>
@@ -243,6 +386,15 @@
 
         <!-- PANE 4: ORGANIZATIONS & TEAMS -->
         <section id="pane-teams" class="portal-pane">
+          <div class="portal-pane-header">
+            <div class="portal-pane-title-wrap">
+              <span class="portal-tile-icon violet"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg></span>
+              <div>
+                <h2 class="portal-pane-title">Organizations &amp; Teams</h2>
+                <p class="portal-pane-sub">Create shared workspaces, invite collaborators, and manage role-based E2EE vault access.</p>
+              </div>
+            </div>
+          </div>
           <div id="incoming-invites-card" class="card" style="display:none;margin-bottom:16px;border-color:rgba(34,197,94,0.45);">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
               <h3 style="margin:0;">Pending Invitations for You</h3>
@@ -397,6 +549,15 @@
 
         <!-- PANE 5: SHARED LINKS -->
         <section id="pane-shares" class="portal-pane">
+          <div class="portal-pane-header">
+            <div class="portal-pane-title-wrap">
+              <span class="portal-tile-icon blue"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg></span>
+              <div>
+                <h2 class="portal-pane-title">Shared Query Links</h2>
+                <p class="portal-pane-sub">Publish password-protected, expiring read-only SQL snapshots on share.qrybase.dev.</p>
+              </div>
+            </div>
+          </div>
           <div class="card" style="margin-bottom:16px;">
             <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
               <h3 style="margin:0;">Create Shared Query Link</h3>
@@ -443,6 +604,15 @@
 
         <!-- PANE 6: SELF-HOST SETUP -->
         <section id="pane-bootstrap" class="portal-pane">
+          <div class="portal-pane-header">
+            <div class="portal-pane-title-wrap">
+              <span class="portal-tile-icon amber"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="7" rx="1.5"/><rect x="2" y="14" width="20" height="7" rx="1.5"/><line x1="6" y1="6.5" x2="6.01" y2="6.5"/><line x1="6" y1="17.5" x2="6.01" y2="17.5"/></svg></span>
+              <div>
+                <h2 class="portal-pane-title">Self-Host Setup &amp; Discovery</h2>
+                <p class="portal-pane-sub">Claim ownership of an air-gapped <code>qrybase-cloud</code> server and inspect OIDC discovery metadata.</p>
+              </div>
+            </div>
+          </div>
           <div class="card" style="margin-bottom:16px;">
             <h3 style="margin-bottom:6px;">Claim Self-Hosted Server Ownership</h3>
             <p style="margin-bottom:12px;">Enter the one-time setup code from your self-hosted server to become admin.</p>
@@ -462,6 +632,15 @@
 
         <!-- PANE 7: PLAN & SUBSCRIPTION -->
         <section id="pane-pricing" class="portal-pane">
+          <div class="portal-pane-header">
+            <div class="portal-pane-title-wrap">
+              <span class="portal-tile-icon emerald"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="2"/><line x1="2" y1="10" x2="22" y2="10"/></svg></span>
+              <div>
+                <h2 class="portal-pane-title">Plan &amp; Swipe Billing</h2>
+                <p class="portal-pane-sub">Manage your QryBase Cloud plan, USD/MVR Swipe payments, and invoice history.</p>
+              </div>
+            </div>
+          </div>
           <div class="card" style="margin-bottom:16px;">
             <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px;">
               <div>
@@ -589,7 +768,19 @@
     </main>
   </div>
 
-  <script src="/site.js?v=19"></script>
-  <script src="/portal.js?v=14"></script>
+  <!-- Portal Command Palette Modal (Cmd+K / Ctrl+K) -->
+  <div id="portal-cmdk" class="portal-cmdk-backdrop" role="dialog" aria-modal="true" aria-label="Portal Quick Jump">
+    <div class="portal-cmdk-dialog">
+      <div class="portal-cmdk-head">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+        <input id="portal-cmdk-input" class="portal-cmdk-input" type="text" placeholder="Jump to section or run action…" autocomplete="off">
+        <span class="badge badge-neutral mono" style="font-size:10px;">ESC</span>
+      </div>
+      <div id="portal-cmdk-list" class="portal-cmdk-list"></div>
+    </div>
+  </div>
+
+  <script src="/site.js?v=20"></script>
+  <script src="/portal.js?v=16"></script>
 </body>
 </html>

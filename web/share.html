@@ -5,10 +5,11 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="referrer" content="no-referrer">
   <title>Shared Query — QryBase</title>
+  <script src="/boot.js?v=1"></script>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Manrope:wght@500;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/styles.css?v=21">
+  <link rel="stylesheet" href="/styles.css?v=22">
 </head>
 <body>
   <header class="topbar">
@@ -49,6 +50,12 @@
   </header>
 
   <main class="container">
+    <section id="share-boot-loader" class="auth-card share-gate" aria-live="polite">
+      <div class="boot-spinner" aria-hidden="true"></div>
+      <h2 style="margin:0;font-size:17px;color:var(--qb-text-strong);">Loading shared query…</h2>
+      <p class="auth-sub" style="margin:0;">Fetching read-only SQL snapshot from QryBase.</p>
+    </section>
+
     <form id="share-form" class="auth-card share-gate">
       <h1>Open a shared query</h1>
       <p class="auth-sub">Paste a QryBase share link or code to view the read-only SQL and results.</p>
@@ -97,7 +104,7 @@
     </section>
   </main>
 
-  <script src="/site.js?v=19"></script>
-  <script src="/share.js?v=10"></script>
+  <script src="/site.js?v=20"></script>
+  <script src="/share.js?v=11"></script>
 </body>
 </html>
