@@ -27,8 +27,11 @@ import (
 	"github.com/pixelhaven/qrybase/cloud/internal/entitlements"
 	"github.com/pixelhaven/qrybase/cloud/internal/googleauth"
 	"github.com/pixelhaven/qrybase/cloud/internal/identity"
+	"github.com/pixelhaven/qrybase/cloud/internal/mailer"
+	"github.com/pixelhaven/qrybase/cloud/internal/mfa"
 	"github.com/pixelhaven/qrybase/cloud/internal/oauth"
 	"github.com/pixelhaven/qrybase/cloud/internal/orgs"
+	"github.com/pixelhaven/qrybase/cloud/internal/passkey"
 	"github.com/pixelhaven/qrybase/cloud/internal/shares"
 	qbsync "github.com/pixelhaven/qrybase/cloud/internal/sync"
 	"github.com/pixelhaven/qrybase/cloud/internal/teams"
@@ -57,6 +60,9 @@ type Server struct {
 	updates      *updates.Service
 	freeAI       *ai.Service
 	googleAuth   *googleauth.Client
+	mailer       *mailer.Service
+	mfa          *mfa.Service
+	passkeys     *passkey.Service
 	limiter      *RateLimiter
 }
 
@@ -106,6 +112,36 @@ func NewServer(cfg config.Config, pool *pgxpool.Pool, logger *slog.Logger) (*Ser
 	updateSvc := updates.New(cfg)
 	freeAISvc := ai.New(cfg)
 	googleSvc := googleauth.New(cfg)
+	portalURL := strings.TrimRight(cfg.PublicAccountOrigin, "/") + "/portal"
+	if cfg.Profile == config.ProfileSaas {
+		portalURL = "https://account.qrybase.dev/"
+	}
+	mailSvc := mailer.New(mailer.Config{
+		Driver:            cfg.MailDriver,
+		FromAddress:       cfg.MailFromAddress,
+		FromName:          cfg.MailFromName,
+		BrandName:         "QryBase",
+		PortalURL:         portalURL,
+		GmailClientID:     cfg.GmailAPIClientID,
+		GmailClientSecret: cfg.GmailAPIClientSecret,
+		GmailRefreshToken: cfg.GmailAPIRefreshToken,
+		GmailTokenURL:     cfg.GmailAPITokenURL,
+		GmailSendURL:      cfg.GmailAPISendURL,
+		SMTPHost:          cfg.SMTPHost,
+		SMTPPort:          cfg.SMTPPort,
+		SMTPUsername:      cfg.SMTPUsername,
+		SMTPPassword:      cfg.SMTPPassword,
+		SMTPTLS:           cfg.SMTPTLS,
+	})
+	mfaSvc, err := mfa.New(pool, "QryBase", cfg.SigningPrivateKey.Seed())
+	if err != nil {
+		return nil, err
+	}
+	passkeySvc := passkey.New(pool, passkey.Config{
+		RPID:           cfg.WebAuthnRPID,
+		RPName:         cfg.WebAuthnRPName,
+		AllowedOrigins: cfg.WebAuthnAllowedOrigins(),
+	})
 
 	return &Server{
 		cfg:          cfg,
@@ -127,6 +163,9 @@ func NewServer(cfg config.Config, pool *pgxpool.Pool, logger *slog.Logger) (*Ser
 		updates:      updateSvc,
 		freeAI:       freeAISvc,
 		googleAuth:   googleSvc,
+		mailer:       mailSvc,
+		mfa:          mfaSvc,
+		passkeys:     passkeySvc,
 		limiter:      NewRateLimiter(cfg.RateLimitPerMinute, time.Minute),
 	}, nil
 }
@@ -197,11 +236,29 @@ func (s *Server) Handler() http.Handler {
 	// Rate-limited daily free Cloudflare Workers AI completion relay (disabled unless configured).
 	mux.HandleFunc("GET /v2/ai/free-status", s.handleGetFreeAIStatus)
 	mux.HandleFunc("POST /v2/ai/free-complete", s.handlePostFreeAIComplete)
-	// Interactive Argon2id OAuth 2.0 PKCE login / account creation & Google OIDC sign-in.
+	// Interactive Argon2id OAuth 2.0 PKCE login / account creation, Magic Link, Passkeys, TOTP MFA, Email OTP & Google OIDC sign-in.
 	mux.HandleFunc("POST /oauth/authorize", s.handleOAuthAuthorizeSubmit)
+	mux.HandleFunc("GET /oauth/magic/verify", s.handleOAuthMagicVerifyGet)
+	mux.HandleFunc("POST /oauth/magic/verify", s.handleOAuthMagicVerifyPost)
+	mux.HandleFunc("GET /oauth/mfa", s.handleOAuthMFAGet)
+	mux.HandleFunc("POST /oauth/mfa", s.handleOAuthMFAPost)
+	mux.HandleFunc("POST /oauth/passkey/begin", s.handleOAuthPasskeyBegin)
+	mux.HandleFunc("POST /oauth/passkey/finish", s.handleOAuthPasskeyFinish)
 	mux.HandleFunc("GET /v2/auth/providers", s.handleGetAuthProviders)
+	mux.HandleFunc("POST /v2/auth/email-verification/resend", s.handleResendEmailVerification)
+	mux.HandleFunc("POST /v2/auth/email-verification/verify", s.handleVerifyEmailOTP)
 	mux.HandleFunc("GET /oauth/google/start", s.handleGoogleOAuthStart)
 	mux.HandleFunc("GET /oauth/google/callback", s.handleGoogleOAuthCallback)
+
+	// Account Security: TOTP MFA + Recovery Codes + WebAuthn Passkeys.
+	mux.HandleFunc("GET /v2/account/security", s.handleGetAccountSecurity)
+	mux.HandleFunc("POST /v2/account/mfa/totp/setup", s.handleMFATOTPSetup)
+	mux.HandleFunc("POST /v2/account/mfa/totp/confirm", s.handleMFATOTPConfirm)
+	mux.HandleFunc("POST /v2/account/mfa/totp/disable", s.handleMFATOTPDisable)
+	mux.HandleFunc("POST /v2/account/mfa/recovery-codes/regenerate", s.handleMFARegenerateRecoveryCodes)
+	mux.HandleFunc("POST /v2/account/passkeys/begin", s.handlePasskeyRegisterBegin)
+	mux.HandleFunc("POST /v2/account/passkeys/finish", s.handlePasskeyRegisterFinish)
+	mux.HandleFunc("DELETE /v2/account/passkeys/{passkeyId}", s.handlePasskeyDelete)
 
 	// Organizations, nested org teams & unified incoming org/team invitation workflows.
 	mux.HandleFunc("GET /v2/orgs", s.handleListOrganizations)
@@ -451,8 +508,10 @@ func (s *Server) OauthAuthorize(w http.ResponseWriter, r *http.Request, params a
 	}
 
 	mode := strings.TrimSpace(r.URL.Query().Get("mode"))
-	if mode != "signup" {
-		mode = "signin"
+	switch mode {
+	case "signin", "signup", "magic", "otp", "forgot":
+	default:
+		mode = ""
 	}
 	s.renderOAuthLoginPage(w, r, oauthLoginPageData{
 		Mode:                mode,
@@ -1045,6 +1104,15 @@ func (s *Server) CreateTeamInvitation(w http.ResponseWriter, r *http.Request, te
 		writeTeamError(w, err)
 		return
 	}
+	teamName := "a QryBase team"
+	if det, dErr := s.teams.GetDetail(r.Context(), p.AccountID, teamId); dErr == nil && det.Team.Name != "" {
+		teamName = det.Team.Name
+	}
+	inviterName := ""
+	if caller, cErr := s.identity.GetByID(r.Context(), p.AccountID); cErr == nil {
+		inviterName = caller.DisplayName
+	}
+	s.dispatchInvitationEmailAsync(string(inv.Email), teamName, inviterName, string(inv.Role))
 	WriteJSON(w, http.StatusCreated, inv)
 }
 
@@ -1070,6 +1138,15 @@ func (s *Server) ResendTeamInvitation(w http.ResponseWriter, r *http.Request, te
 		writeTeamError(w, err)
 		return
 	}
+	teamName := "a QryBase team"
+	if det, dErr := s.teams.GetDetail(r.Context(), p.AccountID, teamId); dErr == nil && det.Team.Name != "" {
+		teamName = det.Team.Name
+	}
+	inviterName := ""
+	if caller, cErr := s.identity.GetByID(r.Context(), p.AccountID); cErr == nil {
+		inviterName = caller.DisplayName
+	}
+	s.dispatchInvitationEmailAsync(string(inv.Email), teamName, inviterName, string(inv.Role))
 	WriteJSON(w, http.StatusOK, inv)
 }
 

@@ -123,6 +123,8 @@ func runServe(logger *slog.Logger) error {
 			"listen_addr", cfg.ListenAddr,
 			"public_api_origin", cfg.PublicAPIOrigin,
 			"billing_enabled", cfg.BillingEnabled(),
+			"mail_driver", cfg.MailDriver,
+			"mail_from", cfg.MailFromAddress,
 		)
 		if listenErr := httpServer.ListenAndServe(); listenErr != nil && !errors.Is(listenErr, http.ErrServerClosed) {
 			errCh <- listenErr

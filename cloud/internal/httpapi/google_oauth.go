@@ -14,21 +14,33 @@ import (
 	qbcrypto "github.com/pixelhaven/qrybase/cloud/internal/crypto"
 	"github.com/pixelhaven/qrybase/cloud/internal/googleauth"
 	"github.com/pixelhaven/qrybase/cloud/internal/identity"
-	"github.com/pixelhaven/qrybase/cloud/internal/oauth"
 )
 
 const googleTxCookieName = "qb_google_tx"
 
 type authProvidersResponse struct {
-	Password bool `json:"password"`
-	Google   bool `json:"google"`
+	Password       bool   `json:"password"`
+	MagicLink      bool   `json:"magic_link"`
+	Passkey        bool   `json:"passkey"`
+	MFASupported   bool   `json:"mfa_supported"`
+	Google         bool   `json:"google"`
+	EmailOTP       bool   `json:"email_otp"`
+	MailEnabled    bool   `json:"mail_enabled"`
+	EmailLoginMode string `json:"email_login_mode"`
 }
 
-func (s *Server) handleGetAuthProviders(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) handleGetAuthProviders(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
+	mailOn, pwOn, magicOn, loginMode := s.effectiveEmailLoginCapabilities(r)
 	WriteJSON(w, http.StatusOK, authProvidersResponse{
-		Password: true,
-		Google:   s.googleAuth != nil,
+		Password:       pwOn,
+		MagicLink:      magicOn,
+		Passkey:        true,
+		MFASupported:   true,
+		Google:         s.googleAuth != nil,
+		EmailOTP:       mailOn,
+		MailEnabled:    mailOn,
+		EmailLoginMode: loginMode,
 	})
 }
 
@@ -286,24 +298,11 @@ func (s *Server) handleGoogleOAuthCallback(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	_, redirectURL, err := s.oauth.IssueAuthorizationCode(
-		r.Context(),
-		acc.ID,
-		txRow.ClientID,
-		txRow.RedirectURI,
-		txRow.Scope,
-		txRow.ClientState,
-		txRow.CodeChallenge,
-		time.Now().UTC(),
-	)
-	if err != nil {
-		if errors.Is(err, oauth.ErrInvalidRedirectURI) || errors.Is(err, oauth.ErrInvalidRequest) {
-			WriteProblem(w, http.StatusBadRequest, "invalid_request", "Bad Request", err.Error())
-			return
-		}
-		WriteProblem(w, http.StatusInternalServerError, "internal_error", "Internal Server Error", "failed to issue authorization code")
-		return
-	}
-
-	http.Redirect(w, r, redirectURL, http.StatusFound)
+	s.completeOAuthLoginOrMFA(w, r, acc, oauthFlowParams{
+		ClientID:      txRow.ClientID,
+		RedirectURI:   txRow.RedirectURI,
+		Scope:         txRow.Scope,
+		State:         txRow.ClientState,
+		CodeChallenge: txRow.CodeChallenge,
+	}, false)
 }

@@ -111,6 +111,9 @@
       </button>
 
       <div class="nav-section-label">Settings</div>
+      <button class="portal-nav-btn" data-pane="security" type="button">
+        <span class="nav-btn-left"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg><span>Security</span></span>
+      </button>
       <button class="portal-nav-btn" data-pane="pricing" type="button">
         <span class="nav-btn-left"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="2"/><line x1="2" y1="10" x2="22" y2="10"/></svg><span>Billing</span></span>
       </button>
@@ -433,6 +436,103 @@
           </div>
         </section>
 
+        <!-- PANE 6B: ACCOUNT SECURITY (PASSKEYS & TOTP MFA) -->
+        <section id="pane-security" class="portal-pane">
+          <div class="page-header">
+            <div>
+              <h1>Security</h1>
+              <p class="page-sub">Protect your QryBase account with phishing-resistant passkeys and authenticator app MFA.</p>
+            </div>
+            <div class="page-actions">
+              <button id="btn-sec-refresh" class="btn btn-sm" type="button">Refresh</button>
+            </div>
+          </div>
+
+          <div class="section-block">
+            <div class="section-head">
+              <div>
+                <h2>Passkeys (WebAuthn / FIDO2)</h2>
+                <p class="section-desc">Sign in passwordlessly with Touch ID, Face ID, Windows Hello, iCloud Keychain, or hardware security keys.</p>
+              </div>
+              <span id="sec-rpid-pill" class="pill mono">qrybase.dev</span>
+            </div>
+            <div class="list-surface" style="padding:18px;margin-bottom:12px;">
+              <form id="passkey-register-form" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
+                <input id="passkey-name-input" class="input" style="flex:1;min-width:220px;" placeholder="Passkey name (e.g. MacBook Pro Touch ID, YubiKey 5)" maxlength="80">
+                <button id="btn-register-passkey" class="btn btn-primary" type="submit">Register passkey</button>
+              </form>
+            </div>
+            <div class="table-surface">
+              <table class="p-table">
+                <thead><tr><th>Passkey</th><th>Created</th><th>Last used</th><th class="cell-actions">Action</th></tr></thead>
+                <tbody id="sec-passkeys-tbody"><tr><td colspan="4" class="cell-muted" style="text-align:center;padding:24px;">Loading passkeys…</td></tr></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="section-block">
+            <div class="section-head">
+              <div>
+                <h2>Two-Factor Authentication (TOTP MFA)</h2>
+                <p class="section-desc">Require a 6-digit authenticator code (1Password, Apple Passwords, Authy, Google Authenticator) on password, magic-link, or Google sign-in.</p>
+              </div>
+              <span id="sec-mfa-pill" class="pill mono">OFF</span>
+            </div>
+            <div class="list-surface" style="padding:20px;">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
+                <div>
+                  <div class="list-row-title" id="sec-mfa-title">Authenticator app not enabled</div>
+                  <div class="list-row-sub" id="sec-mfa-sub">Add TOTP 2FA and store 10 single-use recovery codes for emergency access.</div>
+                </div>
+                <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                  <button id="btn-mfa-begin" class="btn btn-primary" type="button">Set up authenticator</button>
+                  <button id="btn-mfa-regen" class="btn btn-sm is-hidden" type="button">Regenerate recovery codes</button>
+                  <button id="btn-mfa-disable" class="btn btn-sm btn-danger is-hidden" type="button">Disable MFA</button>
+                </div>
+              </div>
+
+              <div id="sec-mfa-setup-box" class="is-hidden" style="margin-top:18px;padding-top:18px;border-top:1px solid var(--p-border);">
+                <div class="field">
+                  <label>1. Add this secret key to your authenticator app</label>
+                  <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                    <code id="sec-mfa-secret" class="code-box mono" style="flex:1;padding:10px 12px;margin:0;font-size:14px;letter-spacing:0.12em;"></code>
+                    <button id="btn-copy-mfa-secret" class="btn btn-sm" type="button">Copy secret</button>
+                    <button id="btn-copy-mfa-uri" class="btn btn-sm" type="button">Copy otpauth URI</button>
+                  </div>
+                  <span class="field-hint">Issuer: QryBase · SHA-1 · 6 digits · 30 seconds</span>
+                </div>
+                <form id="mfa-confirm-form" style="display:flex;gap:10px;align-items:flex-end;flex-wrap:wrap;">
+                  <div class="field" style="margin:0;width:220px;">
+                    <label for="sec-mfa-confirm-code">2. Enter 6-digit code to verify</label>
+                    <input id="sec-mfa-confirm-code" class="input mono" placeholder="000000" maxlength="8" autocomplete="one-time-code" required>
+                  </div>
+                  <button class="btn btn-primary" type="submit">Verify &amp; enable MFA</button>
+                  <button id="btn-mfa-cancel-setup" class="btn" type="button">Cancel</button>
+                </form>
+              </div>
+
+              <div id="sec-mfa-action-box" class="is-hidden" style="margin-top:18px;padding-top:18px;border-top:1px solid var(--p-border);">
+                <form id="mfa-action-form" style="display:flex;gap:10px;align-items:flex-end;flex-wrap:wrap;">
+                  <div class="field" style="margin:0;width:240px;">
+                    <label id="sec-mfa-action-label" for="sec-mfa-action-code">Enter 6-digit authenticator code</label>
+                    <input id="sec-mfa-action-code" class="input mono" placeholder="000000" maxlength="16" required>
+                  </div>
+                  <button id="btn-mfa-action-submit" class="btn btn-primary" type="submit">Confirm</button>
+                  <button id="btn-mfa-action-cancel" class="btn" type="button">Cancel</button>
+                </form>
+              </div>
+
+              <div id="sec-recovery-codes-box" class="is-hidden" style="margin-top:18px;padding-top:18px;border-top:1px solid var(--p-border);">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:8px;flex-wrap:wrap;">
+                  <strong style="color:var(--p-accent);">Save your single-use recovery codes now (shown once)</strong>
+                  <button id="btn-copy-recovery-codes" class="btn btn-sm btn-primary" type="button">Copy all codes</button>
+                </div>
+                <pre id="sec-recovery-codes-pre" class="code-box mono" style="margin:0;"></pre>
+              </div>
+            </div>
+          </div>
+        </section>
+
         <!-- PANE 7: BILLING -->
         <section id="pane-pricing" class="portal-pane">
           <div class="page-header">
@@ -641,10 +741,26 @@
                   <div class="list-row-sub mono" id="sa-effective-domains">Any email domain (unrestricted)</div>
                 </div>
               </div>
+              <div class="list-row">
+                <div>
+                  <div class="list-row-title">Outbound Email &amp; Mail Login Mode</div>
+                  <div class="list-row-sub mono" id="sa-mail-status">Checking…</div>
+                </div>
+                <span id="sa-mail-pill" class="pill mono">OFF</span>
+              </div>
             </div>
 
             <div class="list-surface" style="padding:20px;">
               <form id="sa-access-form">
+                <div class="field">
+                  <label for="sa-email-login-mode-select">Email authentication mode</label>
+                  <select id="sa-email-login-mode-select" class="select">
+                    <option value="password">Password only (works completely air-gapped)</option>
+                    <option value="magic_link">Magic link only (passwordless — requires outbound email)</option>
+                    <option value="both">Password + Magic link (requires outbound email)</option>
+                  </select>
+                  <span id="sa-mail-mode-hint" class="field-hint">Outbound email (SMTP or Gmail API) must be configured on the server before enabling Magic Link logins.</span>
+                </div>
                 <div class="field">
                   <label for="sa-emails-input">Additional superadmin emails</label>
                   <input id="sa-emails-input" class="input mono" placeholder="ops@company.com, admin@company.com">
@@ -979,6 +1095,6 @@
     </div>
   </div>
 
-  <script src="/portal.js?v=18"></script>
+  <script src="/portal.js?v=19"></script>
 </body>
 </html>

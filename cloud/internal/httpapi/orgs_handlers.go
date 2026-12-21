@@ -103,6 +103,15 @@ func (s *Server) handleCreateOrgInvitation(w http.ResponseWriter, r *http.Reques
 		writeOrgError(w, err)
 		return
 	}
+	orgName := "a QryBase organization"
+	if det, dErr := s.orgs.GetDetail(r.Context(), p.AccountID, orgID); dErr == nil && det.Organization.Name != "" {
+		orgName = det.Organization.Name
+	}
+	inviterName := ""
+	if caller, cErr := s.identity.GetByID(r.Context(), p.AccountID); cErr == nil {
+		inviterName = caller.DisplayName
+	}
+	s.dispatchInvitationEmailAsync(inv.Email, orgName, inviterName, inv.Role)
 	WriteJSON(w, http.StatusCreated, inv)
 }
 

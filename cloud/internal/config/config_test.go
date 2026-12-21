@@ -120,6 +120,28 @@ func TestConfigValidation(t *testing.T) {
 		}
 	}
 
+	// AUTH_EMAIL_LOGIN_MODE=magic_link or both MUST fail fast if outbound email is not configured.
+	for _, mode := range []string{"magic_link", "both"} {
+		m := map[string]string{}
+		for k, v := range base {
+			m[k] = v
+		}
+		m["AUTH_EMAIL_LOGIN_MODE"] = mode
+		if _, err := config.Load(lookup(m)); err == nil {
+			t.Fatalf("expected fail-fast error when AUTH_EMAIL_LOGIN_MODE=%q without mail config", mode)
+		}
+		m["MAIL_DRIVER"] = "smtp"
+		m["MAIL_FROM_ADDRESS"] = "auth@acme.internal"
+		m["SMTP_HOST"] = "smtp.acme.internal"
+		loadedCfg, err := config.Load(lookup(m))
+		if err != nil {
+			t.Fatalf("expected AUTH_EMAIL_LOGIN_MODE=%q to succeed once SMTP is configured: %v", mode, err)
+		}
+		if loadedCfg.AuthEmailLoginMode != mode || !loadedCfg.MailConfigured() {
+			t.Fatalf("unexpected mail login config: mode=%q mail=%v", loadedCfg.AuthEmailLoginMode, loadedCfg.MailConfigured())
+		}
+	}
+
 	// Google OAuth must be disabled by default and fail fast if only one of ID/Secret is set.
 	if cfg.GoogleOAuthEnabled() {
 		t.Fatal("expected Google OAuth disabled by default")

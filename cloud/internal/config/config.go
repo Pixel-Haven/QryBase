@@ -98,6 +98,30 @@ type Config struct {
 	SuperadminEmails     []string
 	SuperadminDomains    []string
 	AllowedSignupDomains []string
+
+	// Transactional outbound email (Gmail API HTTPS or SMTP). Strictly disabled when unconfigured
+	// so air-gapped PROFILE=selfhosted deployments make zero outbound calls.
+	MailDriver           string
+	MailFromAddress      string
+	MailFromName         string
+	GmailAPIClientID     string
+	GmailAPIClientSecret string
+	GmailAPIRefreshToken string
+	GmailAPITokenURL     string
+	GmailAPISendURL      string
+	SMTPHost             string
+	SMTPPort             int
+	SMTPUsername         string
+	SMTPPassword         string
+	SMTPTLS              bool
+
+	// Email login authentication mode ("password", "magic_link", or "both").
+	// Enabling "magic_link" or "both" strictly requires outbound email to be configured first.
+	AuthEmailLoginMode string
+
+	// WebAuthn / FIDO2 passkey Relying Party settings.
+	WebAuthnRPID   string
+	WebAuthnRPName string
 }
 
 // LoadFromEnv parses and validates runtime configuration from environment variables.
@@ -315,6 +339,73 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 	}
 	allowedSignupDomains := parseNormalizedList(get("ALLOWED_SIGNUP_DOMAINS", ""), true)
 
+	gmailClientID := get("GMAIL_API_CLIENT_ID", "")
+	gmailClientSecret := get("GMAIL_API_CLIENT_SECRET", "")
+	gmailRefreshToken := get("GMAIL_API_REFRESH_TOKEN", "")
+	gmailTokenURL := get("GMAIL_API_TOKEN_URL", "https://oauth2.googleapis.com/token")
+	gmailSendURL := get("GMAIL_API_SEND_URL", "https://gmail.googleapis.com/gmail/v1/users/me/messages/send")
+	smtpHost := get("SMTP_HOST", "")
+	smtpPort, err := parseIntStrict("SMTP_PORT", get("SMTP_PORT", "587"), 1, 65535)
+	if err != nil {
+		return Config{}, err
+	}
+	smtpTLS, err := parseBoolStrict("SMTP_TLS", get("SMTP_TLS", "true"))
+	if err != nil {
+		return Config{}, err
+	}
+	mailDriver := strings.ToLower(get("MAIL_DRIVER", ""))
+	if mailDriver == "" {
+		switch {
+		case gmailClientID != "" && gmailClientSecret != "" && gmailRefreshToken != "":
+			mailDriver = "gmail-api"
+		case smtpHost != "":
+			mailDriver = "smtp"
+		default:
+			mailDriver = "disabled"
+		}
+	}
+	if mailDriver != "disabled" && mailDriver != "gmail-api" && mailDriver != "smtp" {
+		return Config{}, fmt.Errorf("invalid MAIL_DRIVER %q: must be disabled, gmail-api, or smtp", mailDriver)
+	}
+	if mailDriver == "gmail-api" {
+		for envName, rawURL := range map[string]string{
+			"GMAIL_API_TOKEN_URL": gmailTokenURL,
+			"GMAIL_API_SEND_URL":  gmailSendURL,
+		} {
+			u, uErr := url.Parse(rawURL)
+			if uErr != nil || u.Host == "" || (u.Scheme != "https" && (u.Scheme != "http" || !isLoopbackHost(u.Hostname()))) {
+				return Config{}, fmt.Errorf("invalid %s %q", envName, rawURL)
+			}
+		}
+	}
+	defaultMailFrom := ""
+	if profile == ProfileSaas {
+		defaultMailFrom = "hello@qrybase.dev"
+	}
+	mailFromAddress := get("MAIL_FROM_ADDRESS", defaultMailFrom)
+	mailFromName := get("MAIL_FROM_NAME", "QryBase")
+
+	authEmailLoginMode := strings.ToLower(get("AUTH_EMAIL_LOGIN_MODE", "password"))
+	switch authEmailLoginMode {
+	case "password", "magic_link", "both":
+	default:
+		return Config{}, fmt.Errorf("invalid AUTH_EMAIL_LOGIN_MODE %q: must be password, magic_link, or both", authEmailLoginMode)
+	}
+	mailReady := (mailDriver == "gmail-api" && mailFromAddress != "" && gmailClientID != "" && gmailClientSecret != "" && gmailRefreshToken != "") ||
+		(mailDriver == "smtp" && mailFromAddress != "" && smtpHost != "")
+	if authEmailLoginMode != "password" && !mailReady {
+		return Config{}, fmt.Errorf("AUTH_EMAIL_LOGIN_MODE=%q requires outbound email to be configured first (set MAIL_DRIVER=smtp or gmail-api and MAIL_FROM_ADDRESS)", authEmailLoginMode)
+	}
+
+	defaultRPID := "localhost"
+	if profile == ProfileSaas {
+		defaultRPID = "qrybase.dev"
+	} else if u, uErr := url.Parse(apiOrigin); uErr == nil && u.Hostname() != "" {
+		defaultRPID = strings.ToLower(u.Hostname())
+	}
+	webAuthnRPID := strings.ToLower(get("WEBAUTHN_RP_ID", defaultRPID))
+	webAuthnRPName := get("WEBAUTHN_RP_NAME", "QryBase")
+
 	cfg := Config{
 		Profile:                 profile,
 		ListenAddr:              get("LISTEN_ADDR", ":8080"),
@@ -362,6 +453,22 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 		SuperadminEmails:        superadminEmails,
 		SuperadminDomains:       superadminDomains,
 		AllowedSignupDomains:    allowedSignupDomains,
+		MailDriver:              mailDriver,
+		MailFromAddress:         mailFromAddress,
+		MailFromName:            mailFromName,
+		GmailAPIClientID:        gmailClientID,
+		GmailAPIClientSecret:    gmailClientSecret,
+		GmailAPIRefreshToken:    gmailRefreshToken,
+		GmailAPITokenURL:        gmailTokenURL,
+		GmailAPISendURL:         gmailSendURL,
+		SMTPHost:                smtpHost,
+		SMTPPort:                smtpPort,
+		SMTPUsername:            get("SMTP_USERNAME", ""),
+		SMTPPassword:            get("SMTP_PASSWORD", ""),
+		SMTPTLS:                 smtpTLS,
+		AuthEmailLoginMode:      authEmailLoginMode,
+		WebAuthnRPID:            webAuthnRPID,
+		WebAuthnRPName:          webAuthnRPName,
 	}
 
 	loaded = true
@@ -385,6 +492,44 @@ func (c Config) BillingEnabled() bool {
 // GoogleOAuthEnabled returns true when Google Sign-In client credentials are configured.
 func (c Config) GoogleOAuthEnabled() bool {
 	return c.GoogleOAuthClientID != "" && c.GoogleOAuthClientSecret != ""
+}
+
+// MailConfigured returns true when an outbound email driver and sender address are configured.
+func (c Config) MailConfigured() bool {
+	switch strings.ToLower(strings.TrimSpace(c.MailDriver)) {
+	case "gmail-api":
+		return c.MailFromAddress != "" && c.GmailAPIClientID != "" && c.GmailAPIClientSecret != "" && c.GmailAPIRefreshToken != ""
+	case "smtp":
+		return c.MailFromAddress != "" && c.SMTPHost != ""
+	default:
+		return false
+	}
+}
+
+// WebAuthnAllowedOrigins returns the canonical browser origins permitted for passkey registration and sign-in.
+func (c Config) WebAuthnAllowedOrigins() []string {
+	seen := make(map[string]struct{})
+	var out []string
+	add := func(raw string) {
+		norm := strings.TrimRight(strings.ToLower(strings.TrimSpace(raw)), "/")
+		if norm == "" {
+			return
+		}
+		if _, ok := seen[norm]; ok {
+			return
+		}
+		seen[norm] = struct{}{}
+		out = append(out, norm)
+	}
+	add(c.PublicAPIOrigin)
+	add(c.PublicAccountOrigin)
+	if c.Profile == ProfileSaas {
+		add("https://qrybase.dev")
+		add("https://www.qrybase.dev")
+		add("https://account.qrybase.dev")
+		add("https://api.qrybase.dev")
+	}
+	return out
 }
 
 func isLoopbackHost(host string) bool {

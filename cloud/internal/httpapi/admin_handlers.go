@@ -57,14 +57,19 @@ func (s *Server) handlePutAdminAccess(w http.ResponseWriter, r *http.Request) {
 		SuperadminEmails  []string `json:"superadmin_emails"`
 		SuperadminDomains []string `json:"superadmin_domains"`
 		AllowedDomains    []string `json:"allowed_domains"`
+		EmailLoginMode    *string  `json:"email_login_mode"`
 	}
 	if _, ok := decodeJSONBody(w, r, 32*1024, &req); !ok {
 		return
 	}
 	updated, err := s.identity.UpdateAccessSettings(
-		r.Context(), p.AccountID, req.SuperadminEmails, req.SuperadminDomains, req.AllowedDomains, ExtractClientIP(r, s.cfg),
+		r.Context(), p.AccountID, req.SuperadminEmails, req.SuperadminDomains, req.AllowedDomains, req.EmailLoginMode, ExtractClientIP(r, s.cfg),
 	)
 	if err != nil {
+		if errors.Is(err, identity.ErrEmailConfigRequired) {
+			WriteProblem(w, http.StatusBadRequest, "email_config_required", "Outbound Email Required", err.Error())
+			return
+		}
 		if errors.Is(err, identity.ErrInvalidInput) {
 			WriteProblem(w, http.StatusBadRequest, "invalid_request", "Bad Request", err.Error())
 			return
