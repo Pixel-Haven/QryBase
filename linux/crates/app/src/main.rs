@@ -1366,10 +1366,10 @@ fn build_workspace_window(app: &adw::Application, open_dialogs: Rc<Cell<u32>>) {
     ));
     let saved_token: Rc<RefCell<String>> = Rc::new(RefCell::new(init_token));
     let saved_summary: Rc<RefCell<String>> = Rc::new(RefCell::new(init_summary));
-    if !saved_summary.borrow().is_empty() {
-        if let Some(first_line) = saved_summary.borrow().lines().next() {
-            footer_status.set_text(first_line);
-        }
+    if !saved_summary.borrow().is_empty()
+        && let Some(first_line) = saved_summary.borrow().lines().next()
+    {
+        footer_status.set_text(first_line);
     }
     {
         let window_c = window.clone();
@@ -1801,7 +1801,9 @@ fn build_workspace_window(app: &adw::Application, open_dialogs: Rc<Cell<u32>>) {
 fn linux_cloud_dir() -> Option<std::path::PathBuf> {
     let base = std::env::var_os("XDG_CONFIG_HOME")
         .map(std::path::PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config")))?;
+        .or_else(|| {
+            std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config"))
+        })?;
     Some(base.join("qrybase"))
 }
 
