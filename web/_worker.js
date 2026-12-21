@@ -60,6 +60,12 @@ export default {
       if (path === "/donate" || path === "/donate.html") {
         return Response.redirect(`https://qrybase.dev/donate${url.search}`, 302);
       }
+      if (path === "/privacy" || path === "/privacy.html") {
+        return Response.redirect("https://qrybase.dev/privacy", 302);
+      }
+      if (path === "/terms" || path === "/terms.html") {
+        return Response.redirect("https://qrybase.dev/terms", 302);
+      }
       if (path === "/index.html") {
         return Response.redirect("https://qrybase.dev/", 302);
       }
@@ -86,6 +92,12 @@ export default {
       if (path === "/donate" || path === "/donate.html") {
         return Response.redirect(`https://qrybase.dev/donate${url.search}`, 302);
       }
+      if (path === "/privacy" || path === "/privacy.html") {
+        return Response.redirect("https://qrybase.dev/privacy", 302);
+      }
+      if (path === "/terms" || path === "/terms.html") {
+        return Response.redirect("https://qrybase.dev/terms", 302);
+      }
       if (path === "/index.html") {
         return Response.redirect("https://qrybase.dev/", 302);
       }
@@ -111,6 +123,12 @@ export default {
       }
       if (path === "/donate" || path === "/donate.html") {
         return Response.redirect(`https://qrybase.dev/donate${url.search}`, 302);
+      }
+      if (path === "/privacy" || path === "/privacy.html") {
+        return Response.redirect("https://qrybase.dev/privacy", 302);
+      }
+      if (path === "/terms" || path === "/terms.html") {
+        return Response.redirect("https://qrybase.dev/terms", 302);
       }
       if (path === "/index.html") {
         return Response.redirect("https://qrybase.dev/", 302);
