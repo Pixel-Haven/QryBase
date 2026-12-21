@@ -5,8 +5,8 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 APP_BUNDLE="${ROOT_DIR}/apple/dist/QryBase.app"
 CODESIGN_IDENTITY="${CODESIGN_IDENTITY:-auto}"
 REQUIRE_DEVELOPER_ID="${REQUIRE_DEVELOPER_ID:-0}"
-VERSION="${QRYBASE_VERSION:-0.2.1}"
-BUILD_NUMBER="${QRYBASE_BUILD_NUMBER:-10}"
+VERSION="${QRYBASE_VERSION:-0.2.2}"
+BUILD_NUMBER="${QRYBASE_BUILD_NUMBER:-11}"
 
 resolve_codesign_identity() {
   if [[ "${CODESIGN_IDENTITY}" != "auto" ]]; then

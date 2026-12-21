@@ -3,6 +3,22 @@
 All notable changes to **QryBase** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/).
 
+## [v0.2.2](https://github.com/Pixel-Haven/QryBase/compare/v0.2.1...v0.2.2) — 2026-12-21
+
+### Added
+
+- **sync:** add Organizations, nested org teams, invitation acceptance, and multi-scope E2EE sync across cloud, core, portal, macOS, Linux, and Windows ([`2273008`](https://github.com/Pixel-Haven/QryBase/commit/227300820cb7bdf467e8c6d25895ef48ed4c4a66))
+- **web:** make competitor benchmarks honest across all 4 clients and macOS/Linux/Windows ([`127c6d7`](https://github.com/Pixel-Haven/QryBase/commit/127c6d76a5ac06926b08f1e70d98a656c743f721))
+- **ui,web:** unify workbench chrome and tabs across macOS, Linux, and Windows; fix hero pill alignment and add real client comparisons ([`256edd5`](https://github.com/Pixel-Haven/QryBase/commit/256edd5f43d134a9c04e892ab3ad8927f21c95a7))
+- **web:** build original QryBase interactive design across homepage and subpages ([`6edba40`](https://github.com/Pixel-Haven/QryBase/commit/6edba40086ea38504640d8abccecbe631bbe23dd))
+- **web:** redesign qrybase.dev with interactive 3D voxel stage, multi-dialect workbench, and Pixel Haven visual polish ([`798fd4e`](https://github.com/Pixel-Haven/QryBase/commit/798fd4ead3c7613a3d561fa88ceb808aa400eb23))
+
+### Maintenance & CI
+
+- **cloud:** use tagged switch on sync scope_type for staticcheck QF1003 ([`9314bf8`](https://github.com/Pixel-Haven/QryBase/commit/9314bf8450945bef5b9abe248d1b578da5c3ee09))
+
+**Full Changelog:** https://github.com/Pixel-Haven/QryBase/compare/v0.2.1...v0.2.2
+
 ## [v0.2.1](https://github.com/Pixel-Haven/QryBase/compare/v0.2.0...v0.2.1) — 2026-12-15
 
 ### Added

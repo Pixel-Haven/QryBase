@@ -1500,7 +1500,7 @@ public sealed partial class MainWindow : Window
             var asmVer = typeof(MainWindow).Assembly.GetName().Version;
             var appVersion = asmVer is not null ? $"{asmVer.Major}.{asmVer.Minor}.{Math.Max(0, asmVer.Build)}" : "0.1.0";
             var arch = RuntimeInformation.ProcessArchitecture == Architecture.Arm64 ? "arm64" : "x86_64";
-            var url = $"{origin}/v2/updates/latest?platform=windows&arch={arch}&current_version={appVersion}&current_build=10";
+            var url = $"{origin}/v2/updates/latest?platform=windows&arch={arch}&current_version={appVersion}&current_build=11";
             var json = await UpdateHttp.GetStringAsync(url);
             if (_closed) return;
             using var doc = JsonDocument.Parse(json);
