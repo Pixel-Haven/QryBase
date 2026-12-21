@@ -1,131 +1,131 @@
 {
-  "version": "0.2.1",
-  "build_number": 10,
-  "commit": "4ba58d5",
-  "built_at": "2026-12-15T11:46:07Z",
-  "release_notes": "QryBase v0.2.1: Kafka Import Config menu next to Test Connection with Redpanda (Console YAML / rpk), Lenses.io (JSON / YAML), and client.properties importers.",
+  "version": "0.2.2",
+  "build_number": 11,
+  "commit": "d6f66d5",
+  "built_at": "2026-12-21T10:09:50Z",
+  "release_notes": "QryBase v0.2.2: Organizations, nested org teams, incoming invitations, multi-scope (personal/org/team) zero-knowledge E2EE sync, and unified native workbench UI across macOS, Linux, and Windows.",
   "checksums_url": "downloads/SHA256SUMS.txt",
   "artifacts": [
     {
-      "filename": "QryBase-0.2.1-linux-amd64.tar.gz",
-      "url": "downloads/QryBase-0.2.1-linux-amd64.tar.gz",
+      "filename": "QryBase-0.2.2-linux-amd64.tar.gz",
+      "url": "downloads/QryBase-0.2.2-linux-amd64.tar.gz",
       "platform": "linux",
       "arch": "amd64",
       "kind": "desktop",
       "label": "Linux x86_64 GTK 4 Workbench + CLI (.tar.gz)",
-      "size_bytes": 6100420,
-      "size_human": "5.8 MB",
-      "sha256": "6fc8194cca263be5a6e81cd0b73ffd92d695412782d4dc3f5482200a00f68bb4"
+      "size_bytes": 8838726,
+      "size_human": "8.4 MB",
+      "sha256": "cece05e214f626bbe5904054749cba8032f09ce8d6713d9d6b1173a31fecaf94"
     },
     {
-      "filename": "QryBase-0.2.1-linux-arm64.tar.gz",
-      "url": "downloads/QryBase-0.2.1-linux-arm64.tar.gz",
+      "filename": "QryBase-0.2.2-linux-arm64.tar.gz",
+      "url": "downloads/QryBase-0.2.2-linux-arm64.tar.gz",
       "platform": "linux",
       "arch": "arm64",
       "kind": "desktop",
       "label": "Linux ARM64 GTK 4 Workbench + CLI (.tar.gz)",
-      "size_bytes": 5874051,
-      "size_human": "5.6 MB",
-      "sha256": "11518c55d0d60992a9ab0be80f3df1cb8ada90a5636e254936f1d8cec7d8a45b"
+      "size_bytes": 8555048,
+      "size_human": "8.2 MB",
+      "sha256": "15ebdd8336c059fdd9fda262f9ce64c769552dd58858b94771c0c843325ae0c0"
     },
     {
-      "filename": "QryBase-0.2.1-macos-arm64.dmg",
-      "url": "downloads/QryBase-0.2.1-macos-arm64.dmg",
+      "filename": "QryBase-0.2.2-macos-arm64.dmg",
+      "url": "downloads/QryBase-0.2.2-macos-arm64.dmg",
       "platform": "macos",
       "arch": "arm64",
       "kind": "desktop",
       "label": "macOS 14+ Apple Silicon Installer (.dmg)",
-      "size_bytes": 11065125,
-      "size_human": "10.6 MB",
-      "sha256": "553d3be80730ae0403ff39493f9a51f65e880a99b477823abfbdb11ea506153e"
+      "size_bytes": 11704627,
+      "size_human": "11.2 MB",
+      "sha256": "09761858c7e4a3c6cc450dfc33789134e99156563256a0748d96345d076bc79f"
     },
     {
-      "filename": "QryBase-0.2.1-macos-arm64.zip",
-      "url": "downloads/QryBase-0.2.1-macos-arm64.zip",
+      "filename": "QryBase-0.2.2-macos-arm64.zip",
+      "url": "downloads/QryBase-0.2.2-macos-arm64.zip",
       "platform": "macos",
       "arch": "arm64",
       "kind": "desktop",
       "label": "macOS 14+ Apple Silicon App Archive (.zip)",
-      "size_bytes": 9886560,
-      "size_human": "9.4 MB",
-      "sha256": "fdcadc993493e492ad5597369f87a4cbf7f015076790973947354d345a8dd5bb"
+      "size_bytes": 10458188,
+      "size_human": "10.0 MB",
+      "sha256": "4c233a3cf20badbcf355136267dd4f000c823f69933e18020c5a11c64b1c6305"
     },
     {
-      "filename": "QryBase-0.2.1-windows-x86_64.zip",
-      "url": "downloads/QryBase-0.2.1-windows-x86_64.zip",
+      "filename": "QryBase-0.2.2-windows-x86_64.zip",
+      "url": "downloads/QryBase-0.2.2-windows-x86_64.zip",
       "platform": "windows",
       "arch": "amd64",
       "kind": "desktop",
       "label": "Windows x64 Native WinUI 3 Workbench + CLI (.zip)",
-      "size_bytes": 78197034,
-      "size_human": "74.6 MB",
-      "sha256": "58c71546545f89657c18f14a7f67dbb87bbc489ef9cc2d8f418b1c5abbb7dac5"
+      "size_bytes": 78577470,
+      "size_human": "74.9 MB",
+      "sha256": "ce7b0c5065f9ba7dc03abe32f4f8399a1c6f3d2d3fbb2532d77c85a3d7dd6bb3"
     },
     {
-      "filename": "qrybase-cli-0.2.1-linux-amd64.tar.gz",
-      "url": "downloads/qrybase-cli-0.2.1-linux-amd64.tar.gz",
+      "filename": "qrybase-cli-0.2.2-linux-amd64.tar.gz",
+      "url": "downloads/qrybase-cli-0.2.2-linux-amd64.tar.gz",
       "platform": "linux",
       "arch": "amd64",
       "kind": "cli",
       "label": "Linux x86_64 CLI & MCP Server (.tar.gz)",
-      "size_bytes": 4357715,
+      "size_bytes": 4358098,
       "size_human": "4.2 MB",
-      "sha256": "bc3bf61b0f3205640f38efff2797e09b5b608c09dfb6acd8f7a05c2ba861d371"
+      "sha256": "abb306c92dce737b0d9c1c8814df67945c403e259ac0be0f477ef80cefeba9f8"
     },
     {
-      "filename": "qrybase-cli-0.2.1-linux-arm64.tar.gz",
-      "url": "downloads/qrybase-cli-0.2.1-linux-arm64.tar.gz",
+      "filename": "qrybase-cli-0.2.2-linux-arm64.tar.gz",
+      "url": "downloads/qrybase-cli-0.2.2-linux-arm64.tar.gz",
       "platform": "linux",
       "arch": "arm64",
       "kind": "cli",
       "label": "Linux ARM64 CLI & MCP Server (.tar.gz)",
-      "size_bytes": 4188201,
+      "size_bytes": 4187219,
       "size_human": "4.0 MB",
-      "sha256": "ce0d0d204afc7d8cf28ef1948cc841929df7d7f39006a681e859ed6c1b4c6af6"
+      "sha256": "576f25c52ecc26f2c0aab699b907a6b78e3b80e1cdbe423f2de51cc261d2f86b"
     },
     {
-      "filename": "qrybase-cli-0.2.1-macos-arm64.tar.gz",
-      "url": "downloads/qrybase-cli-0.2.1-macos-arm64.tar.gz",
+      "filename": "qrybase-cli-0.2.2-macos-arm64.tar.gz",
+      "url": "downloads/qrybase-cli-0.2.2-macos-arm64.tar.gz",
       "platform": "macos",
       "arch": "arm64",
       "kind": "cli",
       "label": "macOS Apple Silicon CLI & MCP Server (.tar.gz)",
-      "size_bytes": 3895402,
+      "size_bytes": 3895248,
       "size_human": "3.7 MB",
-      "sha256": "1e9485f0d38c69ac98651cb3310dabe4395b18c1bc6492b2aa9cd823fabb4390"
+      "sha256": "726785d014cc0c6c68f975776c5ff62c17d5139b60ec0b106e8d9338c9613149"
     },
     {
-      "filename": "qrybase-cli-0.2.1-windows-x86_64.zip",
-      "url": "downloads/qrybase-cli-0.2.1-windows-x86_64.zip",
+      "filename": "qrybase-cli-0.2.2-windows-x86_64.zip",
+      "url": "downloads/qrybase-cli-0.2.2-windows-x86_64.zip",
       "platform": "windows",
       "arch": "x86_64",
       "kind": "cli",
       "label": "Windows x64 CLI, MCP Server & qb_ffi.dll (.zip)",
-      "size_bytes": 10563985,
-      "size_human": "10.1 MB",
-      "sha256": "11c1abb63104d2c942b37d308eb55832911cce228367284c117a48062a612ebb"
+      "size_bytes": 10932835,
+      "size_human": "10.4 MB",
+      "sha256": "3035ae87c1146da10ca5a713bae027094443622bb84dcc5ac6e47be5580877df"
     },
     {
-      "filename": "qrybase-cloud-0.2.1-linux-amd64.tar.gz",
-      "url": "downloads/qrybase-cloud-0.2.1-linux-amd64.tar.gz",
+      "filename": "qrybase-cloud-0.2.2-linux-amd64.tar.gz",
+      "url": "downloads/qrybase-cloud-0.2.2-linux-amd64.tar.gz",
       "platform": "linux",
       "arch": "amd64",
       "kind": "cloud",
       "label": "Self-Hosted qrybase-cloud Server Linux x86_64 (.tar.gz)",
-      "size_bytes": 5224226,
+      "size_bytes": 5267535,
       "size_human": "5.0 MB",
-      "sha256": "fd504b1f250d72a097a3293feeb81860ca05063d1e79cd7ae1b2eeb2b9dd42fe"
+      "sha256": "73bc777223a5d2ea216fa6ee8282af38cfb8178bfd21e0523bad6b91cb474323"
     },
     {
-      "filename": "qrybase-cloud-0.2.1-linux-arm64.tar.gz",
-      "url": "downloads/qrybase-cloud-0.2.1-linux-arm64.tar.gz",
+      "filename": "qrybase-cloud-0.2.2-linux-arm64.tar.gz",
+      "url": "downloads/qrybase-cloud-0.2.2-linux-arm64.tar.gz",
       "platform": "linux",
       "arch": "arm64",
       "kind": "cloud",
       "label": "Self-Hosted qrybase-cloud Server Linux ARM64 (.tar.gz)",
-      "size_bytes": 4699316,
+      "size_bytes": 4734308,
       "size_human": "4.5 MB",
-      "sha256": "ddcc884e4f5ef23dabac67ba0892af7eff589ee2b031d6c2ceea739f113d1a7e"
+      "sha256": "2e139a5bdda664871040d55f81cd3309b8a7630b256ff35c6746973d178ebc2c"
     }
   ]
 }
