@@ -557,7 +557,8 @@ func (s *Service) PushChanges(
 	// `sync_scopes (FOR UPDATE)` -> `team_members/organization_members (FOR SHARE)` -> `devices (FOR SHARE)` -> `sync_stopped_*`.
 	var teamID uuid.UUID
 	var orgID uuid.UUID
-	if sc.ScopeType == "team" {
+	switch sc.ScopeType {
+	case "team":
 		var parseErr error
 		teamID, parseErr = uuid.Parse(strings.TrimPrefix(sc.CanonicalName, "team:"))
 		if parseErr != nil {
@@ -586,7 +587,7 @@ func (s *Service) PushChanges(
 		if sc.Role == api.Viewer {
 			return api.SyncPushResponse{}, ErrForbidden
 		}
-	} else if sc.ScopeType == "org" {
+	case "org":
 		var parseErr error
 		orgID, parseErr = uuid.Parse(strings.TrimPrefix(sc.CanonicalName, "org:"))
 		if parseErr != nil {
@@ -628,7 +629,8 @@ func (s *Service) PushChanges(
 		return api.SyncPushResponse{}, err
 	}
 
-	if sc.ScopeType == "team" {
+	switch sc.ScopeType {
+	case "team":
 		var isStopped bool
 		if err := tx.QueryRow(ctx, `
 			SELECT EXISTS(
@@ -641,7 +643,7 @@ func (s *Service) PushChanges(
 		if isStopped {
 			return api.SyncPushResponse{}, ErrForbidden
 		}
-	} else if sc.ScopeType == "org" {
+	case "org":
 		var isStopped bool
 		if err := tx.QueryRow(ctx, `
 			SELECT EXISTS(
