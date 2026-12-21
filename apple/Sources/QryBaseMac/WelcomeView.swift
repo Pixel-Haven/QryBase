@@ -295,18 +295,120 @@ struct WelcomeView: View {
                 .padding(.horizontal, 12)
                 .padding(.bottom, 10)
 
-                if state.cloudSignedIn || state.connections.contains(where: { $0.syncScope != "personal" }) {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 6) {
-                            vaultFilterChip(id: "all", label: "All Vaults")
-                            ForEach(state.availableSyncVaults) { vault in
-                                vaultFilterChip(id: vault.scope, label: vault.label)
+                // Prominent Workspace / Organization / Team Switcher Bar
+                HStack(spacing: 8) {
+                    Menu {
+                        Button {
+                            state.selectedVaultFilter = "all"
+                        } label: {
+                            Label(
+                                state.selectedVaultFilter == "all" ? "✓ All Vaults" : "All Vaults",
+                                systemImage: "square.stack.3d.up"
+                            )
+                        }
+
+                        Button {
+                            state.selectedVaultFilter = "personal"
+                        } label: {
+                            Label(
+                                state.selectedVaultFilter == "personal" ? "✓ Personal Vault" : "Personal Vault",
+                                systemImage: "person.crop.circle"
+                            )
+                        }
+
+                        if !state.cloudOrganizations.isEmpty {
+                            Divider()
+                            Section("Organizations") {
+                                ForEach(state.cloudOrganizations) { org in
+                                    let scope = org.sync_scope
+                                    Button {
+                                        state.selectedVaultFilter = scope
+                                    } label: {
+                                        Label(
+                                            state.selectedVaultFilter == scope ? "✓ \(org.name) (\(org.role))" : "\(org.name) (\(org.role))",
+                                            systemImage: "building.2"
+                                        )
+                                    }
+                                }
                             }
                         }
-                        .padding(.horizontal, 12)
-                        .padding(.bottom, 8)
+
+                        if !state.cloudTeams.isEmpty {
+                            Divider()
+                            Section("Teams") {
+                                ForEach(state.cloudTeams) { team in
+                                    let scope = team.syncScope
+                                    Button {
+                                        state.selectedVaultFilter = scope
+                                    } label: {
+                                        Label(
+                                            state.selectedVaultFilter == scope ? "✓ \(team.name)" : team.name,
+                                            systemImage: "person.3"
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        Divider()
+                        Button {
+                            state.showSelfHostModal = true
+                        } label: {
+                            Label(
+                                state.cloudSignedIn ? "Manage Organizations & Teams…" : "Sign In for Org & Team Vaults…",
+                                systemImage: "slider.horizontal.3"
+                            )
+                        }
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: activeWorkspaceIcon)
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundStyle(QryBasePalette.brandEmerald)
+                            Text(activeWorkspaceLabel)
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(t.text)
+                                .lineLimit(1)
+                            Image(systemName: "chevron.up.chevron.down")
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundStyle(t.muted)
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(t.panel)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 7)
+                                .stroke(t.border, lineWidth: 1)
+                        )
+                        .clipShape(RoundedRectangle(cornerRadius: 7))
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                    .help("Switch between Personal, Organization, and Team vaults")
+
+                    Text("\(filtered.count) connection\(filtered.count == 1 ? "" : "s")")
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(t.muted)
+
+                    Spacer()
+
+                    if !state.cloudIncomingInvitations.isEmpty {
+                        Button {
+                            state.showSelfHostModal = true
+                        } label: {
+                            Text("\(state.cloudIncomingInvitations.count) invite\(state.cloudIncomingInvitations.count == 1 ? "" : "s")")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(QryBasePalette.brandEmerald)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(QryBasePalette.brandEmerald.opacity(0.14))
+                                .overlay(Capsule().stroke(QryBasePalette.brandEmerald.opacity(0.38), lineWidth: 1))
+                                .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
                     }
                 }
+                .padding(.horizontal, 12)
+                .padding(.bottom, 8)
 
                 Rectangle().fill(t.border).frame(height: 1)
 
@@ -399,23 +501,31 @@ struct WelcomeView: View {
         .frame(minWidth: 720, minHeight: 500)
     }
 
-    private func vaultFilterChip(id: String, label: String) -> some View {
-        let active = state.selectedVaultFilter == id
-        return Button {
-            state.selectedVaultFilter = id
-        } label: {
-            Text(label)
-                .font(.system(size: 11, weight: active ? .semibold : .medium))
-                .foregroundStyle(active ? t.text : t.muted)
-                .padding(.horizontal, 9)
-                .padding(.vertical, 4)
-                .background(active ? t.panel : Color.clear)
-                .overlay(
-                    Capsule().stroke(active ? QryBasePalette.brandEmerald.opacity(0.6) : t.border, lineWidth: 1)
-                )
-                .clipShape(Capsule())
+    private var activeWorkspaceLabel: String {
+        if state.selectedVaultFilter == "all" {
+            return "All Vaults"
         }
-        .buttonStyle(.plain)
+        if state.selectedVaultFilter == "personal" {
+            return "Personal"
+        }
+        if let org = state.cloudOrganizations.first(where: { $0.sync_scope == state.selectedVaultFilter }) {
+            return org.name
+        }
+        if let team = state.cloudTeams.first(where: { $0.syncScope == state.selectedVaultFilter }) {
+            return team.name
+        }
+        if let found = state.availableSyncVaults.first(where: { $0.scope == state.selectedVaultFilter }) {
+            return found.label
+        }
+        return "All Vaults"
+    }
+
+    private var activeWorkspaceIcon: String {
+        if state.selectedVaultFilter == "all" { return "square.stack.3d.up" }
+        if state.selectedVaultFilter == "personal" { return "person.crop.circle" }
+        if state.selectedVaultFilter.hasPrefix("org:") { return "building.2" }
+        if state.selectedVaultFilter.hasPrefix("team:") { return "person.3" }
+        return "square.stack.3d.up"
     }
 
     private func performBackupDatabase() {

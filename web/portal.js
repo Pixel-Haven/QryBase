@@ -1,4 +1,6 @@
 (() => {
+  "use strict";
+
   const ALL_12_FEATURES = [
     "compare_sync",
     "data_rewind",
@@ -21,6 +23,8 @@
   const STORAGE_PROFILE_CACHE = "qb_portal_profile_cache";
   const STORAGE_PROVIDERS_CACHE = "qb_portal_providers_cache";
   const STORAGE_ACTIVE_PANE = "qb_portal_active_pane";
+  const STORAGE_ACTIVE_WS = "qb_portal_active_ws";
+  const STORAGE_THEME = "qb_theme";
   const STORAGE_PKCE_VERIFIER = "qb_portal_pkce_verifier";
   const STORAGE_PKCE_STATE = "qb_portal_pkce_state";
   const STORAGE_PKCE_ORIGIN = "qb_portal_pkce_origin";
@@ -29,14 +33,105 @@
   const STORAGE_DESIRED_CURRENCY = "qb_portal_desired_currency";
   const AUTH_HINT_COOKIE = "qb_authed";
 
-  function safeLocalGet(key) {
-    try { return window.localStorage.getItem(key); } catch { return null; }
+  const FEATURE_LABELS = {
+    compare_sync: "Schema & Data Compare + Sync",
+    data_rewind: "Data Rewind (point-in-time undo)",
+    query_insights: "Query Insights & plan analyzer",
+    result_charts: "Native result charts",
+    encrypted_export: "Encrypted exports",
+    env_var_references: "Environment variable references",
+    linked_folders: "Linked workspace folders",
+    team_catalog: "Git / shared-drive Team Catalog",
+    icloud_sync: "iCloud / Apple sync",
+    service_sync: "End-to-End Encrypted Cloud Sync",
+    team_library: "Shared E2EE Team Library",
+    shared_links: "Hosted read-only Share Links",
+  };
+
+  const FEATURE_META = {
+    compare_sync: { title: "Schema & Data Compare", desc: "Diff schemas or table rows safely" },
+    data_rewind: { title: "Data Rewind", desc: "Point-in-time undo for accidental edits" },
+    query_insights: { title: "Query Insights", desc: "EXPLAIN plan & bottleneck visualizer" },
+    result_charts: { title: "Native Result Charts", desc: "Instant bar, line & pie visualizations" },
+    encrypted_export: { title: "Encrypted Exports", desc: "Zero-knowledge encrypted snapshots" },
+    env_var_references: { title: "Env Var References", desc: "Bind secrets cleanly from environment" },
+    linked_folders: { title: "Linked Folders", desc: "Organize SQL files alongside connections" },
+    team_catalog: { title: "Team Catalog", desc: "Publish vetted connections via Git" },
+    icloud_sync: { title: "iCloud / Apple Sync", desc: "Native Apple device sync bridge" },
+    service_sync: { title: "E2EE Cloud Sync", desc: "Suite qb1 encrypted multi-device sync" },
+    team_library: { title: "Shared Team Vaults", desc: "Role-based org & team connection vaults" },
+    shared_links: { title: "Hosted Share Links", desc: "Expiring read-only SQL result snapshots" },
+  };
+
+  const PLAN_META = {
+    free: {
+      periodMonthly: "forever",
+      periodAnnual: "forever",
+      desc: "Full native database client on your machine with no account required.",
+      highlights: [
+        "Unlimited local connections & databases",
+        "Safe Mode, staged edits & tunnel scripts",
+        "All AI providers + local MCP server",
+      ],
+    },
+    pro: {
+      periodMonthly: "/ month",
+      periodAnnual: "/ mo · billed annually",
+      desc: "Managed end-to-end encrypted sync and power tools across up to 3 devices.",
+      highlights: [
+        "Everything in Local / Free",
+        "E2EE Cloud Sync across 3 devices",
+        "Compare & Sync, Data Rewind, Charts & Share Links",
+      ],
+    },
+    team: {
+      periodMonthly: "/ seat / month",
+      periodAnnual: "/ seat / mo · billed annually",
+      desc: "Zero-knowledge shared connections, team libraries, and seat RBAC.",
+      highlights: [
+        "Everything in QryBase Pro",
+        "Shared E2EE Team Library & Team Catalog",
+        "Role-based access control & audit logs",
+      ],
+    },
+  };
+
+  const PANE_TITLES = {
+    overview: "Overview",
+    members: "Members",
+    teams: "Teams",
+    devices: "Devices",
+    sync: "Sync Vaults",
+    shares: "Shared Links",
+    pricing: "Billing",
+    bootstrap: "Self-Host",
+  };
+
+  function el(id) { return document.getElementById(id); }
+  function safeLocalGet(key) { try { return window.localStorage.getItem(key); } catch { return null; } }
+  function safeLocalSet(key, val) { try { window.localStorage.setItem(key, val); } catch {} }
+  function safeLocalRemove(key) { try { window.localStorage.removeItem(key); } catch {} }
+
+  function slugify(str) {
+    return String(str || "")
+      .toLowerCase()
+      .trim()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 48);
   }
-  function safeLocalSet(key, val) {
-    try { window.localStorage.setItem(key, val); } catch {}
+
+  function formatUtcTimestamp(raw) {
+    if (!raw) return "—";
+    const dt = new Date(raw);
+    return Number.isFinite(dt.getTime()) ? dt.toISOString().slice(0, 16).replace("T", " ") + " UTC" : "—";
   }
-  function safeLocalRemove(key) {
-    try { window.localStorage.removeItem(key); } catch {}
+
+  function computeInitials(label, fallback = "Q") {
+    const src = String(label || fallback).trim();
+    const parts = src.split(/[\s@._-]+/).filter(Boolean);
+    if (parts.length >= 2) return (parts[0][0] + parts[1][0]).toUpperCase();
+    return src.slice(0, 2).toUpperCase() || fallback;
   }
 
   function setAuthHintCookie(signedIn) {
@@ -64,9 +159,7 @@
       const parsed = JSON.parse(raw);
       if (!parsed || parsed.origin !== forOrigin || !parsed.email) return null;
       return parsed;
-    } catch {
-      return null;
-    }
+    } catch { return null; }
   }
 
   function saveCachedProfile(origin, me) {
@@ -87,9 +180,6 @@
 
   function setGoogleButtonVisible(enabled, originForCache) {
     document.documentElement.classList.toggle("portal-google-ready", Boolean(enabled));
-    if (googleWrap) {
-      googleWrap.style.display = "";
-    }
     if (originForCache) {
       safeLocalSet(STORAGE_PROVIDERS_CACHE, JSON.stringify({
         origin: originForCache,
@@ -102,79 +192,56 @@
     document.documentElement.classList.toggle("portal-syncing", Boolean(syncing));
   }
 
-  const FEATURE_LABELS = {
-    compare_sync: "Schema & Data Compare + Sync",
-    data_rewind: "Data Rewind (point-in-time undo)",
-    query_insights: "Query Insights & plan analyzer",
-    result_charts: "Native result charts",
-    encrypted_export: "Encrypted exports",
-    env_var_references: "Environment variable references",
-    linked_folders: "Linked workspace folders",
-    team_catalog: "Git / shared-drive Team Catalog",
-    icloud_sync: "iCloud / Apple sync",
-    service_sync: "End-to-End Encrypted Cloud Sync",
-    team_library: "Shared E2EE Team Library",
-    shared_links: "Hosted read-only Share Links",
-  };
+  function validateOrigin(raw) {
+    const trimmed = (raw || "").trim().replace(/\/+$/, "");
+    let u;
+    try { u = new URL(trimmed); } catch { return null; }
+    if ((u.pathname && u.pathname !== "/") || u.search || u.hash || u.username || u.password) return null;
+    const host = u.hostname.toLowerCase();
+    const isLoopback = host === "localhost" || host === "127.0.0.1" || host === "[::1]" || host === "::1";
+    if (u.protocol !== "https:" && !(u.protocol === "http:" && isLoopback)) return null;
+    return u.origin;
+  }
 
-  const PLAN_META = {
-    free: {
-      monthly: "$0",
-      annual: "$0",
-      periodMonthly: "forever",
-      periodAnnual: "forever",
-      desc: "Full native database client on your machine with no account required.",
-      highlights: [
-        "Unlimited local connections & databases",
-        "Safe Mode, staged edits & tunnel scripts",
-        "All AI providers + local MCP server",
-      ],
-    },
-    pro: {
-      monthly: "$9",
-      annual: "$7",
-      periodMonthly: "/ month",
-      periodAnnual: "/ mo · billed annually",
-      desc: "Managed end-to-end encrypted sync and power tools across up to 3 devices.",
-      highlights: [
-        "Everything in Local / Free",
-        "E2EE Cloud Sync across 3 devices",
-        "Compare & Sync, Data Rewind, Charts & Share Links",
-      ],
-    },
-    team: {
-      monthly: "$19",
-      annual: "$15",
-      periodMonthly: "/ seat / month",
-      periodAnnual: "/ seat / mo · billed annually",
-      desc: "Zero-knowledge shared connections, team libraries, and seat RBAC.",
-      highlights: [
-        "Everything in QryBase Pro",
-        "Shared E2EE Team Library & Team Catalog",
-        "Role-based access control & audit logs",
-      ],
-    },
-  };
+  function resolveDefaultOrigin() {
+    const host = window.location.hostname.toLowerCase();
+    if (host === "account.qrybase.dev" || host === "qrybase.dev") return "https://api.qrybase.dev";
+    if (host === "127.0.0.1" || host === "localhost") return "http://127.0.0.1:8080";
+    if (window.location.protocol === "https:" || window.location.protocol === "http:") return window.location.origin;
+    return "https://api.qrybase.dev";
+  }
 
-  const originInput = document.getElementById("portal-origin");
-  const healthPill = document.getElementById("server-health-pill");
-  const profileBadge = document.getElementById("portal-profile-badge");
-  const userPill = document.getElementById("portal-user-pill");
-  const refreshBtn = document.getElementById("portal-refresh-btn");
-  const signoutBtn = document.getElementById("portal-signout-btn");
-  const signinCard = document.getElementById("portal-signin-card");
-  const googleWrap = document.getElementById("portal-google-wrap");
-  const googleSignInBtn = document.getElementById("btn-google-signin");
-  const bannerEl = document.getElementById("portal-banner");
+  // DOM References
+  const originInput = el("portal-origin");
+  const healthPill = el("server-health-pill");
+  const userPill = el("portal-user-pill");
+  const refreshBtn = el("portal-refresh-btn");
+  const signoutBtn = el("portal-signout-btn");
+  const googleSignInBtn = el("btn-google-signin");
+  const bannerEl = el("portal-banner");
+  const sidebarEl = el("portal-sidebar");
+  const sidebarToggle = el("sidebar-toggle");
+  const navBackdrop = el("nav-backdrop");
+  const wsPopover = el("ws-popover");
+  const wsSwitcherBtn = el("ws-switcher-btn");
+  const topbarWsBtn = el("topbar-ws-btn");
 
-  let activeTeamId = null;
-  let requestedTeamId = null;
-  let teamDetailSeq = 0;
-  let activeOrgId = null;
-  let requestedOrgId = null;
-  let orgDetailSeq = 0;
+  // Application State
+  let activePane = "overview";
+  let activeMemberTab = "active";
+  // activeWorkspace: { kind: "personal" } | { kind: "org", id } | { kind: "team", id }
+  let activeWorkspace = loadSavedWorkspace();
+  let cachedMe = null;
+  let cachedDevices = [];
+  let cachedSyncResp = { scopes: [], limits: {} };
   let cachedOrgs = [];
   let cachedTeams = [];
+  let cachedShares = [];
+  let cachedShareLimits = null;
+  let cachedInvitations = [];
+  let activeWorkspaceDetail = null; // { kind: "org"|"team", data, invForbidden }
+  let detailFetchSeq = 0;
+
   let checkServerSeq = 0;
   let authSessionSeq = 0;
   let loadDataSeq = 0;
@@ -194,46 +261,24 @@
   let swipePollTimer = null;
   let swipePollCount = 0;
 
-  function formatUtcTimestamp(raw) {
-    if (!raw) return "—";
-    const dt = new Date(raw);
-    return Number.isFinite(dt.getTime()) ? dt.toISOString().slice(0, 19) + "Z" : "—";
-  }
-
-  function validateOrigin(raw) {
-    const trimmed = (raw || "").trim().replace(/\/+$/, "");
-    let u;
+  function loadSavedWorkspace() {
     try {
-      u = new URL(trimmed);
-    } catch {
-      return null;
-    }
-    if ((u.pathname && u.pathname !== "/") || u.search || u.hash || u.username || u.password) {
-      return null;
-    }
-    const host = u.hostname.toLowerCase();
-    const isLoopback = host === "localhost" || host === "127.0.0.1" || host === "[::1]" || host === "::1";
-    if (u.protocol !== "https:" && !(u.protocol === "http:" && isLoopback)) {
-      return null;
-    }
-    return u.origin;
+      const raw = safeLocalGet(STORAGE_ACTIVE_WS);
+      if (!raw) return { kind: "personal" };
+      const parsed = JSON.parse(raw);
+      if (parsed && (parsed.kind === "org" || parsed.kind === "team") && parsed.id) {
+        return { kind: parsed.kind, id: String(parsed.id) };
+      }
+    } catch {}
+    return { kind: "personal" };
   }
 
-  function resolveDefaultOrigin() {
-    const host = window.location.hostname.toLowerCase();
-    if (host === "account.qrybase.dev" || host === "qrybase.dev") {
-      return "https://api.qrybase.dev";
-    }
-    if (host === "127.0.0.1" || host === "localhost") {
-      return "http://127.0.0.1:8080";
-    }
-    if (window.location.protocol === "https:" || window.location.protocol === "http:") {
-      // Self-hosted air-gapped portal defaults to its own origin with zero calls to *.qrybase.dev
-      return window.location.origin;
-    }
-    return "https://api.qrybase.dev";
+  function saveWorkspaceSelection(ws) {
+    activeWorkspace = ws;
+    safeLocalSet(STORAGE_ACTIVE_WS, JSON.stringify(ws));
   }
 
+  // Origin resolution
   const urlParams = new URLSearchParams(window.location.search);
   const queryOrigin = validateOrigin(urlParams.get("origin"));
   const savedOrigin = validateOrigin(safeLocalGet(STORAGE_ORIGIN) || sessionStorage.getItem(STORAGE_ORIGIN));
@@ -242,10 +287,8 @@
 
   let pendingUntrustedOrigin = null;
   if (hasOAuthCallback) {
-    // During an OAuth callback, ignore ?origin= completely; handleOAuthCallbackIfPresent binds to pkceOrigin
     originInput.value = savedOrigin || defaultOrigin;
   } else if (queryOrigin && queryOrigin !== defaultOrigin && queryOrigin !== savedOrigin) {
-    // Require explicit user confirmation before connecting to an untrusted ?origin= URL parameter
     originInput.value = savedOrigin || defaultOrigin;
     pendingUntrustedOrigin = queryOrigin;
   } else if (queryOrigin) {
@@ -258,12 +301,76 @@
 
   function getOrigin() {
     const valid = validateOrigin(originInput.value);
-    if (!valid) {
-      throw new Error("Server origin must be https://host[:port] (or loopback http://) with no path.");
-    }
+    if (!valid) throw new Error("Server origin must be https://host[:port] (or loopback http://) with no path.");
     return valid;
   }
 
+  // Theme & Mobile Drawer Controls (portal.html does not load marketing site.js)
+  const themeToggleBtn = el("theme-toggle");
+  if (themeToggleBtn) {
+    themeToggleBtn.addEventListener("click", () => {
+      const isLight = document.documentElement.getAttribute("data-theme") === "light";
+      if (isLight) {
+        document.documentElement.removeAttribute("data-theme");
+        safeLocalSet(STORAGE_THEME, "dark");
+      } else {
+        document.documentElement.setAttribute("data-theme", "light");
+        safeLocalSet(STORAGE_THEME, "light");
+      }
+    });
+  }
+
+  function setDrawerOpen(open) {
+    if (!sidebarEl) return;
+    sidebarEl.classList.toggle("drawer-open", Boolean(open));
+    navBackdrop?.classList.toggle("open", Boolean(open));
+    sidebarToggle?.setAttribute("aria-expanded", String(Boolean(open)));
+  }
+  sidebarToggle?.addEventListener("click", () => {
+    setDrawerOpen(!sidebarEl.classList.contains("drawer-open"));
+  });
+  navBackdrop?.addEventListener("click", () => setDrawerOpen(false));
+
+  // Native <dialog> Modals
+  function openModal(id) {
+    const dlg = el(id);
+    if (!dlg || typeof dlg.showModal !== "function") return;
+    closeWorkspacePopover();
+    dlg.showModal();
+    const firstInput = dlg.querySelector("input:not([type=hidden]), select, textarea");
+    if (firstInput) setTimeout(() => firstInput.focus(), 20);
+  }
+  function closeModal(id) {
+    const dlg = el(id);
+    if (dlg && dlg.open) dlg.close();
+  }
+  document.querySelectorAll("[data-close-modal]").forEach((btn) => {
+    btn.addEventListener("click", () => closeModal(btn.dataset.closeModal));
+  });
+  document.querySelectorAll("dialog.p-modal").forEach((dlg) => {
+    dlg.addEventListener("click", (e) => {
+      if (e.target === dlg) dlg.close();
+    });
+  });
+
+  // Auto-slug helpers for Create Org / Create Team modals
+  function bindAutoSlug(nameId, slugId) {
+    const nameEl = el(nameId);
+    const slugEl = el(slugId);
+    if (!nameEl || !slugEl) return;
+    let manual = false;
+    slugEl.addEventListener("input", () => {
+      manual = slugEl.value.trim().length > 0;
+    });
+    nameEl.addEventListener("input", () => {
+      if (!manual) slugEl.value = slugify(nameEl.value);
+    });
+    nameEl.form?.addEventListener("reset", () => { manual = false; });
+  }
+  bindAutoSlug("org-name", "org-slug");
+  bindAutoSlug("team-name", "team-slug");
+
+  // Token Helpers
   function clearTokens() {
     authSessionSeq += 1;
     refreshInFlight = null;
@@ -295,14 +402,12 @@
     } else if (!isRefresh) {
       safeLocalRemove(STORAGE_REFRESH);
     }
-    // Remove any legacy sessionStorage duplicates once persisted cleanly in localStorage
     sessionStorage.removeItem(STORAGE_ACCESS);
     sessionStorage.removeItem(STORAGE_REFRESH);
     sessionStorage.removeItem(STORAGE_TOKEN_ORIGIN);
     setAuthHintCookie(true);
   }
 
-  // Strictly bind tokens to the exact origin that minted them (prevents cross-origin token exfiltration)
   function getAccessToken(forOrigin) {
     const target = forOrigin || validateOrigin(originInput.value);
     if (!target || safeLocalGet(STORAGE_TOKEN_ORIGIN) !== target) return "";
@@ -315,7 +420,9 @@
     return safeLocalGet(STORAGE_REFRESH) || "";
   }
 
+  // Banners
   function showBanner(msg, kind = "info") {
+    if (!bannerEl) return;
     bannerEl.style.display = "block";
     bannerEl.textContent = msg;
     bannerEl.className = kind === "error"
@@ -323,24 +430,22 @@
       : (kind === "ok" ? "alert-banner alert-ok" : "alert-banner");
   }
 
+  function clearBanner() {
+    if (!bannerEl) return;
+    bannerEl.style.display = "none";
+    bannerEl.textContent = "";
+  }
+
   function showUntrustedOriginPrompt(candidateOrigin) {
     bannerEl.style.display = "block";
     bannerEl.className = "alert-banner";
     bannerEl.textContent = "";
     const wrap = document.createElement("div");
-    wrap.style.display = "flex";
-    wrap.style.flexWrap = "wrap";
-    wrap.style.alignItems = "center";
-    wrap.style.justifyContent = "space-between";
-    wrap.style.gap = "10px";
-
+    wrap.style.cssText = "display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;";
     const msg = document.createElement("span");
     msg.textContent = `URL requested switching server origin to ${candidateOrigin}. Only confirm if you trust this server.`;
-
     const actions = document.createElement("div");
-    actions.style.display = "flex";
-    actions.style.gap = "8px";
-
+    actions.style.cssText = "display:flex;gap:8px;";
     const confirmBtn = document.createElement("button");
     confirmBtn.type = "button";
     confirmBtn.className = "btn btn-sm btn-primary";
@@ -352,7 +457,6 @@
       await checkServer();
       await loadAllAuthenticatedData();
     });
-
     const dismissBtn = document.createElement("button");
     dismissBtn.type = "button";
     dismissBtn.className = "btn btn-sm";
@@ -361,15 +465,9 @@
       pendingUntrustedOrigin = null;
       clearBanner();
     });
-
     actions.append(confirmBtn, dismissBtn);
     wrap.append(msg, actions);
     bannerEl.appendChild(wrap);
-  }
-
-  function clearBanner() {
-    bannerEl.style.display = "none";
-    bannerEl.textContent = "";
   }
 
   async function apiFetch(path, options = {}) {
@@ -398,55 +496,316 @@
     return { resp, data };
   }
 
-  // ================= Navigation Tabs =================
-  const PANE_TITLES = {
-    overview: "Overview",
-    devices: "Connected Devices",
-    sync: "Encrypted Sync Vaults",
-    teams: "Orgs & Teams",
-    shares: "Shared Query Links",
-    pricing: "Plan & Swipe Billing",
-    bootstrap: "Self-Host Setup",
-  };
-
-  function computeInitials(email, displayName) {
-    const src = (displayName || email || "Q").trim();
-    const parts = src.split(/[\s@._-]+/).filter(Boolean);
-    if (parts.length >= 2) return (parts[0][0] + parts[1][0]).toUpperCase();
-    return src.slice(0, 2).toUpperCase() || "Q";
+  // ================= Workspace / Org / Team Switcher =================
+  function resolveActiveWorkspaceMeta() {
+    if (activeWorkspace.kind === "org") {
+      const org = cachedOrgs.find((o) => o.organization_id === activeWorkspace.id);
+      if (org) {
+        return {
+          kind: "org",
+          id: org.organization_id,
+          name: org.name,
+          slug: org.slug,
+          role: org.role || "member",
+          sub: `Organization · ${org.role || "member"}`,
+          avatar: computeInitials(org.name, "O"),
+          org,
+        };
+      }
+    } else if (activeWorkspace.kind === "team") {
+      const tm = cachedTeams.find((t) => t.team_id === activeWorkspace.id);
+      if (tm) {
+        return {
+          kind: "team",
+          id: tm.team_id,
+          name: tm.name,
+          slug: tm.slug,
+          role: tm.role || "member",
+          sub: "Team vault",
+          avatar: computeInitials(tm.name, "T"),
+          team: tm,
+        };
+      }
+    }
+    return {
+      kind: "personal",
+      id: "personal",
+      name: "Personal",
+      slug: "personal",
+      role: "owner",
+      sub: currentServerProfile === "selfhosted" ? "Self-Hosted account" : "Personal account",
+      avatar: computeInitials((cachedMe && (cachedMe.display_name || cachedMe.email)) || currentAccountEmail || "Personal", "P"),
+    };
   }
 
-  function syncIdentityChrome(email, displayName, profile) {
-    const initials = computeInitials(email, displayName);
-    ["portal-topbar-avatar", "portal-sidebar-avatar", "portal-hero-avatar"].forEach((id) => {
-      const el = document.getElementById(id);
-      if (el) el.textContent = initials;
-    });
-    const sideEmail = document.getElementById("portal-sidebar-email");
-    if (sideEmail) sideEmail.textContent = displayName || email || "QryBase Account";
-    const sideEnv = document.getElementById("portal-sidebar-env");
-    if (sideEnv) {
-      sideEnv.textContent = profile === "selfhosted" ? "Self-Hosted Server" : "QryBase Cloud";
+  function validateWorkspaceSelection() {
+    if (activeWorkspace.kind === "org" && !cachedOrgs.some((o) => o.organization_id === activeWorkspace.id)) {
+      saveWorkspaceSelection({ kind: "personal" });
+    } else if (activeWorkspace.kind === "team" && !cachedTeams.some((t) => t.team_id === activeWorkspace.id)) {
+      saveWorkspaceSelection({ kind: "personal" });
     }
   }
 
+  function updateWorkspaceChrome() {
+    const meta = resolveActiveWorkspaceMeta();
+    const swName = el("ws-switcher-name");
+    const swRole = el("ws-switcher-role");
+    const swAv = el("ws-switcher-avatar");
+    const topLabel = el("topbar-ws-label");
+    if (swName) swName.textContent = meta.name;
+    if (swRole) swRole.textContent = meta.sub;
+    if (swAv) swAv.textContent = meta.avatar;
+    if (topLabel) topLabel.textContent = meta.name;
+
+    // Contextual sidebar visibility
+    const isPersonal = meta.kind === "personal";
+    const isOrg = meta.kind === "org";
+    const isTeam = meta.kind === "team";
+
+    const scopeHeading = el("nav-scope-heading");
+    if (scopeHeading) {
+      scopeHeading.textContent = isPersonal ? "Personal" : (isOrg ? "Organization" : "Team");
+    }
+    const teamsLabel = el("nav-teams-label");
+    if (teamsLabel) {
+      teamsLabel.textContent = isPersonal ? "Organizations & Teams" : "Teams";
+    }
+
+    document.querySelectorAll(".portal-nav-btn[data-scope-only]").forEach((btn) => {
+      const only = btn.dataset.scopeOnly;
+      const show = (only === "personal" && isPersonal) || (only === "org-team" && (isOrg || isTeam));
+      btn.classList.toggle("is-hidden", !show);
+    });
+    // Hide Teams nav when already scoped inside a specific Team
+    const teamsNavBtn = document.querySelector('.portal-nav-btn[data-pane="teams"]');
+    if (teamsNavBtn) {
+      teamsNavBtn.classList.toggle("is-hidden", isTeam);
+    }
+
+    // If current pane is now hidden for this workspace scope, fall back cleanly
+    const currentBtn = document.querySelector(`.portal-nav-btn[data-pane="${activePane}"]`);
+    if (currentBtn && currentBtn.classList.contains("is-hidden")) {
+      activatePane(isPersonal ? "overview" : "members", { persist: false });
+    }
+
+    // Update Teams count badge contextually
+    const teamCountEl = el("nav-team-count");
+    if (teamCountEl) {
+      if (isPersonal) {
+        teamCountEl.textContent = String(cachedOrgs.length + cachedTeams.length);
+      } else if (isOrg && activeWorkspaceDetail && activeWorkspaceDetail.kind === "org") {
+        teamCountEl.textContent = String((activeWorkspaceDetail.data.teams || []).length);
+      } else if (isOrg && meta.org && meta.org.team_count != null) {
+        teamCountEl.textContent = String(meta.org.team_count);
+      }
+    }
+
+    // Update Overview contextual header, metrics & CTAs
+    renderOverviewWorkspaceContext();
+  }
+
+  function renderWorkspacePopover() {
+    if (!wsPopover) return;
+    wsPopover.innerHTML = "";
+    const meta = resolveActiveWorkspaceMeta();
+
+    function addGroupLabel(text) {
+      const g = document.createElement("div");
+      g.className = "ws-pop-group";
+      g.textContent = text;
+      wsPopover.appendChild(g);
+    }
+
+    function addItem({ label, rightText, active, nested, isCreate, onClick }) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "ws-pop-item" + (active ? " active" : "") + (nested ? " nested" : "") + (isCreate ? " ws-pop-create" : "");
+      btn.setAttribute("role", "menuitem");
+      const left = document.createElement("span");
+      left.style.cssText = "overflow:hidden;text-overflow:ellipsis;white-space:nowrap;";
+      left.textContent = label;
+      btn.appendChild(left);
+      if (rightText) {
+        const r = document.createElement("span");
+        r.className = "mono";
+        r.style.cssText = "font-size:12px;color:var(--p-muted);flex-shrink:0;";
+        r.textContent = rightText;
+        btn.appendChild(r);
+      } else if (active) {
+        const chk = document.createElement("span");
+        chk.textContent = "✓";
+        chk.style.cssText = "font-weight:800;flex-shrink:0;";
+        btn.appendChild(chk);
+      }
+      btn.addEventListener("click", () => {
+        closeWorkspacePopover();
+        onClick();
+      });
+      wsPopover.appendChild(btn);
+    }
+
+    addGroupLabel("Personal");
+    addItem({
+      label: "Personal account",
+      active: meta.kind === "personal",
+      onClick: () => selectWorkspace({ kind: "personal" }),
+    });
+
+    if (cachedOrgs.length > 0) {
+      const div = document.createElement("div");
+      div.className = "ws-pop-divider";
+      wsPopover.appendChild(div);
+      addGroupLabel("Organizations");
+      for (const org of cachedOrgs) {
+        const isActiveOrg = meta.kind === "org" && meta.id === org.organization_id;
+        addItem({
+          label: org.name,
+          rightText: isActiveOrg ? "✓" : org.role,
+          active: isActiveOrg,
+          onClick: () => selectWorkspace({ kind: "org", id: org.organization_id }),
+        });
+        // Show child teams of this org if known
+        const orgChildTeams = cachedTeams.filter((t) => t.organization_id === org.organization_id);
+        for (const tm of orgChildTeams) {
+          const isActiveTm = meta.kind === "team" && meta.id === tm.team_id;
+          addItem({
+            label: `↳ ${tm.name}`,
+            rightText: isActiveTm ? "✓" : "team",
+            active: isActiveTm,
+            nested: true,
+            onClick: () => selectWorkspace({ kind: "team", id: tm.team_id }),
+          });
+        }
+      }
+    }
+
+    const standaloneTeams = cachedTeams.filter((t) => !t.organization_id || !cachedOrgs.some((o) => o.organization_id === t.organization_id));
+    if (standaloneTeams.length > 0) {
+      const div = document.createElement("div");
+      div.className = "ws-pop-divider";
+      wsPopover.appendChild(div);
+      addGroupLabel("Teams");
+      for (const tm of standaloneTeams) {
+        const isActiveTm = meta.kind === "team" && meta.id === tm.team_id;
+        addItem({
+          label: tm.name,
+          rightText: isActiveTm ? "✓" : "team",
+          active: isActiveTm,
+          onClick: () => selectWorkspace({ kind: "team", id: tm.team_id }),
+        });
+      }
+    }
+
+    const divBottom = document.createElement("div");
+    divBottom.className = "ws-pop-divider";
+    wsPopover.appendChild(divBottom);
+    addItem({
+      label: "+ Create organization",
+      isCreate: true,
+      onClick: () => openModal("modal-create-org"),
+    });
+    addItem({
+      label: "+ Create team",
+      isCreate: true,
+      onClick: () => openCreateTeamModal(),
+    });
+  }
+
+  function openWorkspacePopover(anchorEl) {
+    if (!wsPopover || !isSignedIn) return;
+    renderWorkspacePopover();
+    const rect = anchorEl.getBoundingClientRect();
+    wsPopover.style.top = `${Math.min(window.innerHeight - 120, rect.bottom + 6)}px`;
+    wsPopover.style.left = `${Math.max(12, Math.min(window.innerWidth - 280, rect.left))}px`;
+    wsPopover.classList.add("open");
+    wsSwitcherBtn?.setAttribute("aria-expanded", "true");
+    topbarWsBtn?.setAttribute("aria-expanded", "true");
+  }
+
+  function closeWorkspacePopover() {
+    if (!wsPopover) return;
+    wsPopover.classList.remove("open");
+    wsSwitcherBtn?.setAttribute("aria-expanded", "false");
+    topbarWsBtn?.setAttribute("aria-expanded", "false");
+  }
+
+  wsSwitcherBtn?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    if (wsPopover.classList.contains("open")) closeWorkspacePopover();
+    else openWorkspacePopover(wsSwitcherBtn);
+  });
+  topbarWsBtn?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    if (wsPopover.classList.contains("open")) closeWorkspacePopover();
+    else openWorkspacePopover(topbarWsBtn);
+  });
+  document.addEventListener("click", (e) => {
+    if (wsPopover && wsPopover.classList.contains("open") && !wsPopover.contains(e.target) && e.target !== wsSwitcherBtn && e.target !== topbarWsBtn) {
+      closeWorkspacePopover();
+    }
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && wsPopover && wsPopover.classList.contains("open")) {
+      closeWorkspacePopover();
+    }
+  });
+
+  async function selectWorkspace(ws, { targetPane } = {}) {
+    saveWorkspaceSelection(ws);
+    activeWorkspaceDetail = null;
+    updateWorkspaceChrome();
+    renderTeamsPane();
+    renderSyncScopes(cachedSyncResp);
+    if (targetPane) {
+      activatePane(targetPane);
+    } else if ((ws.kind === "org" || ws.kind === "team") && (activePane === "devices" || activePane === "shares")) {
+      activatePane("members");
+    }
+    if (ws.kind === "org") {
+      await fetchOrgDetail(ws.id);
+    } else if (ws.kind === "team") {
+      await fetchTeamDetail(ws.id);
+    }
+  }
+
+  // ================= Navigation =================
   function activatePane(name, { persist = true } = {}) {
-    const target = document.getElementById(`pane-${name}`) ? name : "overview";
+    const target = el(`pane-${name}`) ? name : "overview";
+    activePane = target;
     document.querySelectorAll(".portal-nav-btn").forEach((b) => {
       b.classList.toggle("active", b.dataset.pane === target);
     });
     document.querySelectorAll(".portal-pane").forEach((p) => {
       p.classList.toggle("active", p.id === `pane-${target}`);
     });
-    const crumb = document.getElementById("portal-breadcrumb-label");
-    if (crumb) crumb.textContent = PANE_TITLES[target] || "Overview";
+    const crumb = el("portal-breadcrumb-label");
+    if (crumb) {
+      if (target === "teams" && activeWorkspace.kind === "personal") {
+        crumb.textContent = "Organizations & Teams";
+      } else {
+        crumb.textContent = PANE_TITLES[target] || "Overview";
+      }
+    }
     if (persist) {
       try { sessionStorage.setItem(STORAGE_ACTIVE_PANE, target); } catch {}
     }
+    setDrawerOpen(false);
   }
 
   document.querySelectorAll(".portal-nav-btn").forEach((btn) => {
     btn.addEventListener("click", () => activatePane(btn.dataset.pane));
+  });
+
+  // Member underline tabs
+  document.querySelectorAll("[data-member-tab]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      activeMemberTab = btn.dataset.memberTab === "pending" ? "pending" : "active";
+      document.querySelectorAll("[data-member-tab]").forEach((b) => {
+        b.classList.toggle("active", b.dataset.memberTab === activeMemberTab);
+      });
+      el("members-active-wrap")?.classList.toggle("is-hidden", activeMemberTab !== "active");
+      el("members-pending-wrap")?.classList.toggle("is-hidden", activeMemberTab !== "pending");
+    });
   });
 
   // ================= Server Health & Discovery =================
@@ -456,22 +815,19 @@
     try {
       origin = getOrigin();
     } catch (err) {
-      healthPill.className = "badge badge-danger mono";
-      healthPill.textContent = "Invalid Origin";
+      if (healthPill) { healthPill.className = "pill pill-danger mono"; healthPill.textContent = "Invalid Origin"; }
       showBanner(err.message, "error");
       return false;
     }
     const tokenOrigin = safeLocalGet(STORAGE_TOKEN_ORIGIN);
     if (tokenOrigin && tokenOrigin !== origin) {
-      // Zero-trust isolation: never reuse tokens issued by a different server origin.
       clearTokens();
       clearPkce();
       clearAuthenticatedDOM();
       updateAuthChrome(null);
     }
     safeLocalSet(STORAGE_ORIGIN, origin);
-    healthPill.className = "badge badge-neutral mono";
-    healthPill.textContent = "Checking…";
+    if (healthPill) { healthPill.className = "pill mono"; healthPill.textContent = "Checking…"; }
     try {
       const [hz, rz, oidc, jwks, pricing, providers] = await Promise.all([
         apiFetch("/healthz", { noAuth: true, originOverride: origin }),
@@ -484,52 +840,44 @@
       if (myCheckSeq !== checkServerSeq) return false;
       const googleEnabled = Boolean(providers && providers.data && providers.data.google === true);
       setGoogleButtonVisible(googleEnabled, origin);
-      const prof = (hz.data && hz.data.profile) || "unknown";
+      const prof = (hz.data && hz.data.profile) || "saas";
       const ver = (hz.data && hz.data.version) || "0.1.0";
-      healthPill.className = "badge mono";
-      healthPill.textContent = `Ready · ${(rz.data && rz.data.database) || "pg18"} · v${ver}`;
-      profileBadge.className = prof === "selfhosted" ? "badge mono portal-topbar-authed" : "badge badge-warn mono portal-topbar-authed";
-      profileBadge.textContent = prof === "selfhosted" ? "Self-Hosted" : "Cloud";
-
-      document.getElementById("discovery-json").textContent = JSON.stringify(oidc.data, null, 2);
+      currentServerProfile = prof;
+      if (healthPill) {
+        healthPill.className = "pill pill-accent mono";
+        healthPill.textContent = `Ready · ${(rz.data && rz.data.database) || "pg18"} · v${ver}`;
+      }
+      const discEl = el("discovery-json");
+      if (discEl) discEl.textContent = JSON.stringify(oidc.data, null, 2);
 
       const keys = (jwks.data && jwks.data.keys) || [];
-      document.getElementById("ov-jwks-count").textContent = `${keys.length} Ed25519 key(s)`;
-      document.getElementById("ov-jwks-kid").textContent = keys[0] ? `kid: ${keys[0].kid}` : "No signing keys";
+      const jc = el("ov-jwks-count");
+      const jk = el("ov-jwks-kid");
+      if (jc) jc.textContent = `${keys.length} key${keys.length === 1 ? "" : "s"}`;
+      if (jk) jk.textContent = keys[0] ? `kid: ${keys[0].kid}` : "No signing keys";
 
       renderPricing(pricing.data);
       return true;
     } catch (err) {
       if (myCheckSeq !== checkServerSeq) return false;
       setGoogleButtonVisible(false);
-      healthPill.className = "badge badge-danger mono";
-      healthPill.textContent = "Unreachable";
-      profileBadge.className = "badge badge-danger mono portal-topbar-authed";
-      profileBadge.textContent = "Offline";
-      document.getElementById("discovery-json").textContent = "Server unreachable.";
-      document.getElementById("ov-jwks-count").textContent = "—";
-      document.getElementById("ov-jwks-kid").textContent = "/v2/entitlement-keys";
-      document.getElementById("pricing-profile-pill").textContent = "—";
-      document.getElementById("pricing-plans-grid").innerHTML = "";
+      if (healthPill) { healthPill.className = "pill pill-danger mono"; healthPill.textContent = "Unreachable"; }
+      const discEl = el("discovery-json");
+      if (discEl) discEl.textContent = "Server unreachable.";
       showBanner(`Could not reach ${origin}: ${err.message}`, "error");
       return false;
     }
   }
 
+  // ================= Billing & Swipe =================
   function stopSwipePolling() {
-    if (swipePollTimer) {
-      clearInterval(swipePollTimer);
-      swipePollTimer = null;
-    }
+    if (swipePollTimer) { clearInterval(swipePollTimer); swipePollTimer = null; }
     swipePollCount = 0;
   }
 
   function formatMoney(amount, currency) {
     const val = Number(amount || 0);
-    if (currency === "MVR") {
-      return `MVR ${val.toFixed(2)}`;
-    }
-    return `$${val.toFixed(2)} USD`;
+    return currency === "MVR" ? `MVR ${val.toFixed(2)}` : `$${val.toFixed(2)} USD`;
   }
 
   function formatDisplayPrice(planId, cadence, currency) {
@@ -537,10 +885,7 @@
     let usdMonth = 0;
     if (planId === "pro") usdMonth = cadence === "monthly" ? 9 : 7;
     else if (planId === "team") usdMonth = cadence === "monthly" ? 19 : 15;
-    if (currency === "MVR") {
-      return `MVR ${Math.round(usdMonth * currentMvrPerUsd)}`;
-    }
-    return `$${usdMonth}`;
+    return currency === "MVR" ? `MVR ${Math.round(usdMonth * currentMvrPerUsd)}` : `$${usdMonth}`;
   }
 
   function computeCheckoutTotal(planId, cadence, seats, currency) {
@@ -548,10 +893,9 @@
     let usd = 0;
     if (planId === "pro") usd = cadence === "monthly" ? 9 : 84;
     else if (planId === "team") usd = (cadence === "monthly" ? 19 : 180) * s;
-    if (currency === "MVR") {
-      return Math.round(usd * currentMvrPerUsd * 100) / 100;
-    }
-    return Math.round(usd * 100) / 100;
+    return currency === "MVR"
+      ? Math.round(usd * currentMvrPerUsd * 100) / 100
+      : Math.round(usd * 100) / 100;
   }
 
   function inferCurrentPlanId() {
@@ -564,32 +908,38 @@
     return "free";
   }
 
+  function planDisplayLabel(planId) {
+    if (planId === "selfhosted") return "Self-Hosted";
+    if (planId === "team") return "Team";
+    if (planId === "pro") return "Pro";
+    return "Free";
+  }
+
   function updateSubscriptionSummary() {
-    const planEl = document.getElementById("sub-current-plan");
-    const statusEl = document.getElementById("sub-current-status");
-    const detailEl = document.getElementById("sub-current-detail");
-    const gwPill = document.getElementById("sub-gateway-pill");
-    const historyCard = document.getElementById("billing-history-card");
-    if (!planEl || !statusEl || !detailEl) return;
+    const planEl = el("sub-current-plan");
+    const statusEl = el("sub-current-status");
+    const detailEl = el("sub-current-detail");
+    const gwPill = el("sub-gateway-pill");
+    const historyCard = el("billing-history-card");
+    const sum4 = el("sum-4-val");
+    const sum4Note = el("sum-4-note");
 
     const planId = inferCurrentPlanId();
     const sub = billingOverview && billingOverview.subscription;
+    if (sum4) sum4.textContent = planDisplayLabel(planId);
+    if (sum4Note) sum4Note.textContent = planId === "selfhosted" ? "All features unlocked" : "Manage billing";
+
+    if (!planEl || !statusEl || !detailEl) return;
     if (gwPill) {
-      if (currentServerProfile === "selfhosted") {
-        gwPill.textContent = "Self-Hosted · No Billing";
-      } else if (billingOverview && billingOverview.checkout_ready) {
-        gwPill.textContent = billingOverview.environment === "sandbox" ? "Swipe Sandbox" : "Swipe · Live";
-      } else {
-        gwPill.textContent = "Swipe · Setup Pending";
-      }
+      if (currentServerProfile === "selfhosted") gwPill.textContent = "Self-Hosted";
+      else if (billingOverview && billingOverview.checkout_ready) gwPill.textContent = billingOverview.environment === "sandbox" ? "Swipe Sandbox" : "Swipe Live";
+      else gwPill.textContent = "Swipe Pending";
     }
-    if (historyCard) {
-      historyCard.style.display = currentServerProfile === "selfhosted" ? "none" : "block";
-    }
+    if (historyCard) historyCard.style.display = currentServerProfile === "selfhosted" ? "none" : "block";
 
     if (planId === "selfhosted") {
       planEl.textContent = "Self-Hosted (Unlimited)";
-      statusEl.textContent = "All Features Unlocked";
+      statusEl.textContent = "Unlocked";
       detailEl.textContent = "Running on your own server under Apache-2.0 — unlimited devices and all 12 Pro & Team features enabled.";
     } else if (planId === "team") {
       planEl.textContent = `QryBase Team${sub && sub.seats > 1 ? ` (${sub.seats} seats)` : ""}`;
@@ -610,14 +960,14 @@
 
   function updateSwipeCheckoutPreview() {
     if (!activeCheckoutPlan) return;
-    const titleEl = document.getElementById("swipe-checkout-title");
-    const seatsWrap = document.getElementById("swipe-seats-wrap");
-    const seatsInput = document.getElementById("swipe-seats-input");
-    const methodSelect = document.getElementById("swipe-method-select");
-    const vpaWrap = document.getElementById("swipe-vpa-wrap");
-    const totalEl = document.getElementById("swipe-total-amount");
-    const submitBtn = document.getElementById("swipe-checkout-submit");
-    const hintEl = document.getElementById("swipe-checkout-hint");
+    const titleEl = el("swipe-checkout-title");
+    const seatsWrap = el("swipe-seats-wrap");
+    const seatsInput = el("swipe-seats-input");
+    const methodSelect = el("swipe-method-select");
+    const vpaWrap = el("swipe-vpa-wrap");
+    const totalEl = el("swipe-total-amount");
+    const submitBtn = el("swipe-checkout-submit");
+    const hintEl = el("swipe-checkout-hint");
     if (!titleEl || !totalEl) return;
 
     const isTeam = activeCheckoutPlan === "team";
@@ -638,14 +988,14 @@
     }
     if (hintEl) {
       hintEl.textContent = ready
-        ? "Creates a verified Swipe Merchant payment request (USD or MVR) and unlocks your subscription immediately upon confirmation."
-        : "Swipe is configured as the default payment processor. Add SWIPE_CLIENT_ID, SWIPE_CLIENT_SECRET, and SWIPE_WEBHOOK_SECRET on the server to process live checkouts.";
+        ? "Creates a verified Swipe payment request (USD or MVR) and activates immediately on confirmation."
+        : "Configure Swipe merchant credentials on the server to process live checkouts.";
     }
   }
 
   function openSwipeCheckout(planId) {
     activeCheckoutPlan = planId;
-    const card = document.getElementById("swipe-checkout-card");
+    const card = el("swipe-checkout-card");
     if (card) {
       card.style.display = "block";
       updateSwipeCheckoutPreview();
@@ -658,19 +1008,17 @@
     try {
       const u = new URL(raw);
       return u.protocol === "https:" || (u.protocol === "http:" && (u.hostname === "127.0.0.1" || u.hostname === "localhost"));
-    } catch {
-      return false;
-    }
+    } catch { return false; }
   }
 
   function renderActiveSwipePayment(payment) {
     activeSwipePayment = payment;
-    const box = document.getElementById("swipe-active-payment");
-    const badge = document.getElementById("swipe-pay-status-badge");
-    const refLine = document.getElementById("swipe-pay-ref-line");
-    const openLink = document.getElementById("swipe-pay-open-link");
-    const qrBox = document.getElementById("swipe-pay-qr-box");
-    const helpText = document.getElementById("swipe-pay-help-text");
+    const box = el("swipe-active-payment");
+    const badge = el("swipe-pay-status-badge");
+    const refLine = el("swipe-pay-ref-line");
+    const openLink = el("swipe-pay-open-link");
+    const qrBox = el("swipe-pay-qr-box");
+    const helpText = el("swipe-pay-help-text");
     if (!box || !badge || !refLine || !openLink || !qrBox || !helpText) return;
 
     if (!payment) {
@@ -682,8 +1030,8 @@
     box.style.display = "block";
     badge.textContent = payment.status || "PENDING";
     badge.className = payment.status === "COMPLETED"
-      ? "badge mono"
-      : (payment.status === "EXPIRED" || payment.status === "CANCELLED" ? "badge badge-danger mono" : "badge badge-warn mono");
+      ? "pill pill-accent mono"
+      : (payment.status === "EXPIRED" || payment.status === "CANCELLED" ? "pill pill-danger mono" : "pill pill-warn mono");
 
     const refParts = [];
     if (payment.reference) refParts.push(`Ref: ${payment.reference}`);
@@ -702,45 +1050,35 @@
     qrBox.innerHTML = "";
     if (payment.payment_type === "QR" && payment.status === "PENDING") {
       qrBox.style.display = "block";
-      const wrap = document.createElement("div");
-      wrap.style.display = "flex";
-      wrap.style.flexDirection = "column";
-      wrap.style.gap = "8px";
       if (payment.qr_data && (/^iVBORw0KGgo/.test(payment.qr_data) || /^\/9j\//.test(payment.qr_data))) {
         const img = document.createElement("img");
         img.alt = "Swipe Payment QR Code";
-        img.style.maxWidth = "220px";
-        img.style.borderRadius = "8px";
-        img.style.background = "#FFFFFF";
-        img.style.padding = "8px";
+        img.style.cssText = "max-width:210px;border-radius:8px;background:#FFFFFF;padding:8px;";
         const mime = payment.qr_data.startsWith("/9j/") ? "image/jpeg" : "image/png";
         img.src = `data:${mime};base64,${payment.qr_data}`;
-        wrap.appendChild(img);
+        qrBox.appendChild(img);
       } else if (payment.qr_data) {
         const pre = document.createElement("pre");
         pre.className = "code-box mono";
-        pre.style.fontSize = "11px";
-        pre.style.maxHeight = "92px";
         pre.textContent = payment.qr_data;
-        wrap.appendChild(pre);
+        qrBox.appendChild(pre);
       }
-      qrBox.appendChild(wrap);
     } else {
       qrBox.style.display = "none";
     }
 
     if (payment.status === "COMPLETED") {
-      helpText.textContent = "Payment confirmed by Swipe! Your subscription and entitlements are active immediately.";
+      helpText.textContent = "Payment confirmed by Swipe. Your subscription and entitlements are active.";
       stopSwipePolling();
     } else if (payment.status === "EXPIRED" || payment.status === "CANCELLED") {
-      helpText.textContent = `This Swipe payment is ${payment.status.toLowerCase()}. Create a fresh payment request above to try again.`;
+      helpText.textContent = `This Swipe payment is ${payment.status.toLowerCase()}. Create a new payment request above.`;
       stopSwipePolling();
     } else if (payment.payment_type === "CONTACT") {
-      helpText.textContent = `Payment request sent to ${payment.recipient_vpa || "your Swipe VPA"}. Approve it inside your Swipe app — checking automatically every few seconds…`;
+      helpText.textContent = `Payment request sent to ${payment.recipient_vpa || "your Swipe VPA"}. Approve it in the Swipe app…`;
     } else if (payment.payment_type === "QR") {
-      helpText.textContent = `Scan or enter Short Code ${payment.short_code || "(see above)"} inside the Swipe app — checking automatically every few seconds…`;
+      helpText.textContent = `Scan or enter Short Code ${payment.short_code || "(see above)"} inside the Swipe app…`;
     } else {
-      helpText.textContent = "Click Open Swipe Payment Portal above to complete payment in Swipe — checking automatically every few seconds…";
+      helpText.textContent = "Open the Swipe portal above to finish payment — checking status automatically…";
     }
   }
 
@@ -748,19 +1086,11 @@
     if (!paymentID || !isSignedIn) return;
     const myAuthSeq = authSessionSeq;
     let reqOrigin;
+    try { reqOrigin = getOrigin(); } catch { return; }
     try {
-      reqOrigin = getOrigin();
-    } catch {
-      return;
-    }
-    try {
-      const { data } = await apiFetch(`/v2/billing/payments/${encodeURIComponent(paymentID)}`, {
-        originOverride: reqOrigin,
-      });
+      const { data } = await apiFetch(`/v2/billing/payments/${encodeURIComponent(paymentID)}`, { originOverride: reqOrigin });
       if (myAuthSeq !== authSessionSeq || !data) return;
-      if (data.payment) {
-        renderActiveSwipePayment(data.payment);
-      }
+      if (data.payment) renderActiveSwipePayment(data.payment);
       if (data.subscription && billingOverview) {
         billingOverview.subscription = data.subscription;
         if (Array.isArray(data.subscription.features) && currentServerProfile !== "selfhosted") {
@@ -777,9 +1107,7 @@
         showBanner(`Swipe payment status: ${data.payment.status}.`, "ok");
       }
     } catch (err) {
-      if (!silent && myAuthSeq === authSessionSeq) {
-        showBanner(`Status check failed: ${err.message}`, "error");
-      }
+      if (!silent && myAuthSeq === authSessionSeq) showBanner(`Status check failed: ${err.message}`, "error");
     }
   }
 
@@ -789,52 +1117,33 @@
     swipePollCount = 0;
     swipePollTimer = setInterval(() => {
       swipePollCount += 1;
-      if (!isSignedIn || swipePollCount > 120) {
-        stopSwipePolling();
-        return;
-      }
+      if (!isSignedIn || swipePollCount > 120) { stopSwipePolling(); return; }
       pollSwipePaymentStatus(paymentID, true);
     }, 3500);
   }
 
   function renderBillingPayments(payments) {
-    const tbody = document.getElementById("billing-payments-tbody");
+    const tbody = el("billing-payments-tbody");
     if (!tbody) return;
     tbody.innerHTML = "";
     if (!payments || payments.length === 0) {
-      tbody.innerHTML = `<tr><td colspan="7" class="null">No Swipe payments yet.</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="7" class="cell-muted" style="text-align:center;padding:28px;">No Swipe payments yet.</td></tr>`;
       return;
     }
     for (const p of payments) {
       const tr = document.createElement("tr");
-      const tdDate = document.createElement("td");
-      tdDate.className = "mono";
-      tdDate.textContent = formatUtcTimestamp(p.created_at).slice(0, 16);
-
-      const tdPlan = document.createElement("td");
-      tdPlan.textContent = `${p.plan_id === "team" ? "Team" : "Pro"} (${p.billing_interval})${p.seats > 1 ? ` ×${p.seats}` : ""}`;
-
-      const tdMethod = document.createElement("td");
-      tdMethod.className = "mono";
-      tdMethod.textContent = p.payment_type || "LINK";
-
-      const tdRef = document.createElement("td");
-      tdRef.className = "mono";
-      tdRef.textContent = p.reference || p.short_code || p.id.slice(0, 8);
-
-      const tdAmt = document.createElement("td");
-      tdAmt.className = "mono";
-      tdAmt.textContent = formatMoney(p.amount, p.currency);
-
+      const tdDate = document.createElement("td"); tdDate.className = "mono"; tdDate.textContent = formatUtcTimestamp(p.created_at).slice(0, 16);
+      const tdPlan = document.createElement("td"); tdPlan.textContent = `${p.plan_id === "team" ? "Team" : "Pro"} (${p.billing_interval})${p.seats > 1 ? ` ×${p.seats}` : ""}`;
+      const tdMethod = document.createElement("td"); tdMethod.className = "mono"; tdMethod.textContent = p.payment_type || "LINK";
+      const tdRef = document.createElement("td"); tdRef.className = "mono"; tdRef.textContent = p.reference || p.short_code || p.id.slice(0, 8);
+      const tdAmt = document.createElement("td"); tdAmt.className = "mono"; tdAmt.textContent = formatMoney(p.amount, p.currency);
       const tdStatus = document.createElement("td");
       const st = document.createElement("span");
-      st.className = p.status === "COMPLETED"
-        ? "badge mono"
-        : (p.status === "PENDING" ? "badge badge-warn mono" : "badge badge-danger mono");
+      st.className = p.status === "COMPLETED" ? "pill pill-accent mono" : (p.status === "PENDING" ? "pill pill-warn mono" : "pill pill-danger mono");
       st.textContent = p.status;
       tdStatus.appendChild(st);
-
       const tdAct = document.createElement("td");
+      tdAct.className = "cell-actions";
       if (p.status === "PENDING") {
         const chk = document.createElement("button");
         chk.type = "button";
@@ -847,10 +1156,9 @@
         });
         tdAct.appendChild(chk);
       } else {
-        tdAct.className = "null";
+        tdAct.className = "cell-actions cell-muted";
         tdAct.textContent = "—";
       }
-
       tr.append(tdDate, tdPlan, tdMethod, tdRef, tdAmt, tdStatus, tdAct);
       tbody.appendChild(tr);
     }
@@ -859,19 +1167,13 @@
   async function loadBillingOverview() {
     if (!isSignedIn) return;
     let origin;
-    try {
-      origin = getOrigin();
-    } catch {
-      return;
-    }
+    try { origin = getOrigin(); } catch { return; }
     const myAuthSeq = authSessionSeq;
     try {
       const { data } = await apiFetch("/v2/billing/subscription", { originOverride: origin });
       if (myAuthSeq !== authSessionSeq || !data) return;
       billingOverview = data;
-      if (typeof data.mvr_per_usd === "number" && data.mvr_per_usd > 0) {
-        currentMvrPerUsd = data.mvr_per_usd;
-      }
+      if (typeof data.mvr_per_usd === "number" && data.mvr_per_usd > 0) currentMvrPerUsd = data.mvr_per_usd;
       if (data.subscription && Array.isArray(data.subscription.features) && currentServerProfile !== "selfhosted") {
         unlockedFeatures = new Set(data.subscription.features);
         renderFeatureGrid();
@@ -880,7 +1182,6 @@
       renderPricing(lastPricingCatalog);
       updateSwipeCheckoutPreview();
     } catch (err) {
-      // 404/403 is expected on PROFILE=selfhosted where commercial billing is unmounted.
       if (err && (err.status === 404 || err.status === 403)) {
         billingOverview = null;
         renderPricing(lastPricingCatalog);
@@ -891,8 +1192,8 @@
   function renderPricing(catalog) {
     lastPricingCatalog = catalog || lastPricingCatalog;
     const data = lastPricingCatalog;
-    const grid = document.getElementById("pricing-plans-grid");
-    const pill = document.getElementById("pricing-profile-pill");
+    const grid = el("pricing-plans-grid");
+    const pill = el("pricing-profile-pill");
     if (!data || !grid || !pill) return;
     currentServerProfile = data.profile || currentServerProfile;
     pill.textContent = data.profile === "selfhosted" ? "Self-Hosted" : "QryBase Cloud";
@@ -902,31 +1203,20 @@
     if (plans.length === 0 || currentServerProfile === "selfhosted") {
       const div = document.createElement("div");
       div.className = "pricing-card featured";
-      div.innerHTML = `<div class="pricing-head"><div class="pricing-tier">Self-Hosted Edition</div><div class="pricing-price"><span class="amount">$0</span><span class="period">Apache-2.0</span></div><p class="pricing-desc">Commercial billing is disabled in <code>PROFILE=selfhosted</code>. Unlimited devices and all 12 Pro &amp; Team features are unlocked automatically via your server's signing key.</p></div>`;
+      div.innerHTML = `<div class="pricing-tier">Self-Hosted Edition</div><div class="pricing-price"><span class="amount">$0</span><span class="period">Apache-2.0</span></div><p class="pricing-desc">Commercial billing is disabled in <code>PROFILE=selfhosted</code>. Unlimited devices and all 12 Pro &amp; Team features are unlocked automatically.</p>`;
       grid.appendChild(div);
       return;
     }
 
     const activePlanId = inferCurrentPlanId();
     const desiredPlan = sessionStorage.getItem(STORAGE_DESIRED_PLAN) || "";
-
     for (const plan of plans) {
-      const meta = PLAN_META[plan.id] || {
-        monthly: "—",
-        annual: "—",
-        periodMonthly: "",
-        periodAnnual: "",
-        desc: "",
-        highlights: [],
-      };
+      const meta = PLAN_META[plan.id] || { periodMonthly: "", periodAnnual: "", desc: "", highlights: [] };
       const isCurrent = plan.id === activePlanId;
       const isHighlighted = plan.id === desiredPlan || (!desiredPlan && plan.id === "pro");
 
       const card = document.createElement("div");
       card.className = "pricing-card" + (isHighlighted ? " featured" : "");
-
-      const head = document.createElement("div");
-      head.className = "pricing-head";
 
       const tierRow = document.createElement("div");
       tierRow.className = "pricing-tier-row";
@@ -936,12 +1226,12 @@
       tierRow.appendChild(tierName);
       if (isCurrent) {
         const curBadge = document.createElement("span");
-        curBadge.className = "badge";
-        curBadge.textContent = "Current Plan";
+        curBadge.className = "pill pill-accent";
+        curBadge.textContent = "Current";
         tierRow.appendChild(curBadge);
       } else if (plan.id === desiredPlan) {
         const selBadge = document.createElement("span");
-        selBadge.className = "badge badge-warn";
+        selBadge.className = "pill pill-warn";
         selBadge.textContent = "Selected";
         tierRow.appendChild(selBadge);
       }
@@ -960,24 +1250,18 @@
       desc.className = "pricing-desc";
       desc.textContent = meta.desc || `Up to ${plan.max_devices == null ? "unlimited" : plan.max_devices} devices.`;
 
-      head.append(tierRow, priceWrap, desc);
-
       const cta = document.createElement("button");
       cta.type = "button";
       cta.style.width = "100%";
       if (plan.id === "free") {
         cta.className = "btn";
-        cta.textContent = isCurrent ? "Your Active Plan" : "Included with Account";
+        cta.textContent = isCurrent ? "Active plan" : "Included with account";
         cta.disabled = true;
       } else {
         cta.className = isHighlighted ? "btn btn-primary" : "btn";
         const cadenceLabel = currentBillingCadence === "monthly" ? "Monthly" : "Annual";
-        cta.textContent = isCurrent
-          ? `Extend ${plan.name} with Swipe`
-          : `Pay with Swipe — ${plan.name} (${cadenceLabel})`;
-        cta.addEventListener("click", () => {
-          openSwipeCheckout(plan.id);
-        });
+        cta.textContent = isCurrent ? `Extend ${plan.name}` : `Subscribe to ${plan.name} (${cadenceLabel})`;
+        cta.addEventListener("click", () => openSwipeCheckout(plan.id));
       }
 
       const list = document.createElement("ul");
@@ -991,12 +1275,12 @@
         list.appendChild(li);
       }
 
-      card.append(head, cta, list);
+      card.append(tierRow, priceWrap, desc, cta, list);
       grid.appendChild(card);
     }
   }
 
-  // ================= OAuth2 PKCE (S256) Browser Flow =================
+  // ================= OAuth2 PKCE (S256) =================
   function randomBase64Url(byteLen) {
     const bytes = new Uint8Array(byteLen);
     crypto.getRandomValues(bytes);
@@ -1019,18 +1303,8 @@
 
   async function startPKCESignIn(email, { provider = "" } = {}) {
     let origin;
-    try {
-      origin = getOrigin();
-    } catch (err) {
-      showBanner(err.message, "error");
-      return;
-    }
-    const hasExistingSession = Boolean(
-      safeLocalGet(STORAGE_TOKEN_ORIGIN)
-      || safeLocalGet(STORAGE_ACCESS)
-      || safeLocalGet(STORAGE_REFRESH)
-    );
-    if (hasExistingSession) {
+    try { origin = getOrigin(); } catch (err) { showBanner(err.message, "error"); return; }
+    if (safeLocalGet(STORAGE_TOKEN_ORIGIN) || safeLocalGet(STORAGE_ACCESS) || safeLocalGet(STORAGE_REFRESH)) {
       clearTokens();
       clearPkce();
       clearAuthenticatedDOM();
@@ -1053,12 +1327,8 @@
       code_challenge: challenge,
       code_challenge_method: "S256",
     });
-    if (email) {
-      qs.set("login_hint", email);
-    }
-    if (provider) {
-      qs.set("provider", provider);
-    }
+    if (email) qs.set("login_hint", email);
+    if (provider) qs.set("provider", provider);
     window.location.assign(`${origin}/oauth/authorize?${qs.toString()}`);
   }
 
@@ -1070,40 +1340,26 @@
     const iss = urlParams.get("iss");
     if (!code && !oauthErr) return;
 
-    // Clean OAuth params from browser address bar immediately before any fallible check
     window.history.replaceState({}, document.title, portalRedirectURI());
-
     const expectedState = sessionStorage.getItem(STORAGE_PKCE_STATE);
     const verifier = sessionStorage.getItem(STORAGE_PKCE_VERIFIER);
     const pkceOrigin = validateOrigin(sessionStorage.getItem(STORAGE_PKCE_ORIGIN));
     clearPkce();
 
     if (oauthErr) {
-      // Only trust attacker-controlled error_description text when CSRF state matches an active PKCE attempt
       if (expectedState && state === expectedState) {
-        const detail = oauthErrDesc ? `${oauthErr}: ${oauthErrDesc}` : oauthErr;
-        showBanner(`Sign-in declined or failed (${detail}).`, "error");
+        showBanner(`Sign-in declined or failed (${oauthErrDesc ? `${oauthErr}: ${oauthErrDesc}` : oauthErr}).`, "error");
       } else {
         showBanner("Ignored unverified OAuth error callback (state mismatch).", "error");
       }
       return;
     }
-
-    if (!pkceOrigin) {
-      showBanner("Missing PKCE server origin in sessionStorage; please retry sign-in.", "error");
-      return;
-    }
-
-    if (!expectedState || state !== expectedState) {
-      showBanner("OAuth state mismatch — sign-in aborted for CSRF safety.", "error");
+    if (!pkceOrigin || !expectedState || state !== expectedState || !verifier) {
+      showBanner("Sign-in session expired or state mismatch; please try again.", "error");
       return;
     }
     if (!iss || iss.replace(/\/+$/, "") !== pkceOrigin) {
-      showBanner(`RFC 9207 issuer mismatch: expected ${pkceOrigin}, got ${iss || "(missing)"}.`, "error");
-      return;
-    }
-    if (!verifier) {
-      showBanner("Missing PKCE verifier in sessionStorage; please retry sign-in.", "error");
+      showBanner(`Issuer mismatch: expected ${pkceOrigin}, got ${iss || "(missing)"}.`, "error");
       return;
     }
 
@@ -1125,26 +1381,23 @@
         headers: { "Content-Type": "application/x-www-form-urlencoded" },
         body: form.toString(),
       });
-      if (!data || typeof data.access_token !== "string" || data.access_token.length === 0) {
-        throw new Error("Server returned an empty or malformed access_token.");
+      if (!data || typeof data.access_token !== "string" || !data.access_token) {
+        throw new Error("Server returned an empty access token.");
       }
       storeTokens(pkceOrigin, data.access_token, data.refresh_token);
-      showBanner("Authenticated via OAuth 2.0 PKCE (S256) + RFC 9207.", "ok");
+      showBanner("Signed in to QryBase.", "ok");
     } catch (err) {
       showBanner(`Token exchange failed: ${err.message}`, "error");
     }
   }
 
-  // Single-flight refresh-token rotation mutex prevents concurrent 401s from double-spending a single-use token
   async function performTokenRefresh(origin) {
     const myAuthSeq = authSessionSeq;
     if (refreshInFlight && refreshInFlight.origin === origin && refreshInFlight.authSeq === myAuthSeq) {
       return refreshInFlight.promise;
     }
     const rt = getRefreshToken(origin);
-    if (!rt) {
-      throw Object.assign(new Error("No refresh token available in current session."), { status: 401 });
-    }
+    if (!rt) throw Object.assign(new Error("No refresh token available."), { status: 401 });
     const flight = { origin, authSeq: myAuthSeq, promise: null };
     flight.promise = (async () => {
       try {
@@ -1160,158 +1413,21 @@
           headers: { "Content-Type": "application/x-www-form-urlencoded" },
           body: form.toString(),
         });
-        if (myAuthSeq !== authSessionSeq) {
-          throw Object.assign(new Error("Session changed during token refresh."), { status: 401 });
-        }
-        if (!data || typeof data.access_token !== "string" || data.access_token.length === 0) {
-          throw Object.assign(new Error("Malformed token response during refresh."), { status: 401 });
+        if (myAuthSeq !== authSessionSeq) throw Object.assign(new Error("Session changed."), { status: 401 });
+        if (!data || typeof data.access_token !== "string" || !data.access_token) {
+          throw Object.assign(new Error("Malformed token response."), { status: 401 });
         }
         storeTokens(origin, data.access_token, data.refresh_token, { isRefresh: true });
         return data;
       } finally {
-        if (refreshInFlight === flight) {
-          refreshInFlight = null;
-        }
+        if (refreshInFlight === flight) refreshInFlight = null;
       }
     })();
     refreshInFlight = flight;
     return flight.promise;
   }
 
-  async function rotateRefreshToken() {
-    let origin;
-    try {
-      origin = getOrigin();
-    } catch (err) {
-      showBanner(err.message, "error");
-      return;
-    }
-    const myAuthSeq = authSessionSeq;
-    try {
-      await performTokenRefresh(origin);
-      if (myAuthSeq !== authSessionSeq) return;
-      showBanner("Rotated refresh token cleanly (single-use family preserved).", "ok");
-      await loadAllAuthenticatedData(false);
-    } catch (err) {
-      if (myAuthSeq !== authSessionSeq) return;
-      if (err.status === 401 || err.status === 400) {
-        clearTokens();
-        clearAuthenticatedDOM();
-        updateAuthChrome(null);
-      }
-      showBanner(`Refresh rotation failed: ${err.message}`, "error");
-    }
-  }
-
-  function clearTeamDetailDOM() {
-    document.getElementById("team-detail-panel").style.display = "none";
-    document.getElementById("team-detail-title").textContent = "Team Details";
-    document.getElementById("team-seats-line").textContent = "";
-    document.getElementById("team-members-tbody").innerHTML = "";
-    document.getElementById("team-invites-tbody").innerHTML = "";
-  }
-
-  function clearOrgDetailDOM() {
-    const panel = document.getElementById("org-detail-panel");
-    if (panel) panel.style.display = "none";
-    const title = document.getElementById("org-detail-title");
-    if (title) title.textContent = "Organization Details";
-    const scope = document.getElementById("org-detail-scope");
-    if (scope) scope.textContent = "";
-    const meta = document.getElementById("org-detail-meta");
-    if (meta) meta.textContent = "";
-    const mb = document.getElementById("org-members-tbody");
-    if (mb) mb.innerHTML = "";
-    const ib = document.getElementById("org-invites-tbody");
-    if (ib) ib.innerHTML = "";
-    const tb = document.getElementById("org-teams-tbody");
-    if (tb) tb.innerHTML = "";
-  }
-
-  function clearAuthenticatedDOM() {
-    authSessionSeq += 1;
-    loadDataSeq += 1;
-    entitlementSeq += 1;
-    activeTeamId = null;
-    requestedTeamId = null;
-    teamDetailSeq += 1;
-    activeOrgId = null;
-    requestedOrgId = null;
-    orgDetailSeq += 1;
-    cachedOrgs = [];
-    cachedTeams = [];
-    isSignedIn = false;
-    unlockedFeatures = new Set();
-    billingOverview = null;
-    activeCheckoutPlan = null;
-    currentAccountEmail = "";
-    stopSwipePolling();
-    const swipeCard = document.getElementById("swipe-checkout-card");
-    if (swipeCard) swipeCard.style.display = "none";
-    renderActiveSwipePayment(null);
-    renderBillingPayments([]);
-    document.getElementById("ov-email").textContent = "Not signed in";
-    document.getElementById("ov-account-id").textContent = "Sign in via PKCE above to load profile.";
-    document.getElementById("ov-profile").textContent = "—";
-    document.getElementById("ov-policies").textContent = "Password sync · History sync · Shares";
-    document.getElementById("nav-device-count").textContent = "0";
-    document.getElementById("devices-count-label").textContent = "0";
-    document.getElementById("nav-scope-count").textContent = "0";
-    document.getElementById("nav-team-count").textContent = "0";
-    document.getElementById("nav-share-count").textContent = "0";
-    document.getElementById("devices-tbody").innerHTML = `<tr><td colspan="6" class="null">Sign in to view registered devices.</td></tr>`;
-    document.getElementById("entitlement-inspector").style.display = "none";
-    document.getElementById("ent-kid-badge").textContent = "";
-    document.getElementById("ent-jwt-json").textContent = "";
-    document.getElementById("sync-limits-line").textContent = "Sign in to inspect personal, organization, team, and history scopes.";
-    document.getElementById("sync-tbody").innerHTML = `<tr><td colspan="6" class="null">Sign in to inspect sync scopes.</td></tr>`;
-    document.getElementById("sync-etag-badge").textContent = "ETag: —";
-    const incCard = document.getElementById("incoming-invites-card");
-    if (incCard) incCard.style.display = "none";
-    const orgsBody = document.getElementById("orgs-tbody");
-    if (orgsBody) orgsBody.innerHTML = `<tr><td colspan="7" class="null">Sign in to view or create organizations.</td></tr>`;
-    document.getElementById("teams-tbody").innerHTML = `<tr><td colspan="6" class="null">Sign in to view or create teams.</td></tr>`;
-    clearOrgDetailDOM();
-    clearTeamDetailDOM();
-    document.getElementById("share-limits-badge").textContent = "Limits: —";
-    document.getElementById("shares-tbody").innerHTML = `<tr><td colspan="6" class="null">Sign in to manage share links.</td></tr>`;
-    document.getElementById("created-share-callout").style.display = "none";
-    document.getElementById("created-share-token").textContent = "";
-    document.getElementById("created-share-viewer-link").href = "share.html";
-    renderFeatureGrid();
-    activatePane("overview");
-  }
-
-  async function signOut() {
-    const tokenOrigin = safeLocalGet(STORAGE_TOKEN_ORIGIN);
-    const rt = tokenOrigin ? getRefreshToken(tokenOrigin) : "";
-    // Clear local session state first so in-flight requests/refreshes immediately observe the authSessionSeq bump
-    clearTokens();
-    clearPkce();
-    clearAuthenticatedDOM();
-    updateAuthChrome(null);
-    let serverRevoked = !rt;
-    if (rt && tokenOrigin) {
-      try {
-        await apiFetch("/oauth/revoke", {
-          method: "POST",
-          noAuth: true,
-          originOverride: tokenOrigin,
-          headers: { "Content-Type": "application/x-www-form-urlencoded" },
-          body: new URLSearchParams({ token: rt }).toString(),
-        });
-        serverRevoked = true;
-      } catch {
-        serverRevoked = false;
-      }
-    }
-    if (serverRevoked) {
-      showBanner("Signed out and revoked refresh token family.", "ok");
-    } else {
-      showBanner("Signed out locally, but server token revocation could not be confirmed.", "error");
-    }
-  }
-
+  // ================= Auth Chrome & Cache Hydration =================
   function updateAuthChrome(profile) {
     const signedIn = Boolean(profile);
     isSignedIn = signedIn;
@@ -1319,28 +1435,69 @@
     document.documentElement.classList.toggle("portal-authed", signedIn);
     document.body.classList.toggle("portal-authed", signedIn);
     document.title = signedIn ? "Account Portal — QryBase" : "Sign In — QryBase";
-    signinCard.style.display = "";
-    userPill.style.display = "";
-    refreshBtn.style.display = "";
-    signoutBtn.style.display = "";
-    refreshBtn.classList.toggle("is-hidden", !(signedIn && getRefreshToken()));
     if (signedIn) {
-      userPill.textContent = profile.email || "";
-      syncIdentityChrome(profile.email, profile.display_name, (profile.capabilities && profile.capabilities.profile) || currentServerProfile);
+      if (userPill) userPill.textContent = profile.email || "";
+      const topAv = el("portal-topbar-avatar");
+      if (topAv) topAv.textContent = computeInitials(profile.display_name || profile.email, "Q");
       setAuthHintCookie(true);
     } else {
-      userPill.textContent = "";
-      syncIdentityChrome("", "", "");
+      if (userPill) userPill.textContent = "";
+      closeWorkspacePopover();
     }
+  }
+
+  function clearAuthenticatedDOM() {
+    authSessionSeq += 1;
+    loadDataSeq += 1;
+    entitlementSeq += 1;
+    detailFetchSeq += 1;
+    cachedMe = null;
+    cachedDevices = [];
+    cachedSyncResp = { scopes: [], limits: {} };
+    cachedOrgs = [];
+    cachedTeams = [];
+    cachedShares = [];
+    cachedShareLimits = null;
+    cachedInvitations = [];
+    activeWorkspaceDetail = null;
+    isSignedIn = false;
+    unlockedFeatures = new Set();
+    billingOverview = null;
+    activeCheckoutPlan = null;
+    currentAccountEmail = "";
+    stopSwipePolling();
+    const swipeCard = el("swipe-checkout-card");
+    if (swipeCard) swipeCard.style.display = "none";
+    renderActiveSwipePayment(null);
+    renderBillingPayments([]);
+    el("incoming-invites-strip")?.classList.remove("visible");
+    el("entitlement-inspector")?.classList.add("is-hidden");
+    const callout = el("created-share-callout");
+    if (callout) callout.style.display = "none";
+    renderFeatureGrid();
+    activatePane("overview", { persist: false });
+  }
+
+  async function signOut() {
+    const tokenOrigin = safeLocalGet(STORAGE_TOKEN_ORIGIN);
+    const rt = tokenOrigin ? getRefreshToken(tokenOrigin) : "";
+    clearTokens();
+    clearPkce();
+    clearAuthenticatedDOM();
+    updateAuthChrome(null);
+    if (rt && tokenOrigin) {
+      fetch(`${tokenOrigin}/oauth/revoke`, {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ token: rt }).toString(),
+      }).catch(() => {});
+    }
+    showBanner("Signed out cleanly.", "ok");
   }
 
   function preHydrateFromCache() {
     let origin;
-    try {
-      origin = getOrigin();
-    } catch {
-      return false;
-    }
+    try { origin = getOrigin(); } catch { return false; }
     if (!getAccessToken(origin)) return false;
     const cached = loadCachedProfile(origin);
     document.documentElement.classList.remove("portal-booting");
@@ -1349,59 +1506,42 @@
     document.title = "Account Portal — QryBase";
     isSignedIn = true;
     setAuthHintCookie(true);
-    refreshBtn.classList.toggle("is-hidden", !getRefreshToken(origin));
     if (cached) {
-      userPill.textContent = cached.email;
-      syncIdentityChrome(cached.email, cached.display_name, cached.profile);
-      document.getElementById("ov-email").textContent = cached.display_name
-        ? `${cached.display_name} (${cached.email})`
-        : cached.email;
-      if (cached.account_id) {
-        const accEl = document.getElementById("ov-account-id");
-        accEl.textContent = cached.account_id;
-        accEl.dataset.rawId = cached.account_id;
-      }
-      if (cached.profile) {
-        document.getElementById("ov-profile").textContent = cached.profile === "selfhosted" ? "Self-Hosted" : "QryBase Cloud";
-        profileBadge.className = cached.profile === "selfhosted"
-          ? "badge mono portal-topbar-authed"
-          : "badge badge-warn mono portal-topbar-authed";
-        profileBadge.textContent = cached.profile === "selfhosted" ? "Self-Hosted" : "Cloud";
-      }
       currentAccountEmail = cached.email;
       if (cached.profile) currentServerProfile = cached.profile;
+      if (userPill) userPill.textContent = cached.email;
+      const topAv = el("portal-topbar-avatar");
+      if (topAv) topAv.textContent = computeInitials(cached.display_name || cached.email, "Q");
+      const ovEmail = el("ov-email");
+      if (ovEmail) ovEmail.textContent = cached.display_name ? `${cached.display_name} (${cached.email})` : cached.email;
+      const accEl = el("ov-account-id");
+      if (accEl && cached.account_id) { accEl.textContent = cached.account_id; accEl.dataset.rawId = cached.account_id; }
+      const profEl = el("ov-profile");
+      if (profEl && cached.profile) profEl.textContent = cached.profile === "selfhosted" ? "Self-Hosted" : "QryBase Cloud";
     }
+    updateWorkspaceChrome();
     const hashPane = (window.location.hash || "").replace(/^#/, "").toLowerCase();
     const savedPane = sessionStorage.getItem(STORAGE_ACTIVE_PANE);
     const initialPane = (hashPane === "teams" || hashPane === "orgs")
       ? "teams"
-      : (hashPane && document.getElementById(`pane-${hashPane}`) ? hashPane : (savedPane || "overview"));
+      : (hashPane && el(`pane-${hashPane}`) ? hashPane : (savedPane || "overview"));
     activatePane(initialPane, { persist: false });
     return true;
   }
 
-  // ================= Load Live Authenticated Portal Data =================
+  // ================= Data Loading =================
   async function loadAllAuthenticatedData(allowSilentRefresh = true) {
     let origin;
-    try {
-      origin = getOrigin();
-    } catch {
-      setSyncingState(false);
-      clearAuthenticatedDOM();
-      updateAuthChrome(null);
-      return;
+    try { origin = getOrigin(); } catch {
+      setSyncingState(false); clearAuthenticatedDOM(); updateAuthChrome(null); return;
     }
     if (!getAccessToken(origin)) {
-      setSyncingState(false);
-      clearAuthenticatedDOM();
-      updateAuthChrome(null);
-      return;
+      setSyncingState(false); clearAuthenticatedDOM(); updateAuthChrome(null); return;
     }
     const myAuthSeq = authSessionSeq;
     const myLoadSeq = ++loadDataSeq;
     setSyncingState(true);
     try {
-      // Kick off all requests in parallel, but resolve /v2/me immediately so auth chrome never waits on slower panes.
       const mePromise = apiFetch("/v2/me", { originOverride: origin });
       const restPromise = Promise.all([
         apiFetch("/v2/devices", { originOverride: origin }),
@@ -1415,20 +1555,35 @@
 
       const meRes = await mePromise;
       if (myAuthSeq !== authSessionSeq || myLoadSeq !== loadDataSeq) return;
-      saveCachedProfile(origin, meRes.data);
-      updateAuthChrome(meRes.data);
-      renderOverview(meRes.data);
+      cachedMe = meRes.data;
+      saveCachedProfile(origin, cachedMe);
+      updateAuthChrome(cachedMe);
+      renderAccountDetails(cachedMe);
 
       const [devRes, syncRes, orgsRes, teamsRes, invRes, sharesRes, limRes] = await restPromise;
       if (myAuthSeq !== authSessionSeq || myLoadSeq !== loadDataSeq) return;
 
-      renderDevices((devRes.data && devRes.data.devices) || []);
-      renderSyncScopes(syncRes.data || {}, syncRes.resp.headers.get("ETag") || "—");
-      renderIncomingInvitations((invRes.data && invRes.data.invitations) || []);
-      renderOrganizations((orgsRes.data && orgsRes.data.organizations) || []);
-      renderTeams((teamsRes.data && teamsRes.data.teams) || []);
-      renderShares((sharesRes.data && sharesRes.data.shares) || [], limRes.data);
-      await loadBillingOverview();
+      cachedDevices = (devRes.data && devRes.data.devices) || [];
+      cachedSyncResp = syncRes.data || { scopes: [], limits: {} };
+      cachedInvitations = (invRes.data && invRes.data.invitations) || [];
+      cachedOrgs = (orgsRes.data && orgsRes.data.organizations) || [];
+      cachedTeams = (teamsRes.data && teamsRes.data.teams) || [];
+      cachedShares = (sharesRes.data && sharesRes.data.shares) || [];
+      cachedShareLimits = limRes.data || null;
+
+      validateWorkspaceSelection();
+      populateParentOrgSelect();
+      renderDevices(cachedDevices);
+      renderIncomingInvitations(cachedInvitations);
+      renderShares(cachedShares, cachedShareLimits);
+      updateWorkspaceChrome();
+      renderSyncScopes(cachedSyncResp);
+      renderTeamsPane();
+
+      const postTasks = [loadBillingOverview()];
+      if (activeWorkspace.kind === "org") postTasks.push(fetchOrgDetail(activeWorkspace.id));
+      else if (activeWorkspace.kind === "team") postTasks.push(fetchTeamDetail(activeWorkspace.id));
+      await Promise.all(postTasks);
       setSyncingState(false);
     } catch (err) {
       if (myAuthSeq !== authSessionSeq || myLoadSeq !== loadDataSeq) return;
@@ -1445,7 +1600,6 @@
               showBanner(`Failed to refresh session: ${refreshErr.message}`, "error");
               return;
             }
-            // Fall through to full sign-out state cleanup below for terminal 400/401 refresh rejection.
           }
         }
         if (myAuthSeq !== authSessionSeq) return;
@@ -1462,130 +1616,194 @@
     }
   }
 
-  const FEATURE_META = {
-    compare_sync: { title: "Schema & Data Compare", desc: "Diff schemas or table rows safely", color: "blue" },
-    data_rewind: { title: "Data Rewind", desc: "Point-in-time undo for accidental edits", color: "amber" },
-    query_insights: { title: "Query Insights", desc: "EXPLAIN plan & bottleneck visualizer", color: "violet" },
-    result_charts: { title: "Native Result Charts", desc: "Instant bar, line & pie visualizations", color: "emerald" },
-    encrypted_export: { title: "Encrypted Exports", desc: "Zero-knowledge encrypted snapshots", color: "emerald" },
-    env_var_references: { title: "Env Var References", desc: "Bind secrets cleanly from environment", color: "amber" },
-    linked_folders: { title: "Linked Folders", desc: "Organize SQL files alongside connections", color: "blue" },
-    team_catalog: { title: "Team Catalog", desc: "Publish vetted connections via Git", color: "violet" },
-    icloud_sync: { title: "iCloud / Apple Sync", desc: "Native Apple device sync bridge", color: "blue" },
-    service_sync: { title: "E2EE Cloud Sync", desc: "Suite qb1 encrypted multi-device sync", color: "emerald" },
-    team_library: { title: "Shared Team Vaults", desc: "Role-based org & team connection vaults", color: "violet" },
-    shared_links: { title: "Hosted Share Links", desc: "Expiring read-only SQL result snapshots", color: "blue" },
-  };
-
-  function renderOverview(me) {
-    document.getElementById("ov-email").textContent = me.display_name
-      ? `${me.display_name} (${me.email})`
-      : me.email;
-    const accEl = document.getElementById("ov-account-id");
-    accEl.textContent = me.account_id;
-    accEl.dataset.rawId = me.account_id;
+  // ================= Renderers =================
+  function renderAccountDetails(me) {
+    if (!me) return;
+    currentAccountEmail = me.email || "";
     const caps = me.capabilities || {};
-    const profLabel = caps.profile === "selfhosted" ? "Self-Hosted" : "QryBase Cloud";
-    document.getElementById("ov-profile").textContent = profLabel;
-    syncIdentityChrome(me.email, me.display_name, caps.profile);
+    currentServerProfile = caps.profile || currentServerProfile;
+    const ovEmail = el("ov-email");
+    if (ovEmail) ovEmail.textContent = me.display_name ? `${me.display_name} (${me.email})` : me.email;
+    const accEl = el("ov-account-id");
+    if (accEl) { accEl.textContent = me.account_id; accEl.dataset.rawId = me.account_id; }
+    const profEl = el("ov-profile");
+    if (profEl) profEl.textContent = caps.profile === "selfhosted" ? "Self-Hosted" : "QryBase Cloud";
+
     const maxDevVal = caps.max_devices_per_account !== undefined ? caps.max_devices_per_account : caps.max_devices;
     const maxDev = (maxDevVal == null || maxDevVal <= 0) ? "Unlimited devices" : `Up to ${maxDevVal} devices`;
-    document.getElementById("ov-policies").textContent =
-      `${maxDev} · Password Sync ${caps.password_sync ? "ON" : "OFF"} · Shares ${caps.shares_enabled ? "ON" : "OFF"}`;
+    const polEl = el("ov-policies");
+    if (polEl) polEl.textContent = `${maxDev} · Password sync ${caps.password_sync ? "ON" : "OFF"} · Shared links ${caps.shares_enabled ? "ON" : "OFF"}`;
 
-    if (caps.profile === "selfhosted") {
-      unlockedFeatures = new Set(ALL_12_FEATURES);
-    }
-    currentAccountEmail = me.email || "";
-    currentServerProfile = caps.profile || currentServerProfile;
+    if (caps.profile === "selfhosted") unlockedFeatures = new Set(ALL_12_FEATURES);
     renderFeatureGrid();
     renderPricing(lastPricingCatalog);
   }
 
+  function renderOverviewWorkspaceContext() {
+    const meta = resolveActiveWorkspaceMeta();
+    const title = el("ov-title");
+    const sub = el("ov-subtitle");
+    const primBtn = el("ov-primary-cta");
+    const secBtn = el("ov-secondary-cta");
+    const cells = document.querySelectorAll("#ov-summary-strip .summary-cell");
+
+    if (meta.kind === "org") {
+      const det = activeWorkspaceDetail && activeWorkspaceDetail.kind === "org" ? activeWorkspaceDetail.data : null;
+      const memberCount = det ? (det.members || []).length : (meta.org?.member_count ?? 1);
+      const teamCount = det ? (det.teams || []).length : (meta.org?.team_count ?? 0);
+      const orgScopes = getScopedSyncVaults().length;
+
+      if (title) title.textContent = meta.name;
+      if (sub) sub.textContent = `Organization workspace · ${meta.slug} · Your role: ${meta.role}`;
+      if (primBtn) {
+        primBtn.textContent = "Invite member";
+        primBtn.onclick = () => openInviteModal();
+      }
+      if (secBtn) {
+        secBtn.textContent = "New team";
+        secBtn.onclick = () => openCreateTeamModal(meta.id);
+      }
+      if (cells[0]) cells[0].dataset.jumpPane = "members";
+      if (el("sum-1-label")) el("sum-1-label").textContent = "Members";
+      if (el("sum-1-val")) el("sum-1-val").textContent = String(memberCount);
+      if (el("sum-1-note")) el("sum-1-note").textContent = "Manage roles";
+
+      if (cells[1]) cells[1].dataset.jumpPane = "sync";
+      if (el("sum-2-label")) el("sum-2-label").textContent = "Sync Vaults";
+      if (el("sum-2-val")) el("sum-2-val").textContent = String(orgScopes);
+      if (el("sum-2-note")) el("sum-2-note").textContent = "Org & team vaults";
+
+      if (cells[2]) cells[2].dataset.jumpPane = "teams";
+      if (el("sum-3-label")) el("sum-3-label").textContent = "Teams";
+      if (el("sum-3-val")) el("sum-3-val").textContent = String(teamCount);
+      if (el("sum-3-note")) el("sum-3-note").textContent = "Grouped sub-vaults";
+    } else if (meta.kind === "team") {
+      const det = activeWorkspaceDetail && activeWorkspaceDetail.kind === "team" ? activeWorkspaceDetail.data : null;
+      const memberCount = det ? (det.members || []).length : 1;
+      const seatLimit = det && det.seats && det.seats.seat_limit != null && !det.seats.unlimited ? `${det.seats.seats_used} / ${det.seats.seat_limit}` : `${memberCount} / ∞`;
+      const teamScopes = getScopedSyncVaults().length;
+
+      if (title) title.textContent = meta.name;
+      if (sub) sub.textContent = `Team vault · ${meta.slug}`;
+      if (primBtn) {
+        primBtn.textContent = "Invite member";
+        primBtn.onclick = () => openInviteModal();
+      }
+      if (secBtn) {
+        secBtn.textContent = "Copy desktop token";
+        secBtn.onclick = () => copyDesktopToken();
+      }
+      if (cells[0]) cells[0].dataset.jumpPane = "members";
+      if (el("sum-1-label")) el("sum-1-label").textContent = "Members";
+      if (el("sum-1-val")) el("sum-1-val").textContent = String(memberCount);
+      if (el("sum-1-note")) el("sum-1-note").textContent = "Team access";
+
+      if (cells[1]) cells[1].dataset.jumpPane = "sync";
+      if (el("sum-2-label")) el("sum-2-label").textContent = "Sync Vault";
+      if (el("sum-2-val")) el("sum-2-val").textContent = String(teamScopes);
+      if (el("sum-2-note")) el("sum-2-note").textContent = "Suite qb1 encrypted";
+
+      if (cells[2]) cells[2].dataset.jumpPane = "members";
+      if (el("sum-3-label")) el("sum-3-label").textContent = "Seats";
+      if (el("sum-3-val")) el("sum-3-val").textContent = seatLimit;
+      if (el("sum-3-note")) el("sum-3-note").textContent = "Active seats";
+    } else {
+      if (title) title.textContent = "Overview";
+      if (sub) sub.textContent = currentAccountEmail ? `Signed in as ${currentAccountEmail}` : "Your personal QryBase workspace.";
+      if (primBtn) {
+        primBtn.textContent = "Copy desktop token";
+        primBtn.onclick = () => copyDesktopToken();
+      }
+      if (secBtn) {
+        secBtn.textContent = "New organization";
+        secBtn.onclick = () => openModal("modal-create-org");
+      }
+      if (cells[0]) cells[0].dataset.jumpPane = "devices";
+      if (el("sum-1-label")) el("sum-1-label").textContent = "Devices";
+      if (el("sum-1-val")) el("sum-1-val").textContent = String(cachedDevices.length);
+      if (el("sum-1-note")) el("sum-1-note").textContent = "Linked clients";
+
+      if (cells[1]) cells[1].dataset.jumpPane = "sync";
+      if (el("sum-2-label")) el("sum-2-label").textContent = "Sync Vaults";
+      if (el("sum-2-val")) el("sum-2-val").textContent = String((cachedSyncResp.scopes || []).length);
+      if (el("sum-2-note")) el("sum-2-note").textContent = "Suite qb1 encrypted";
+
+      if (cells[2]) cells[2].dataset.jumpPane = "teams";
+      if (el("sum-3-label")) el("sum-3-label").textContent = "Organizations & Teams";
+      if (el("sum-3-val")) el("sum-3-val").textContent = String(cachedOrgs.length + cachedTeams.length);
+      if (el("sum-3-note")) el("sum-3-note").textContent = cachedInvitations.length ? `${cachedInvitations.length} pending invite(s)` : "Shared workspaces";
+    }
+    updateSubscriptionSummary();
+  }
+
   function renderFeatureGrid() {
-    const container = document.getElementById("ov-features");
+    const container = el("ov-features");
+    if (!container) return;
     container.innerHTML = "";
     for (const code of ALL_12_FEATURES) {
       const active = unlockedFeatures.has(code);
-      const meta = FEATURE_META[code] || { title: FEATURE_LABELS[code] || code, desc: code, color: "emerald" };
-      const card = document.createElement("div");
-      card.className = "portal-feature-card";
-
+      const meta = FEATURE_META[code] || { title: FEATURE_LABELS[code] || code, desc: code };
+      const row = document.createElement("div");
+      row.className = "list-row";
       const left = document.createElement("div");
-      left.className = "portal-feature-left";
-
-      const dotIcon = document.createElement("span");
-      dotIcon.className = `portal-tile-icon sm ${active ? meta.color : ""}`;
-      dotIcon.style.width = "28px";
-      dotIcon.style.height = "28px";
-      if (!active) {
-        dotIcon.style.background = "var(--qb-hover)";
-        dotIcon.style.color = "var(--qb-muted)";
-        dotIcon.style.borderColor = "var(--qb-border)";
-      }
-      dotIcon.innerHTML = active
-        ? '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>'
-        : '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>';
-
-      const textWrap = document.createElement("div");
-      textWrap.style.minWidth = "0";
       const titleEl = document.createElement("div");
-      titleEl.className = "portal-feature-name";
+      titleEl.className = "list-row-title";
       titleEl.textContent = meta.title;
       const descEl = document.createElement("div");
-      descEl.className = "portal-feature-desc";
+      descEl.className = "list-row-sub";
       descEl.textContent = meta.desc;
-      textWrap.append(titleEl, descEl);
-      left.append(dotIcon, textWrap);
+      left.append(titleEl, descEl);
 
       const pill = document.createElement("span");
-      pill.className = `portal-status-pill ${active ? "on" : "off"}`;
-      const sDot = document.createElement("span");
-      sDot.className = "portal-status-dot";
-      const sTxt = document.createElement("span");
-      sTxt.textContent = active ? "Active" : (isSignedIn ? "Pro" : "Sign in");
-      pill.append(sDot, sTxt);
-
-      card.append(left, pill);
-      container.appendChild(card);
+      pill.className = active ? "pill pill-accent" : "pill";
+      pill.textContent = active ? "Included" : "Pro / Team";
+      row.append(left, pill);
+      container.appendChild(row);
     }
   }
 
   function renderDevices(devices) {
-    document.getElementById("nav-device-count").textContent = String(devices.length);
-    document.getElementById("devices-count-label").textContent = String(devices.length);
-    const kpiDev = document.getElementById("kpi-devices");
-    if (kpiDev) kpiDev.textContent = String(devices.length);
-    const tbody = document.getElementById("devices-tbody");
+    const navDev = el("nav-device-count");
+    if (navDev) navDev.textContent = String(devices.length);
+    const tbody = el("devices-tbody");
+    if (!tbody) return;
     tbody.innerHTML = "";
     if (devices.length === 0) {
-      tbody.innerHTML = `<tr><td colspan="6" class="null">No devices registered yet. Register one above to inspect its Ed25519 Entitlement JWT.</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="5"><div class="empty-state"><h3>No devices linked yet</h3><p>Sign in from QryBase on macOS, Linux, or Windows — or add a device manually to inspect its Ed25519 license token.</p><button class="btn btn-primary btn-sm" type="button" id="empty-add-device-btn">Add device</button></div></td></tr>`;
+      el("empty-add-device-btn")?.addEventListener("click", () => openModal("modal-add-device"));
       return;
     }
     for (const d of devices) {
       const tr = document.createElement("tr");
       const devId = String(d && d.device_id ? d.device_id : "");
-      const cells = [
-        { text: (d && d.name) || "—" },
-        { text: (d && d.platform) || "—" },
-        { text: `${(d && d.os_version) || "—"} · v${(d && d.app_version) || "—"}` },
-        { text: devId ? devId.slice(0, 13) + "…" : "—", title: devId },
-        { text: formatUtcTimestamp(d && d.last_seen_at) },
-      ];
-      for (const c of cells) {
-        const td = document.createElement("td");
-        td.textContent = c.text;
-        if (c.title) td.title = c.title;
-        tr.appendChild(td);
-      }
+
+      const tdName = document.createElement("td");
+      tdName.title = devId;
+      const strong = document.createElement("strong");
+      strong.textContent = (d && d.name) || "Unnamed device";
+      tdName.appendChild(strong);
+
+      const tdPlat = document.createElement("td");
+      tdPlat.className = "mono";
+      tdPlat.textContent = (d && d.platform) || "—";
+
+      const tdVer = document.createElement("td");
+      tdVer.className = "mono cell-muted";
+      tdVer.textContent = `${(d && d.os_version) || "—"} · v${(d && d.app_version) || "—"}`;
+
+      const tdSeen = document.createElement("td");
+      tdSeen.className = "mono cell-muted";
+      tdSeen.textContent = formatUtcTimestamp(d && d.last_seen_at);
+
       const actTd = document.createElement("td");
-      actTd.style.display = "flex";
-      actTd.style.gap = "6px";
+      actTd.className = "cell-actions";
+      const actWrap = document.createElement("div");
+      actWrap.style.cssText = "display:inline-flex;gap:6px;justify-content:flex-end;";
 
       const entBtn = document.createElement("button");
       entBtn.className = "btn btn-sm";
       entBtn.type = "button";
-      entBtn.textContent = "Issue JWT";
+      entBtn.textContent = "Inspect JWT";
       entBtn.disabled = !devId;
       entBtn.addEventListener("click", () => inspectDeviceEntitlement(devId));
 
@@ -1596,8 +1814,9 @@
       revBtn.disabled = !devId;
       revBtn.addEventListener("click", () => revokeDevice(devId));
 
-      actTd.append(entBtn, revBtn);
-      tr.appendChild(actTd);
+      actWrap.append(entBtn, revBtn);
+      actTd.appendChild(actWrap);
+      tr.append(tdName, tdPlat, tdVer, tdSeen, actTd);
       tbody.appendChild(tr);
     }
   }
@@ -1605,12 +1824,7 @@
   async function inspectDeviceEntitlement(deviceId) {
     const myAuthSeq = authSessionSeq;
     let reqOrigin;
-    try {
-      reqOrigin = getOrigin();
-    } catch (err) {
-      showBanner(err.message, "error");
-      return;
-    }
+    try { reqOrigin = getOrigin(); } catch (err) { showBanner(err.message, "error"); return; }
     const myEntSeq = ++entitlementSeq;
     try {
       const { data } = await apiFetch(`/v2/devices/${encodeURIComponent(deviceId)}/entitlement`, {
@@ -1632,14 +1846,18 @@
         const bytes = Uint8Array.from(bin, (c) => c.charCodeAt(0));
         decoded = JSON.parse(new TextDecoder().decode(bytes));
       }
-      document.getElementById("entitlement-inspector").style.display = "block";
-      document.getElementById("ent-kid-badge").textContent = `kid: ${data.kid}`;
-      document.getElementById("ent-jwt-json").textContent = JSON.stringify({
-        issued_at: data.issued_at,
-        expires_at: data.expires_at,
-        features_count: (data.features || []).length,
-        jwt_claims: decoded,
-      }, null, 2);
+      el("entitlement-inspector")?.classList.remove("is-hidden");
+      const kidBadge = el("ent-kid-badge");
+      if (kidBadge) kidBadge.textContent = `kid: ${data.kid}`;
+      const jwtBox = el("ent-jwt-json");
+      if (jwtBox) {
+        jwtBox.textContent = JSON.stringify({
+          issued_at: data.issued_at,
+          expires_at: data.expires_at,
+          features_count: (data.features || []).length,
+          jwt_claims: decoded,
+        }, null, 2);
+      }
       showBanner(`Issued Ed25519 entitlement JWT (${(data.features || []).length} features unlocked).`, "ok");
     } catch (err) {
       if (myAuthSeq !== authSessionSeq || myEntSeq !== entitlementSeq) return;
@@ -1651,19 +1869,11 @@
     if (!deviceId) return;
     const myAuthSeq = authSessionSeq;
     let reqOrigin;
+    try { reqOrigin = getOrigin(); } catch (err) { showBanner(err.message, "error"); return; }
     try {
-      reqOrigin = getOrigin();
-    } catch (err) {
-      showBanner(err.message, "error");
-      return;
-    }
-    try {
-      await apiFetch(`/v2/devices/${encodeURIComponent(deviceId)}`, {
-        method: "DELETE",
-        originOverride: reqOrigin,
-      });
+      await apiFetch(`/v2/devices/${encodeURIComponent(deviceId)}`, { method: "DELETE", originOverride: reqOrigin });
       if (myAuthSeq !== authSessionSeq) return;
-      showBanner(`Revoked device ${deviceId}.`, "ok");
+      showBanner("Device revoked.", "ok");
       await loadAllAuthenticatedData();
     } catch (err) {
       if (myAuthSeq !== authSessionSeq) return;
@@ -1671,109 +1881,117 @@
     }
   }
 
-  function renderSyncScopes(syncResp, etag) {
-    const scopes = syncResp.scopes || [];
-    document.getElementById("nav-scope-count").textContent = String(scopes.length);
-    const kpiSc = document.getElementById("kpi-scopes");
-    if (kpiSc) kpiSc.textContent = String(scopes.length);
-    document.getElementById("sync-etag-badge").textContent = `ETag: ${etag}`;
-    const lim = syncResp.limits || {};
-    document.getElementById("sync-limits-line").textContent =
-      `Limits: ${lim.max_changes_per_push || 500} changes/push · ${Math.round((lim.max_record_bytes || 262144) / 1024)} KiB/record · Poll ${syncResp.poll_interval_seconds || 60}s`;
-    const tbody = document.getElementById("sync-tbody");
+  function getScopedSyncVaults() {
+    const all = (cachedSyncResp && cachedSyncResp.scopes) || [];
+    if (activeWorkspace.kind === "org") {
+      const orgScope = `org:${activeWorkspace.id}`;
+      const childTeamScopes = new Set(
+        cachedTeams.filter((t) => t.organization_id === activeWorkspace.id).map((t) => `team:${t.team_id}`),
+      );
+      if (activeWorkspaceDetail && activeWorkspaceDetail.kind === "org") {
+        for (const tm of activeWorkspaceDetail.data.teams || []) {
+          childTeamScopes.add(tm.sync_scope || `team:${tm.team_id}`);
+        }
+      }
+      const matched = all.filter((s) => s.scope === orgScope || childTeamScopes.has(s.scope));
+      return matched.length ? matched : all;
+    }
+    if (activeWorkspace.kind === "team") {
+      const tmScope = `team:${activeWorkspace.id}`;
+      const matched = all.filter((s) => s.scope === tmScope);
+      return matched.length ? matched : all;
+    }
+    return all;
+  }
+
+  function renderSyncScopes(syncResp) {
+    const scopes = getScopedSyncVaults();
+    const navSc = el("nav-scope-count");
+    if (navSc) navSc.textContent = String(scopes.length);
+    const lim = (syncResp && syncResp.limits) || {};
+    const limEl = el("sync-limits-line");
+    if (limEl) {
+      limEl.textContent = `Suite qb1 encrypted · ${lim.max_changes_per_push || 500} changes/push · ${Math.round((lim.max_record_bytes || 262144) / 1024)} KiB max record · Poll ${syncResp.poll_interval_seconds || 60}s`;
+    }
+    const tbody = el("sync-tbody");
+    if (!tbody) return;
     tbody.innerHTML = "";
+    if (scopes.length === 0) {
+      tbody.innerHTML = `<tr><td colspan="6" class="cell-muted" style="text-align:center;padding:28px;">No sync vaults active yet.</td></tr>`;
+      return;
+    }
     for (const sc of scopes) {
       const tr = document.createElement("tr");
-      const typeLabel = sc.scope_type === "org"
-        ? "Organization"
-        : sc.scope_type === "team"
-          ? "Team"
-          : sc.scope_type === "personal"
-            ? "Personal"
-            : "History";
-      [sc.scope, typeLabel, sc.role, String(sc.epoch), String(sc.horizon), sc.stopped ? "STOPPED" : "ACTIVE"].forEach((val, idx) => {
-        const td = document.createElement("td");
-        if (idx === 1) {
-          const b = document.createElement("span");
-          b.className = sc.scope_type === "org" || sc.scope_type === "team" ? "badge mono" : "badge badge-neutral mono";
-          b.textContent = val;
-          td.appendChild(b);
-        } else {
-          td.textContent = val;
-        }
-        if (idx === 5) td.style.color = sc.stopped ? "var(--qb-prod-accent)" : "var(--qb-emerald)";
-        tr.appendChild(td);
-      });
+      const typeLabel = sc.scope_type === "org" ? "Organization" : (sc.scope_type === "team" ? "Team" : (sc.scope_type === "personal" ? "Personal" : "History"));
+
+      const tdScope = document.createElement("td"); tdScope.className = "mono"; tdScope.textContent = sc.scope;
+      const tdType = document.createElement("td");
+      const typePill = document.createElement("span");
+      typePill.className = sc.scope_type === "org" || sc.scope_type === "team" ? "pill pill-accent" : "pill";
+      typePill.textContent = typeLabel;
+      tdType.appendChild(typePill);
+
+      const tdRole = document.createElement("td"); tdRole.className = "mono"; tdRole.textContent = sc.role || "owner";
+      const tdEpoch = document.createElement("td"); tdEpoch.className = "mono"; tdEpoch.textContent = String(sc.epoch ?? 1);
+      const tdRev = document.createElement("td"); tdRev.className = "mono"; tdRev.textContent = String(sc.horizon ?? 0);
+      const tdStatus = document.createElement("td"); tdStatus.className = "cell-actions";
+      const stPill = document.createElement("span");
+      stPill.className = sc.stopped ? "pill pill-danger mono" : "pill pill-accent mono";
+      stPill.textContent = sc.stopped ? "Stopped" : "Active";
+      tdStatus.appendChild(stPill);
+
+      tr.append(tdScope, tdType, tdRole, tdEpoch, tdRev, tdStatus);
       tbody.appendChild(tr);
     }
   }
 
-  function updateOrgTeamCountBadge() {
-    const total = cachedOrgs.length + cachedTeams.length;
-    const el = document.getElementById("nav-team-count");
-    if (el) el.textContent = String(total);
-    const kpiTeams = document.getElementById("kpi-teams");
-    if (kpiTeams) kpiTeams.textContent = String(total);
-  }
-
   function renderIncomingInvitations(invitations) {
-    const card = document.getElementById("incoming-invites-card");
-    const badge = document.getElementById("incoming-invites-badge");
-    const tbody = document.getElementById("incoming-invites-tbody");
-    const kpiSub = document.getElementById("kpi-teams-sub");
-    if (kpiSub) {
-      if (invitations && invitations.length > 0) {
-        kpiSub.textContent = `${invitations.length} pending invite(s) →`;
-        kpiSub.style.color = "var(--qb-emerald)";
-      } else {
-        kpiSub.textContent = "Shared team vaults →";
-        kpiSub.style.color = "";
-      }
-    }
-    if (!card || !tbody) return;
+    const strip = el("incoming-invites-strip");
+    const countEl = el("incoming-invites-count");
+    const tbody = el("incoming-invites-tbody");
+    if (!strip || !tbody) return;
     tbody.innerHTML = "";
     if (!invitations || invitations.length === 0) {
-      card.style.display = "none";
+      strip.classList.remove("visible");
       return;
     }
-    card.style.display = "block";
-    if (badge) badge.textContent = `${invitations.length} pending`;
+    strip.classList.add("visible");
+    if (countEl) countEl.textContent = String(invitations.length);
     for (const inv of invitations) {
       const tr = document.createElement("tr");
-      const tdType = document.createElement("td");
-      const typeBadge = document.createElement("span");
-      typeBadge.className = "badge mono";
-      typeBadge.textContent = inv.kind === "org" ? "ORG" : "TEAM";
-      tdType.appendChild(typeBadge);
-
       const tdName = document.createElement("td");
-      tdName.textContent = `${inv.target_name} (${inv.target_slug})`;
+      const strong = document.createElement("strong");
+      strong.textContent = inv.target_name;
+      tdName.appendChild(strong);
 
-      const tdRole = document.createElement("td");
-      tdRole.className = "mono";
-      tdRole.textContent = inv.role;
+      const tdType = document.createElement("td");
+      const badge = document.createElement("span");
+      badge.className = "pill pill-accent mono";
+      badge.textContent = inv.kind === "org" ? "Organization" : "Team";
+      tdType.appendChild(badge);
 
-      const tdBy = document.createElement("td");
-      tdBy.textContent = inv.invited_by_email || "—";
+      const tdRole = document.createElement("td"); tdRole.className = "mono"; tdRole.textContent = inv.role;
+      const tdBy = document.createElement("td"); tdBy.className = "cell-muted"; tdBy.textContent = inv.invited_by_email || "—";
 
       const tdAct = document.createElement("td");
-      tdAct.style.display = "flex";
-      tdAct.style.gap = "6px";
+      tdAct.className = "cell-actions";
+      const wrap = document.createElement("div");
+      wrap.style.cssText = "display:inline-flex;gap:6px;";
+      const accBtn = document.createElement("button");
+      accBtn.type = "button";
+      accBtn.className = "btn btn-sm btn-primary";
+      accBtn.textContent = "Accept";
+      accBtn.addEventListener("click", () => respondToInvitation(inv, "accept"));
 
-      const acceptBtn = document.createElement("button");
-      acceptBtn.className = "btn btn-sm btn-primary";
-      acceptBtn.type = "button";
-      acceptBtn.textContent = "Accept";
-      acceptBtn.addEventListener("click", () => respondToInvitation(inv, "accept"));
+      const decBtn = document.createElement("button");
+      decBtn.type = "button";
+      decBtn.className = "btn btn-sm";
+      decBtn.textContent = "Decline";
+      decBtn.addEventListener("click", () => respondToInvitation(inv, "decline"));
 
-      const declineBtn = document.createElement("button");
-      declineBtn.className = "btn btn-sm btn-danger";
-      declineBtn.type = "button";
-      declineBtn.textContent = "Decline";
-      declineBtn.addEventListener("click", () => respondToInvitation(inv, "decline"));
-
-      tdAct.append(acceptBtn, declineBtn);
-      tr.append(tdType, tdName, tdRole, tdBy, tdAct);
+      wrap.append(accBtn, decBtn);
+      tdAct.appendChild(wrap);
+      tr.append(tdName, tdType, tdRole, tdBy, tdAct);
       tbody.appendChild(tr);
     }
   }
@@ -1781,12 +1999,7 @@
   async function respondToInvitation(inv, action) {
     const myAuthSeq = authSessionSeq;
     let reqOrigin;
-    try {
-      reqOrigin = getOrigin();
-    } catch (err) {
-      showBanner(err.message, "error");
-      return;
-    }
+    try { reqOrigin = getOrigin(); } catch (err) { showBanner(err.message, "error"); return; }
     try {
       await apiFetch(`/v2/invitations/${encodeURIComponent(inv.kind)}/${encodeURIComponent(inv.invitation_id)}/${action}`, {
         method: "POST",
@@ -1795,7 +2008,7 @@
       if (myAuthSeq !== authSessionSeq) return;
       showBanner(
         action === "accept"
-          ? `Joined ${inv.kind === "org" ? "organization" : "team"} "${inv.target_name}" — encrypted sync vault unlocked!`
+          ? `Joined ${inv.kind === "org" ? "organization" : "team"} "${inv.target_name}".`
           : `Declined invitation to "${inv.target_name}".`,
         "ok",
       );
@@ -1806,462 +2019,391 @@
     }
   }
 
-  function renderOrganizations(orgs) {
-    cachedOrgs = orgs || [];
-    updateOrgTeamCountBadge();
-    if (activeOrgId && !cachedOrgs.some((o) => o && o.organization_id === activeOrgId)) {
-      activeOrgId = null;
-      clearOrgDetailDOM();
-    }
-    if (requestedOrgId && !cachedOrgs.some((o) => o && o.organization_id === requestedOrgId)) {
-      requestedOrgId = activeOrgId;
-      orgDetailSeq += 1;
-    }
-
-    // Populate optional parent org selector on Create Team form
-    const parentSel = document.getElementById("team-parent-org");
-    if (parentSel) {
-      const prev = parentSel.value;
-      parentSel.innerHTML = `<option value="">Standalone Team</option>`;
-      for (const o of cachedOrgs) {
-        if (o.role === "owner" || o.role === "admin") {
-          const opt = document.createElement("option");
-          opt.value = o.organization_id;
-          opt.textContent = `Org: ${o.name}`;
-          parentSel.appendChild(opt);
-        }
-      }
-      if (prev && Array.from(parentSel.options).some((opt) => opt.value === prev)) {
-        parentSel.value = prev;
+  // ================= Organizations, Teams & Members Panes =================
+  function populateParentOrgSelect(preselectOrgId) {
+    const parentSel = el("team-parent-org");
+    if (!parentSel) return;
+    parentSel.innerHTML = `<option value="">Standalone team</option>`;
+    for (const o of cachedOrgs) {
+      if (o.role === "owner" || o.role === "admin") {
+        const opt = document.createElement("option");
+        opt.value = o.organization_id;
+        opt.textContent = o.name;
+        parentSel.appendChild(opt);
       }
     }
+    if (preselectOrgId && Array.from(parentSel.options).some((opt) => opt.value === preselectOrgId)) {
+      parentSel.value = preselectOrgId;
+    } else if (activeWorkspace.kind === "org" && Array.from(parentSel.options).some((opt) => opt.value === activeWorkspace.id)) {
+      parentSel.value = activeWorkspace.id;
+    }
+  }
 
-    const tbody = document.getElementById("orgs-tbody");
+  function openCreateTeamModal(parentOrgId) {
+    populateParentOrgSelect(parentOrgId || (activeWorkspace.kind === "org" ? activeWorkspace.id : ""));
+    openModal("modal-create-team");
+  }
+
+  function openInviteModal() {
+    const meta = resolveActiveWorkspaceMeta();
+    const title = el("modal-invite-title");
+    if (title) title.textContent = `Invite member to ${meta.name}`;
+    openModal("modal-invite-member");
+  }
+
+  function renderTeamsPane() {
+    const meta = resolveActiveWorkspaceMeta();
+    const titleEl = el("teams-page-title");
+    const subEl = el("teams-page-sub");
+    const newOrgBtn = el("btn-open-create-org-modal");
+    const newTeamBtn = el("btn-open-create-team-modal");
+    const tbody = el("workspace-teams-tbody");
     if (!tbody) return;
     tbody.innerHTML = "";
-    if (cachedOrgs.length === 0) {
-      tbody.innerHTML = `<tr><td colspan="7" class="null">No organizations yet. Create one above to enable org-wide E2EE sync vaults and grouped teams.</td></tr>`;
+
+    if (meta.kind === "org") {
+      if (titleEl) titleEl.textContent = `${meta.name} · Teams`;
+      if (subEl) subEl.textContent = "Teams inside this organization share encrypted sub-vaults for specific environments or projects.";
+      if (newOrgBtn) newOrgBtn.style.display = "none";
+      const isAdmin = meta.role === "owner" || meta.role === "admin";
+      if (newTeamBtn) newTeamBtn.style.display = isAdmin ? "inline-flex" : "none";
+
+      const orgTeams = (activeWorkspaceDetail && activeWorkspaceDetail.kind === "org" && activeWorkspaceDetail.data.teams) || [];
+      if (orgTeams.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="5"><div class="empty-state"><h3>No teams in ${meta.name} yet</h3><p>Group engineers into teams with dedicated Suite qb1 connection vaults.</p>${isAdmin ? `<button class="btn btn-primary btn-sm" type="button" id="empty-create-team-btn">New team</button>` : ""}</div></td></tr>`;
+        el("empty-create-team-btn")?.addEventListener("click", () => openCreateTeamModal(meta.id));
+        return;
+      }
+      for (const tm of orgTeams) {
+        const tr = document.createElement("tr");
+        const tdName = document.createElement("td");
+        const strong = document.createElement("strong"); strong.textContent = tm.name;
+        tdName.appendChild(strong);
+        const tdSlug = document.createElement("td"); tdSlug.className = "mono cell-muted"; tdSlug.textContent = tm.slug;
+        const tdCount = document.createElement("td"); tdCount.className = "mono"; tdCount.textContent = `${tm.member_count ?? 1} member${(tm.member_count ?? 1) === 1 ? "" : "s"}`;
+        const tdScope = document.createElement("td"); tdScope.className = "mono cell-muted"; tdScope.textContent = tm.sync_scope || `team:${tm.team_id}`;
+        const tdAct = document.createElement("td"); tdAct.className = "cell-actions";
+        if (tm.is_member !== false) {
+          const openBtn = document.createElement("button");
+          openBtn.type = "button";
+          openBtn.className = "btn btn-sm";
+          openBtn.textContent = "Open team";
+          openBtn.addEventListener("click", () => selectWorkspace({ kind: "team", id: tm.team_id }, { targetPane: "members" }));
+          tdAct.appendChild(openBtn);
+        } else {
+          tdAct.className = "cell-actions cell-muted";
+          tdAct.textContent = "Not a member";
+        }
+        tr.append(tdName, tdSlug, tdCount, tdScope, tdAct);
+        tbody.appendChild(tr);
+      }
       return;
     }
+
+    // Personal workspace view: clean directory of all Organizations & Teams with 1-click Switch!
+    if (titleEl) titleEl.textContent = "Organizations & Teams";
+    if (subEl) subEl.textContent = "Select a workspace to manage its members, teams, and shared vaults, or switch anytime from the top-left menu.";
+    if (newOrgBtn) newOrgBtn.style.display = "inline-flex";
+    if (newTeamBtn) newTeamBtn.style.display = "inline-flex";
+
+    if (cachedOrgs.length === 0 && cachedTeams.length === 0) {
+      tbody.innerHTML = `<tr><td colspan="5"><div class="empty-state"><h3>No organizations or teams yet</h3><p>Create an organization to share encrypted database connections with teammates and assign role-based permissions.</p><button class="btn btn-primary btn-sm" type="button" id="empty-create-org-btn">New organization</button></div></td></tr>`;
+      el("empty-create-org-btn")?.addEventListener("click", () => openModal("modal-create-org"));
+      return;
+    }
+
     for (const org of cachedOrgs) {
       const tr = document.createElement("tr");
-      [
-        org.name,
-        org.slug,
-        org.role,
-        String(org.member_count ?? 1),
-        String(org.team_count ?? 0),
-        org.sync_scope || `org:${org.organization_id}`,
-      ].forEach((val, idx) => {
-        const td = document.createElement("td");
-        if (idx === 1 || idx === 2 || idx === 5) td.className = "mono";
-        td.textContent = val;
-        tr.appendChild(td);
-      });
-      const act = document.createElement("td");
-      const openBtn = document.createElement("button");
-      openBtn.className = "btn btn-sm";
-      openBtn.type = "button";
-      openBtn.textContent = "Manage";
-      openBtn.addEventListener("click", () => loadOrgDetail(org.organization_id));
-      act.appendChild(openBtn);
-      tr.appendChild(act);
+      const tdName = document.createElement("td");
+      tdName.innerHTML = "";
+      const wrap = document.createElement("div");
+      wrap.className = "cell-user";
+      const av = document.createElement("span");
+      av.className = "avatar avatar-sq";
+      av.textContent = computeInitials(org.name, "O");
+      const nameBlock = document.createElement("div");
+      const strong = document.createElement("strong"); strong.textContent = org.name;
+      const badge = document.createElement("div"); badge.className = "cell-muted"; badge.style.fontSize = "12px"; badge.textContent = `Organization · ${org.member_count ?? 1} member${(org.member_count ?? 1) === 1 ? "" : "s"} · ${org.team_count ?? 0} team${(org.team_count ?? 0) === 1 ? "" : "s"}`;
+      nameBlock.append(strong, badge);
+      wrap.append(av, nameBlock);
+      tdName.appendChild(wrap);
+
+      const tdSlug = document.createElement("td"); tdSlug.className = "mono cell-muted"; tdSlug.textContent = org.slug;
+      const tdRole = document.createElement("td");
+      const rolePill = document.createElement("span"); rolePill.className = "pill pill-accent mono"; rolePill.textContent = org.role || "member";
+      tdRole.appendChild(rolePill);
+      const tdScope = document.createElement("td"); tdScope.className = "mono cell-muted"; tdScope.textContent = "Suite qb1 org vault";
+      const tdAct = document.createElement("td"); tdAct.className = "cell-actions";
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "btn btn-sm";
+      btn.textContent = "Open workspace";
+      btn.addEventListener("click", () => selectWorkspace({ kind: "org", id: org.organization_id }, { targetPane: "members" }));
+      tdAct.appendChild(btn);
+      tr.append(tdName, tdSlug, tdRole, tdScope, tdAct);
+      tbody.appendChild(tr);
+    }
+
+    for (const tm of cachedTeams) {
+      const tr = document.createElement("tr");
+      const tdName = document.createElement("td");
+      const wrap = document.createElement("div");
+      wrap.className = "cell-user";
+      const av = document.createElement("span");
+      av.className = "avatar avatar-sq";
+      av.textContent = computeInitials(tm.name, "T");
+      const nameBlock = document.createElement("div");
+      const strong = document.createElement("strong"); strong.textContent = tm.name;
+      const badge = document.createElement("div"); badge.className = "cell-muted"; badge.style.fontSize = "12px"; badge.textContent = "Team vault";
+      nameBlock.append(strong, badge);
+      wrap.append(av, nameBlock);
+      tdName.appendChild(wrap);
+
+      const tdSlug = document.createElement("td"); tdSlug.className = "mono cell-muted"; tdSlug.textContent = tm.slug;
+      const tdSeats = document.createElement("td"); tdSeats.className = "mono"; tdSeats.textContent = tm.seat_limit == null ? "Unlimited seats" : `${tm.seat_limit} seats`;
+      const tdScope = document.createElement("td"); tdScope.className = "mono cell-muted"; tdScope.textContent = "Suite qb1 team vault";
+      const tdAct = document.createElement("td"); tdAct.className = "cell-actions";
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "btn btn-sm";
+      btn.textContent = "Open team";
+      btn.addEventListener("click", () => selectWorkspace({ kind: "team", id: tm.team_id }, { targetPane: "members" }));
+      tdAct.appendChild(btn);
+      tr.append(tdName, tdSlug, tdSeats, tdScope, tdAct);
       tbody.appendChild(tr);
     }
   }
 
-  async function loadOrgDetail(orgId) {
+  async function fetchOrgDetail(orgId) {
     const myAuthSeq = authSessionSeq;
+    const reqSeq = ++detailFetchSeq;
     let reqOrigin;
+    try { reqOrigin = getOrigin(); } catch { return; }
     try {
-      reqOrigin = getOrigin();
+      const { data } = await apiFetch(`/v2/orgs/${encodeURIComponent(orgId)}`, { originOverride: reqOrigin });
+      if (reqSeq !== detailFetchSeq || myAuthSeq !== authSessionSeq || !data) return;
+      activeWorkspaceDetail = { kind: "org", data, invForbidden: false };
+      renderWorkspaceMembersPane();
+      renderTeamsPane();
+      renderSyncScopes(cachedSyncResp);
+      updateWorkspaceChrome();
     } catch (err) {
-      showBanner(err.message, "error");
-      return;
-    }
-    const reqSeq = ++orgDetailSeq;
-    requestedOrgId = orgId;
-    try {
-      const { data: det } = await apiFetch(`/v2/orgs/${encodeURIComponent(orgId)}`, {
-        originOverride: reqOrigin,
-      });
-      if (reqSeq !== orgDetailSeq || myAuthSeq !== authSessionSeq || !det) return;
-      activeOrgId = orgId;
-      const org = det.organization;
-      const isAdmin = org.role === "owner" || org.role === "admin";
-      document.getElementById("org-detail-panel").style.display = "block";
-      document.getElementById("org-detail-title").textContent = `${org.name} (${org.slug})`;
-      document.getElementById("org-detail-scope").textContent = org.sync_scope;
-      document.getElementById("org-detail-meta").textContent =
-        `Your Role: ${org.role} · Members: ${(det.members || []).length} · Teams: ${(det.teams || []).length} · Password Sync: ${org.password_sync_enabled ? "ON" : "OFF"}`;
-
-      const inviteForm = document.getElementById("invite-org-member-form");
-      if (inviteForm) inviteForm.style.display = isAdmin ? "flex" : "none";
-      const createTeamForm = document.getElementById("create-org-team-form");
-      if (createTeamForm) createTeamForm.style.display = isAdmin ? "flex" : "none";
-
-      // Members
-      const mBody = document.getElementById("org-members-tbody");
-      mBody.innerHTML = "";
-      for (const m of det.members || []) {
-        const tr = document.createElement("tr");
-        const tdE = document.createElement("td"); tdE.textContent = m.email;
-        const tdR = document.createElement("td");
-        const tdA = document.createElement("td");
-        if (isAdmin && m.email !== currentAccountEmail) {
-          const sel = document.createElement("select");
-          sel.className = "select";
-          sel.style.padding = "3px 6px";
-          sel.style.fontSize = "11.5px";
-          const roles = org.role === "owner" ? ["owner", "admin", "editor", "viewer"] : ["admin", "editor", "viewer"];
-          for (const r of roles) {
-            const opt = document.createElement("option");
-            opt.value = r;
-            opt.textContent = r;
-            if (r === m.role) opt.selected = true;
-            sel.appendChild(opt);
-          }
-          sel.addEventListener("change", async () => {
-            try {
-              await apiFetch(`/v2/orgs/${encodeURIComponent(orgId)}/members/${encodeURIComponent(m.member_id)}`, {
-                method: "PATCH",
-                originOverride: reqOrigin,
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ role: sel.value }),
-              });
-              showBanner(`Updated ${m.email} to ${sel.value}.`, "ok");
-              await loadOrgDetail(orgId);
-            } catch (err) {
-              showBanner(`Update role failed: ${err.message}`, "error");
-              await loadOrgDetail(orgId);
-            }
-          });
-          tdR.appendChild(sel);
-
-          const remBtn = document.createElement("button");
-          remBtn.className = "btn btn-sm btn-danger";
-          remBtn.type = "button";
-          remBtn.textContent = "Remove";
-          remBtn.addEventListener("click", async () => {
-            try {
-              await apiFetch(`/v2/orgs/${encodeURIComponent(orgId)}/members/${encodeURIComponent(m.member_id)}`, {
-                method: "DELETE",
-                originOverride: reqOrigin,
-              });
-              showBanner(`Removed ${m.email} from ${org.name}.`, "ok");
-              await loadOrgDetail(orgId);
-            } catch (err) {
-              showBanner(`Remove member failed: ${err.message}`, "error");
-            }
-          });
-          tdA.appendChild(remBtn);
-        } else {
-          tdR.className = "mono";
-          tdR.textContent = m.role;
-          tdA.className = "null";
-          tdA.textContent = "—";
-        }
-        tr.append(tdE, tdR, tdA);
-        mBody.appendChild(tr);
-      }
-
-      // Invitations
-      const iBody = document.getElementById("org-invites-tbody");
-      iBody.innerHTML = "";
-      const invs = det.invitations || [];
-      if (!isAdmin) {
-        iBody.innerHTML = `<tr><td colspan="4" class="null">Owner or Admin role required to manage org invitations.</td></tr>`;
-      } else if (invs.length === 0) {
-        iBody.innerHTML = `<tr><td colspan="4" class="null">No pending org invitations.</td></tr>`;
-      } else {
-        for (const inv of invs) {
-          const tr = document.createElement("tr");
-          [inv.email, inv.role, "PENDING"].forEach((v) => {
-            const td = document.createElement("td"); td.textContent = v; tr.appendChild(td);
-          });
-          const actTd = document.createElement("td");
-          const btn = document.createElement("button");
-          btn.className = "btn btn-sm btn-danger";
-          btn.type = "button";
-          btn.textContent = "Revoke";
-          btn.addEventListener("click", async () => {
-            try {
-              await apiFetch(`/v2/orgs/${encodeURIComponent(orgId)}/invitations/${encodeURIComponent(inv.invitation_id)}`, {
-                method: "DELETE",
-                originOverride: reqOrigin,
-              });
-              showBanner(`Revoked org invitation for ${inv.email}.`, "ok");
-              await loadOrgDetail(orgId);
-            } catch (err) {
-              showBanner(`Revoke org invitation failed: ${err.message}`, "error");
-            }
-          });
-          actTd.appendChild(btn);
-          tr.appendChild(actTd);
-          iBody.appendChild(tr);
-        }
-      }
-
-      // Nested Org Teams
-      const tBody = document.getElementById("org-teams-tbody");
-      tBody.innerHTML = "";
-      const orgTeams = det.teams || [];
-      if (orgTeams.length === 0) {
-        tBody.innerHTML = `<tr><td colspan="5" class="null">No teams in this organization yet. Add one above.</td></tr>`;
-      } else {
-        for (const tm of orgTeams) {
-          const tr = document.createElement("tr");
-          [tm.name, tm.slug, String(tm.member_count ?? 1), tm.sync_scope].forEach((v, idx) => {
-            const td = document.createElement("td");
-            if (idx === 1 || idx === 3) td.className = "mono";
-            td.textContent = v;
-            tr.appendChild(td);
-          });
-          const tdAct = document.createElement("td");
-          if (tm.is_member) {
-            const mBtn = document.createElement("button");
-            mBtn.className = "btn btn-sm";
-            mBtn.type = "button";
-            mBtn.textContent = "Manage Team";
-            mBtn.addEventListener("click", () => loadTeamDetail(tm.team_id));
-            tdAct.appendChild(mBtn);
-          } else {
-            tdAct.className = "null";
-            tdAct.textContent = "Not a member";
-          }
-          tr.appendChild(tdAct);
-          tBody.appendChild(tr);
-        }
-      }
-    } catch (err) {
-      if (reqSeq !== orgDetailSeq || myAuthSeq !== authSessionSeq) return;
-      requestedOrgId = activeOrgId;
+      if (reqSeq !== detailFetchSeq || myAuthSeq !== authSessionSeq) return;
       showBanner(`Failed to load organization details: ${err.message}`, "error");
     }
   }
 
-  function renderTeams(teams) {
-    cachedTeams = teams || [];
-    updateOrgTeamCountBadge();
-    if (activeTeamId && !teams.some((tm) => tm && tm.team_id === activeTeamId)) {
-      activeTeamId = null;
-      clearTeamDetailDOM();
-    }
-    if (requestedTeamId && !teams.some((tm) => tm && tm.team_id === requestedTeamId)) {
-      requestedTeamId = activeTeamId;
-      teamDetailSeq += 1;
-    }
-    const tbody = document.getElementById("teams-tbody");
-    tbody.innerHTML = "";
-    if (teams.length === 0) {
-      tbody.innerHTML = `<tr><td colspan="6" class="null">No teams yet. Create one above to enable shared E2EE Team Libraries.</td></tr>`;
-      return;
-    }
-    for (const tm of teams) {
-      const tr = document.createElement("tr");
-      [
-        tm.name,
-        tm.slug,
-        tm.password_sync_enabled ? "Enabled" : "Disabled",
-        tm.seat_limit == null ? "Unlimited" : String(tm.seat_limit),
-        `team:${tm.team_id}`,
-      ].forEach((val, idx) => {
-        const td = document.createElement("td");
-        if (idx === 1 || idx === 4) td.className = "mono";
-        td.textContent = val;
-        tr.appendChild(td);
-      });
-      const act = document.createElement("td");
-      const openBtn = document.createElement("button");
-      openBtn.className = "btn btn-sm";
-      openBtn.type = "button";
-      openBtn.textContent = "Manage";
-      openBtn.addEventListener("click", () => loadTeamDetail(tm.team_id));
-      act.appendChild(openBtn);
-      tr.appendChild(act);
-      tbody.appendChild(tr);
-    }
-  }
-
-  async function loadTeamDetail(teamId) {
+  async function fetchTeamDetail(teamId) {
     const myAuthSeq = authSessionSeq;
+    const reqSeq = ++detailFetchSeq;
     let reqOrigin;
+    try { reqOrigin = getOrigin(); } catch { return; }
     try {
-      reqOrigin = getOrigin();
-    } catch (err) {
-      showBanner(err.message, "error");
-      return;
-    }
-    const reqSeq = ++teamDetailSeq;
-    requestedTeamId = teamId;
-    try {
-      const detRes = await apiFetch(`/v2/teams/${encodeURIComponent(teamId)}`, {
-        originOverride: reqOrigin,
-      });
-      if (reqSeq !== teamDetailSeq || myAuthSeq !== authSessionSeq) return;
+      const detRes = await apiFetch(`/v2/teams/${encodeURIComponent(teamId)}`, { originOverride: reqOrigin });
+      if (reqSeq !== detailFetchSeq || myAuthSeq !== authSessionSeq) return;
       let invs = [];
       let invForbidden = false;
       try {
-        const invRes = await apiFetch(`/v2/teams/${encodeURIComponent(teamId)}/invitations`, {
-          originOverride: reqOrigin,
-        });
+        const invRes = await apiFetch(`/v2/teams/${encodeURIComponent(teamId)}/invitations`, { originOverride: reqOrigin });
         invs = (invRes.data && invRes.data.invitations) || [];
       } catch (invErr) {
-        if (invErr.status === 403) {
-          invForbidden = true;
-        } else {
-          throw invErr;
-        }
+        if (invErr.status === 403) invForbidden = true;
+        else throw invErr;
       }
-      if (reqSeq !== teamDetailSeq || myAuthSeq !== authSessionSeq) return;
-
-      activeTeamId = teamId;
-      const det = detRes.data;
-      document.getElementById("team-detail-panel").style.display = "block";
-      document.getElementById("team-detail-title").textContent = `${det.team.name} (${det.team.slug})`;
-      const seatLimitLabel = det.seats.unlimited || det.seats.seat_limit == null ? "Unlimited" : String(det.seats.seat_limit);
-      document.getElementById("team-seats-line").textContent =
-        `Seats used: ${det.seats.seats_used} · Available: ${det.seats.seats_available == null ? "∞" : det.seats.seats_available} · Limit: ${seatLimitLabel}`;
-
-      const mBody = document.getElementById("team-members-tbody");
-      mBody.innerHTML = "";
-      const myMember = (det.members || []).find((m) => m.email === currentAccountEmail);
-      const isTeamAdmin = myMember && (myMember.role === "owner" || myMember.role === "admin");
-      for (const m of det.members || []) {
-        const tr = document.createElement("tr");
-        const tdE = document.createElement("td"); tdE.textContent = m.email;
-        const tdR = document.createElement("td");
-        const tdA = document.createElement("td");
-        if (isTeamAdmin && m.email !== currentAccountEmail) {
-          const sel = document.createElement("select");
-          sel.className = "select";
-          sel.style.padding = "3px 6px";
-          sel.style.fontSize = "11.5px";
-          const roles = myMember.role === "owner" ? ["owner", "admin", "editor", "viewer"] : ["admin", "editor", "viewer"];
-          for (const r of roles) {
-            const opt = document.createElement("option");
-            opt.value = r;
-            opt.textContent = r;
-            if (r === m.role) opt.selected = true;
-            sel.appendChild(opt);
-          }
-          sel.addEventListener("change", async () => {
-            try {
-              await apiFetch(`/v2/teams/${encodeURIComponent(teamId)}/members/${encodeURIComponent(m.member_id)}`, {
-                method: "PATCH",
-                originOverride: reqOrigin,
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ role: sel.value }),
-              });
-              showBanner(`Updated ${m.email} to ${sel.value}.`, "ok");
-              await loadTeamDetail(teamId);
-            } catch (err) {
-              showBanner(`Update member failed: ${err.message}`, "error");
-              await loadTeamDetail(teamId);
-            }
-          });
-          tdR.appendChild(sel);
-
-          const remBtn = document.createElement("button");
-          remBtn.className = "btn btn-sm btn-danger";
-          remBtn.type = "button";
-          remBtn.textContent = "Remove";
-          remBtn.addEventListener("click", async () => {
-            try {
-              await apiFetch(`/v2/teams/${encodeURIComponent(teamId)}/members/${encodeURIComponent(m.member_id)}`, {
-                method: "DELETE",
-                originOverride: reqOrigin,
-              });
-              showBanner(`Removed ${m.email} from team.`, "ok");
-              await loadTeamDetail(teamId);
-            } catch (err) {
-              showBanner(`Remove member failed: ${err.message}`, "error");
-            }
-          });
-          tdA.appendChild(remBtn);
-        } else {
-          tdR.className = "mono";
-          tdR.textContent = m.role;
-          tdA.className = "null";
-          tdA.textContent = "—";
-        }
-        tr.append(tdE, tdR, tdA);
-        mBody.appendChild(tr);
-      }
-
-      const iBody = document.getElementById("team-invites-tbody");
-      iBody.innerHTML = "";
-      if (invForbidden) {
-        iBody.innerHTML = `<tr><td colspan="4" class="null">Owner or Admin role required to manage invitations.</td></tr>`;
-      } else if (invs.length === 0) {
-        iBody.innerHTML = `<tr><td colspan="4" class="null">No invitations.</td></tr>`;
-      } else {
-        for (const inv of invs) {
-          const expDate = inv && inv.expires_at ? new Date(inv.expires_at) : null;
-          const isExpired = Boolean(expDate && Number.isFinite(expDate.getTime()) && expDate < new Date());
-          const invStatus = inv && inv.accepted_at
-            ? "ACCEPTED"
-            : (isExpired ? "EXPIRED" : "PENDING");
-          const tr = document.createElement("tr");
-          [inv.email, inv.role, invStatus].forEach((v) => {
-            const td = document.createElement("td"); td.textContent = v; tr.appendChild(td);
-          });
-          const actTd = document.createElement("td");
-          if (invStatus === "PENDING" || invStatus === "EXPIRED") {
-            const btn = document.createElement("button");
-            btn.className = "btn btn-sm btn-danger";
-            btn.type = "button";
-            btn.textContent = "Revoke";
-            btn.addEventListener("click", async () => {
-              const revAuthSeq = authSessionSeq;
-              let revOrigin;
-              try {
-                revOrigin = getOrigin();
-              } catch (err) {
-                showBanner(err.message, "error");
-                return;
-              }
-              try {
-                await apiFetch(`/v2/teams/${encodeURIComponent(teamId)}/invitations/${encodeURIComponent(inv.invitation_id)}`, {
-                  method: "DELETE",
-                  originOverride: revOrigin,
-                });
-                if (revAuthSeq !== authSessionSeq) return;
-                showBanner(`Revoked invitation for ${inv.email}.`, "ok");
-                if (requestedTeamId === teamId) {
-                  await loadTeamDetail(teamId);
-                }
-              } catch (err) {
-                if (revAuthSeq !== authSessionSeq) return;
-                showBanner(`Revoke invitation failed: ${err.message}`, "error");
-              }
-            });
-            actTd.appendChild(btn);
-          } else {
-            actTd.textContent = "—";
-          }
-          tr.appendChild(actTd);
-          iBody.appendChild(tr);
-        }
-      }
+      if (reqSeq !== detailFetchSeq || myAuthSeq !== authSessionSeq) return;
+      activeWorkspaceDetail = { kind: "team", data: Object.assign({}, detRes.data, { invitations: invs }), invForbidden };
+      renderWorkspaceMembersPane();
+      updateWorkspaceChrome();
     } catch (err) {
-      if (reqSeq !== teamDetailSeq || myAuthSeq !== authSessionSeq) return;
-      requestedTeamId = activeTeamId;
+      if (reqSeq !== detailFetchSeq || myAuthSeq !== authSessionSeq) return;
       showBanner(`Failed to load team details: ${err.message}`, "error");
     }
   }
 
-  function renderShares(shares, limits) {
-    document.getElementById("nav-share-count").textContent = String(shares.length);
-    if (limits) {
-      const maxLinksLabel = (limits.max_links == null || limits.max_links <= 0) ? "∞" : String(limits.max_links);
-      document.getElementById("share-limits-badge").textContent =
-        `Active: ${limits.active_links} / ${maxLinksLabel} · Max ${Math.round((limits.max_snapshot_bytes || 8388608) / 1048576)} MiB`;
+  function renderWorkspaceMembersPane() {
+    const mBody = el("workspace-members-tbody");
+    const iBody = el("workspace-invites-tbody");
+    const inviteBtn = el("btn-open-invite-modal");
+    const titleEl = el("members-title");
+    const subEl = el("members-sub");
+    if (!mBody || !iBody || !activeWorkspaceDetail) return;
+
+    const isOrg = activeWorkspaceDetail.kind === "org";
+    const data = activeWorkspaceDetail.data;
+    const wsId = isOrg ? data.organization.organization_id : data.team.team_id;
+    const wsName = isOrg ? data.organization.name : data.team.name;
+    const members = data.members || [];
+    const invites = data.invitations || [];
+    const myEmailLower = currentAccountEmail.toLowerCase();
+    const myMember = members.find((m) => (m.email || "").toLowerCase() === myEmailLower);
+    const callerRole = isOrg ? data.organization.role : (myMember ? myMember.role : "member");
+    const isAdmin = callerRole === "owner" || callerRole === "admin";
+
+    if (titleEl) titleEl.textContent = `${wsName} · Members`;
+    if (subEl) subEl.textContent = isOrg
+      ? `Manage access to ${wsName}'s organization vaults and roles.`
+      : `Manage access to ${wsName}'s encrypted team vault.`;
+    if (inviteBtn) inviteBtn.style.display = isAdmin ? "inline-flex" : "none";
+
+    const navMemberCount = el("nav-member-count");
+    if (navMemberCount) navMemberCount.textContent = String(members.length);
+    const tabActive = el("tab-active-member-count");
+    const tabPending = el("tab-pending-invite-count");
+    if (tabActive) tabActive.textContent = String(members.length);
+    if (tabPending) tabPending.textContent = String(invites.length);
+
+    mBody.innerHTML = "";
+    for (const m of members) {
+      const isSelf = (m.email || "").toLowerCase() === myEmailLower;
+      const tr = document.createElement("tr");
+
+      const tdUser = document.createElement("td");
+      const userWrap = document.createElement("div");
+      userWrap.className = "cell-user";
+      const av = document.createElement("span");
+      av.className = "avatar";
+      av.textContent = computeInitials(m.email, "U");
+      const emailSpan = document.createElement("span");
+      emailSpan.textContent = m.email;
+      userWrap.append(av, emailSpan);
+      tdUser.appendChild(userWrap);
+
+      const tdRole = document.createElement("td");
+      const tdAct = document.createElement("td");
+      tdAct.className = "cell-actions";
+
+      if (isAdmin && !isSelf) {
+        const sel = document.createElement("select");
+        sel.className = "select";
+        sel.style.cssText = "width:auto;min-height:32px;padding:4px 10px;font-size:12.5px;";
+        const roles = callerRole === "owner" ? ["owner", "admin", "editor", "viewer"] : ["admin", "editor", "viewer"];
+        for (const r of roles) {
+          const opt = document.createElement("option");
+          opt.value = r;
+          opt.textContent = r;
+          if (r === m.role) opt.selected = true;
+          sel.appendChild(opt);
+        }
+        sel.addEventListener("change", async () => {
+          try {
+            const path = isOrg
+              ? `/v2/orgs/${encodeURIComponent(wsId)}/members/${encodeURIComponent(m.member_id)}`
+              : `/v2/teams/${encodeURIComponent(wsId)}/members/${encodeURIComponent(m.member_id)}`;
+            await apiFetch(path, {
+              method: "PATCH",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ role: sel.value }),
+            });
+            showBanner(`Updated ${m.email} to ${sel.value}.`, "ok");
+            if (isOrg) await fetchOrgDetail(wsId); else await fetchTeamDetail(wsId);
+          } catch (err) {
+            showBanner(`Update role failed: ${err.message}`, "error");
+            if (isOrg) await fetchOrgDetail(wsId); else await fetchTeamDetail(wsId);
+          }
+        });
+        tdRole.appendChild(sel);
+
+        const remBtn = document.createElement("button");
+        remBtn.className = "btn btn-sm btn-danger";
+        remBtn.type = "button";
+        remBtn.textContent = "Remove";
+        remBtn.addEventListener("click", async () => {
+          try {
+            const path = isOrg
+              ? `/v2/orgs/${encodeURIComponent(wsId)}/members/${encodeURIComponent(m.member_id)}`
+              : `/v2/teams/${encodeURIComponent(wsId)}/members/${encodeURIComponent(m.member_id)}`;
+            await apiFetch(path, { method: "DELETE" });
+            showBanner(`Removed ${m.email} from ${wsName}.`, "ok");
+            if (isOrg) await fetchOrgDetail(wsId); else await fetchTeamDetail(wsId);
+          } catch (err) {
+            showBanner(`Remove member failed: ${err.message}`, "error");
+          }
+        });
+        tdAct.appendChild(remBtn);
+      } else {
+        const pill = document.createElement("span");
+        pill.className = m.role === "owner" ? "pill pill-accent mono" : "pill mono";
+        pill.textContent = m.role;
+        tdRole.appendChild(pill);
+        if (isSelf) {
+          const youPill = document.createElement("span");
+          youPill.className = "pill";
+          youPill.textContent = "You";
+          tdAct.appendChild(youPill);
+        } else {
+          tdAct.className = "cell-actions cell-muted";
+          tdAct.textContent = "—";
+        }
+      }
+      tr.append(tdUser, tdRole, tdAct);
+      mBody.appendChild(tr);
     }
-    const tbody = document.getElementById("shares-tbody");
+
+    // Pending invitations tab
+    iBody.innerHTML = "";
+    if (!isAdmin || activeWorkspaceDetail.invForbidden) {
+      iBody.innerHTML = `<tr><td colspan="4" class="cell-muted" style="text-align:center;padding:28px;">Owner or admin role required to manage invitations.</td></tr>`;
+    } else if (invites.length === 0) {
+      iBody.innerHTML = `<tr><td colspan="4"><div class="empty-state"><h3>No pending invitations</h3><p>Invite teammates by email to share encrypted connection vaults.</p><button class="btn btn-primary btn-sm" type="button" id="empty-invite-btn">Invite member</button></div></td></tr>`;
+      el("empty-invite-btn")?.addEventListener("click", () => openInviteModal());
+    } else {
+      for (const inv of invites) {
+        const expDate = inv && inv.expires_at ? new Date(inv.expires_at) : null;
+        const isExpired = Boolean(expDate && Number.isFinite(expDate.getTime()) && expDate < new Date());
+        const status = inv.accepted_at ? "ACCEPTED" : (isExpired ? "EXPIRED" : "PENDING");
+        const tr = document.createElement("tr");
+        const tdE = document.createElement("td"); tdE.textContent = inv.email;
+        const tdR = document.createElement("td"); tdR.className = "mono"; tdR.textContent = inv.role;
+        const tdS = document.createElement("td");
+        const sp = document.createElement("span");
+        sp.className = status === "PENDING" ? "pill pill-warn mono" : "pill mono";
+        sp.textContent = status;
+        tdS.appendChild(sp);
+
+        const tdA = document.createElement("td");
+        tdA.className = "cell-actions";
+        if (status === "PENDING" || status === "EXPIRED") {
+          const revBtn = document.createElement("button");
+          revBtn.type = "button";
+          revBtn.className = "btn btn-sm btn-danger";
+          revBtn.textContent = "Revoke";
+          revBtn.addEventListener("click", async () => {
+            try {
+              const path = isOrg
+                ? `/v2/orgs/${encodeURIComponent(wsId)}/invitations/${encodeURIComponent(inv.invitation_id)}`
+                : `/v2/teams/${encodeURIComponent(wsId)}/invitations/${encodeURIComponent(inv.invitation_id)}`;
+              await apiFetch(path, { method: "DELETE" });
+              showBanner(`Revoked invitation for ${inv.email}.`, "ok");
+              if (isOrg) await fetchOrgDetail(wsId); else await fetchTeamDetail(wsId);
+            } catch (err) {
+              showBanner(`Revoke invitation failed: ${err.message}`, "error");
+            }
+          });
+          tdA.appendChild(revBtn);
+        } else {
+          tdA.className = "cell-actions cell-muted";
+          tdA.textContent = "—";
+        }
+        tr.append(tdE, tdR, tdS, tdA);
+        iBody.appendChild(tr);
+      }
+    }
+  }
+
+  function renderShares(shares, limits) {
+    const navSh = el("nav-share-count");
+    if (navSh) navSh.textContent = String(shares.length);
+    const badge = el("share-limits-badge");
+    if (badge && limits) {
+      const maxLinksLabel = (limits.max_links == null || limits.max_links <= 0) ? "∞" : String(limits.max_links);
+      badge.textContent = `${limits.active_links} / ${maxLinksLabel} active · ${Math.round((limits.max_snapshot_bytes || 8388608) / 1048576)} MiB max`;
+    }
+    const tbody = el("shares-tbody");
+    if (!tbody) return;
     tbody.innerHTML = "";
     if (shares.length === 0) {
-      tbody.innerHTML = `<tr><td colspan="6" class="null">No share snapshots created yet.</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="6"><div class="empty-state"><h3>No shared links yet</h3><p>Publish expiring, read-only SQL snapshots on share.qrybase.dev with optional password protection.</p><button class="btn btn-primary btn-sm" type="button" id="empty-create-share-btn">New shared link</button></div></td></tr>`;
+      el("empty-create-share-btn")?.addEventListener("click", () => openModal("modal-create-share"));
       return;
     }
     for (const s of shares) {
@@ -2269,404 +2411,257 @@
       const expDate = s && s.expires_at ? new Date(s.expires_at) : null;
       const isExpired = Boolean(expDate && Number.isFinite(expDate.getTime()) && expDate < new Date());
       const status = (s && s.revoked_at) ? "REVOKED" : (isExpired ? "EXPIRED" : "ACTIVE");
-      [
-        (s && s.title) || "—",
-        s && s.password_protected ? "Password" : "Public",
-        s && s.allow_download ? "Yes" : "No",
-        formatUtcTimestamp(s && s.created_at),
-        status,
-      ].forEach((val, idx) => {
-        const td = document.createElement("td");
-        td.textContent = val;
-        if (idx === 4) td.style.color = status === "ACTIVE" ? "var(--qb-emerald)" : "var(--qb-prod-accent)";
-        tr.appendChild(td);
-      });
-      const act = document.createElement("td");
+
+      const tdTitle = document.createElement("td");
+      const strong = document.createElement("strong"); strong.textContent = (s && s.title) || "—";
+      tdTitle.appendChild(strong);
+      const tdProt = document.createElement("td"); tdProt.textContent = s && s.password_protected ? "Password" : "Public link";
+      const tdCsv = document.createElement("td"); tdCsv.textContent = s && s.allow_download ? "Allowed" : "Disabled";
+      const tdDate = document.createElement("td"); tdDate.className = "mono cell-muted"; tdDate.textContent = formatUtcTimestamp(s && s.created_at);
+      const tdStat = document.createElement("td");
+      const stPill = document.createElement("span");
+      stPill.className = status === "ACTIVE" ? "pill pill-accent mono" : "pill pill-danger mono";
+      stPill.textContent = status;
+      tdStat.appendChild(stPill);
+
+      const tdAct = document.createElement("td");
+      tdAct.className = "cell-actions";
       if (status === "ACTIVE") {
         const btn = document.createElement("button");
         btn.className = "btn btn-sm btn-danger";
         btn.type = "button";
         btn.textContent = "Revoke";
         btn.addEventListener("click", async () => {
-          const myAuthSeq = authSessionSeq;
-          let reqOrigin;
           try {
-            reqOrigin = getOrigin();
-          } catch (err) {
-            showBanner(err.message, "error");
-            return;
-          }
-          try {
-            await apiFetch(`/v2/shares/${encodeURIComponent(s.share_id)}`, {
-              method: "DELETE",
-              originOverride: reqOrigin,
-            });
-            if (myAuthSeq !== authSessionSeq) return;
-            showBanner(`Revoked share "${s.title}". Public links now return 410 Gone.`, "ok");
+            await apiFetch(`/v2/shares/${encodeURIComponent(s.share_id)}`, { method: "DELETE" });
+            showBanner(`Revoked share "${s.title}".`, "ok");
             await loadAllAuthenticatedData();
           } catch (err) {
-            if (myAuthSeq !== authSessionSeq) return;
             showBanner(`Revoke share failed: ${err.message}`, "error");
           }
         });
-        act.appendChild(btn);
+        tdAct.appendChild(btn);
       } else {
-        act.textContent = "—";
+        tdAct.className = "cell-actions cell-muted";
+        tdAct.textContent = "—";
       }
-      tr.appendChild(act);
+      tr.append(tdTitle, tdProt, tdCsv, tdDate, tdStat, tdAct);
       tbody.appendChild(tr);
     }
   }
 
-  // ================= Event Handlers =================
-  document.getElementById("btn-use-cloud").addEventListener("click", () => {
+  // ================= Actions & Modal Form Handlers =================
+  async function copyDesktopToken() {
+    const tok = getAccessToken();
+    if (!tok) { showBanner("Sign in first before copying a desktop token.", "error"); return; }
+    try {
+      await navigator.clipboard.writeText(tok);
+      showBanner("Desktop sync token copied — paste it in QryBase Desktop (Account → Orgs & Sync).", "ok");
+    } catch {
+      showBanner("Clipboard blocked by browser; please allow clipboard access.", "error");
+    }
+  }
+
+  el("btn-use-cloud")?.addEventListener("click", () => {
     pendingUntrustedOrigin = null;
     clearBanner();
     originInput.value = "https://api.qrybase.dev";
     checkServer();
   });
-
-  document.getElementById("btn-check-server").addEventListener("click", () => {
+  el("btn-check-server")?.addEventListener("click", () => {
     pendingUntrustedOrigin = null;
     clearBanner();
     checkServer();
   });
-  document.getElementById("btn-reload-all").addEventListener("click", () => loadAllAuthenticatedData(true));
-  const copyNativeTokenBtn = document.getElementById("btn-copy-native-token");
-  if (copyNativeTokenBtn) {
-    copyNativeTokenBtn.addEventListener("click", async () => {
-      const tok = getAccessToken();
-      if (!tok) {
-        showBanner("Sign in first before copying a desktop sync token.", "error");
-        return;
-      }
-      try {
-        await navigator.clipboard.writeText(tok);
-        showBanner("Copied session access token to clipboard — paste it in QryBase Desktop (Account → Orgs & Sync). Keep it private.", "ok");
-      } catch {
-        showBanner("Clipboard blocked by browser; please allow clipboard access and retry.", "error");
-      }
-    });
-  }
-  refreshBtn.addEventListener("click", rotateRefreshToken);
-  signoutBtn.addEventListener("click", signOut);
+  el("btn-copy-native-token")?.addEventListener("click", copyDesktopToken);
+  refreshBtn?.addEventListener("click", () => loadAllAuthenticatedData(true));
+  signoutBtn?.addEventListener("click", signOut);
 
-  document.getElementById("signin-form").addEventListener("submit", async (e) => {
+  el("btn-open-invite-modal")?.addEventListener("click", () => openInviteModal());
+  el("btn-open-create-org-modal")?.addEventListener("click", () => openModal("modal-create-org"));
+  el("btn-open-create-team-modal")?.addEventListener("click", () => openCreateTeamModal());
+  el("btn-open-device-modal")?.addEventListener("click", () => openModal("modal-add-device"));
+  el("btn-open-share-modal")?.addEventListener("click", () => openModal("modal-create-share"));
+
+  el("signin-form")?.addEventListener("submit", async (e) => {
     e.preventDefault();
-    const email = document.getElementById("signin-email").value.trim();
+    const email = el("signin-email").value.trim();
     if (!email) return;
     await startPKCESignIn(email);
   });
-
-  if (googleSignInBtn) {
-    googleSignInBtn.addEventListener("click", async () => {
-      const email = document.getElementById("signin-email").value.trim();
-      await startPKCESignIn(email, { provider: "google" });
-    });
-  }
-
-  document.getElementById("register-device-form").addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const myAuthSeq = authSessionSeq;
-    let reqOrigin;
-    try {
-      reqOrigin = getOrigin();
-    } catch (err) {
-      showBanner(err.message, "error");
-      return;
-    }
-    try {
-      const name = document.getElementById("dev-name").value.trim();
-      const platform = document.getElementById("dev-platform").value;
-      const osVersion = document.getElementById("dev-os").value.trim() || "Unknown OS";
-      const payload = {
-        name,
-        platform,
-        app_version: "0.1.0",
-        os_version: osVersion,
-        install_id: crypto.randomUUID(),
-        machine_id_hash: `portal-${randomBase64Url(24)}`,
-      };
-      const { data } = await apiFetch("/v2/devices", {
-        method: "POST",
-        originOverride: reqOrigin,
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-      });
-      if (myAuthSeq !== authSessionSeq) return;
-      showBanner(`Registered device "${data.name}" (${data.device_id}).`, "ok");
-      await loadAllAuthenticatedData();
-    } catch (err) {
-      if (myAuthSeq !== authSessionSeq) return;
-      showBanner(`Register device failed: ${err.message}`, "error");
-    }
+  googleSignInBtn?.addEventListener("click", async () => {
+    await startPKCESignIn(el("signin-email").value.trim(), { provider: "google" });
   });
 
-  const createOrgForm = document.getElementById("create-org-form");
-  if (createOrgForm) {
-    createOrgForm.addEventListener("submit", async (e) => {
-      e.preventDefault();
-      const myAuthSeq = authSessionSeq;
-      let reqOrigin;
-      try {
-        reqOrigin = getOrigin();
-      } catch (err) {
-        showBanner(err.message, "error");
-        return;
-      }
-      try {
-        const name = document.getElementById("org-name").value.trim();
-        const slug = document.getElementById("org-slug").value.trim().toLowerCase();
-        const { data } = await apiFetch("/v2/orgs", {
-          method: "POST",
-          originOverride: reqOrigin,
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ name, slug }),
-        });
-        if (myAuthSeq !== authSessionSeq) return;
-        document.getElementById("org-name").value = "";
-        document.getElementById("org-slug").value = "";
-        showBanner(`Created Organization "${data.name}" with E2EE sync scope ${data.sync_scope}.`, "ok");
-        await loadAllAuthenticatedData();
-        if (myAuthSeq !== authSessionSeq) return;
-        await loadOrgDetail(data.organization_id);
-      } catch (err) {
-        if (myAuthSeq !== authSessionSeq) return;
-        showBanner(`Create organization failed: ${err.message}`, "error");
-      }
-    });
-  }
-
-  const inviteOrgForm = document.getElementById("invite-org-member-form");
-  if (inviteOrgForm) {
-    inviteOrgForm.addEventListener("submit", async (e) => {
-      e.preventDefault();
-      if (!activeOrgId) return;
-      const orgId = activeOrgId;
-      const myAuthSeq = authSessionSeq;
-      let reqOrigin;
-      try {
-        reqOrigin = getOrigin();
-      } catch (err) {
-        showBanner(err.message, "error");
-        return;
-      }
-      try {
-        const email = document.getElementById("invite-org-email").value.trim();
-        const role = document.getElementById("invite-org-role").value;
-        await apiFetch(`/v2/orgs/${encodeURIComponent(orgId)}/invitations`, {
-          method: "POST",
-          originOverride: reqOrigin,
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ email, role }),
-        });
-        if (myAuthSeq !== authSessionSeq) return;
-        document.getElementById("invite-org-email").value = "";
-        showBanner(`Invited ${email} to organization as ${role}.`, "ok");
-        if (requestedOrgId === orgId) {
-          await loadOrgDetail(orgId);
-        }
-      } catch (err) {
-        if (myAuthSeq !== authSessionSeq) return;
-        showBanner(`Org invite failed: ${err.message}`, "error");
-      }
-    });
-  }
-
-  const createOrgTeamForm = document.getElementById("create-org-team-form");
-  if (createOrgTeamForm) {
-    createOrgTeamForm.addEventListener("submit", async (e) => {
-      e.preventDefault();
-      if (!activeOrgId) return;
-      const orgId = activeOrgId;
-      const myAuthSeq = authSessionSeq;
-      let reqOrigin;
-      try {
-        reqOrigin = getOrigin();
-      } catch (err) {
-        showBanner(err.message, "error");
-        return;
-      }
-      try {
-        const name = document.getElementById("org-team-name").value.trim();
-        const slug = document.getElementById("org-team-slug").value.trim().toLowerCase();
-        const { data } = await apiFetch(`/v2/orgs/${encodeURIComponent(orgId)}/teams`, {
-          method: "POST",
-          originOverride: reqOrigin,
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ name, slug }),
-        });
-        if (myAuthSeq !== authSessionSeq) return;
-        document.getElementById("org-team-name").value = "";
-        document.getElementById("org-team-slug").value = "";
-        showBanner(`Added team "${data.name}" (team:${data.team_id}) to organization.`, "ok");
-        await loadAllAuthenticatedData();
-        if (myAuthSeq !== authSessionSeq) return;
-        await loadOrgDetail(orgId);
-      } catch (err) {
-        if (myAuthSeq !== authSessionSeq) return;
-        showBanner(`Create org team failed: ${err.message}`, "error");
-      }
-    });
-  }
-
-  document.getElementById("create-team-form").addEventListener("submit", async (e) => {
+  el("create-org-form")?.addEventListener("submit", async (e) => {
     e.preventDefault();
-    const myAuthSeq = authSessionSeq;
-    let reqOrigin;
+    const name = el("org-name").value.trim();
+    const slug = (el("org-slug").value.trim() || slugify(name)).toLowerCase();
     try {
-      reqOrigin = getOrigin();
-    } catch (err) {
-      showBanner(err.message, "error");
-      return;
-    }
-    try {
-      const name = document.getElementById("team-name").value.trim();
-      const slug = document.getElementById("team-slug").value.trim().toLowerCase();
-      const parentOrgId = (document.getElementById("team-parent-org") || {}).value || "";
-      const path = parentOrgId
-        ? `/v2/orgs/${encodeURIComponent(parentOrgId)}/teams`
-        : "/v2/teams";
-      const { data } = await apiFetch(path, {
+      const { data } = await apiFetch("/v2/orgs", {
         method: "POST",
-        originOverride: reqOrigin,
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ name, slug }),
       });
-      if (myAuthSeq !== authSessionSeq) return;
-      document.getElementById("team-name").value = "";
-      document.getElementById("team-slug").value = "";
-      showBanner(`Created Team "${data.name}" with encrypted sync scope team:${data.team_id}.`, "ok");
+      e.target.reset();
+      closeModal("modal-create-org");
+      showBanner(`Created organization "${data.name}".`, "ok");
+      saveWorkspaceSelection({ kind: "org", id: data.organization_id });
       await loadAllAuthenticatedData();
-      if (myAuthSeq !== authSessionSeq) return;
-      await loadTeamDetail(data.team_id);
+      activatePane("members");
     } catch (err) {
-      if (myAuthSeq !== authSessionSeq) return;
+      showBanner(`Create organization failed: ${err.message}`, "error");
+    }
+  });
+
+  el("create-team-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const name = el("team-name").value.trim();
+    const slug = (el("team-slug").value.trim() || slugify(name)).toLowerCase();
+    const parentOrgId = el("team-parent-org")?.value || "";
+    const path = parentOrgId ? `/v2/orgs/${encodeURIComponent(parentOrgId)}/teams` : "/v2/teams";
+    try {
+      const { data } = await apiFetch(path, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name, slug }),
+      });
+      e.target.reset();
+      closeModal("modal-create-team");
+      showBanner(`Created team "${data.name}".`, "ok");
+      await loadAllAuthenticatedData();
+    } catch (err) {
       showBanner(`Create team failed: ${err.message}`, "error");
     }
   });
 
-  document.getElementById("invite-member-form").addEventListener("submit", async (e) => {
+  el("invite-workspace-form")?.addEventListener("submit", async (e) => {
     e.preventDefault();
-    if (!activeTeamId) return;
-    const teamId = activeTeamId;
-    const myAuthSeq = authSessionSeq;
-    let reqOrigin;
+    if (activeWorkspace.kind !== "org" && activeWorkspace.kind !== "team") return;
+    const wsKind = activeWorkspace.kind;
+    const wsId = activeWorkspace.id;
+    const email = el("invite-ws-email").value.trim();
+    const role = el("invite-ws-role").value;
+    const path = wsKind === "org"
+      ? `/v2/orgs/${encodeURIComponent(wsId)}/invitations`
+      : `/v2/teams/${encodeURIComponent(wsId)}/invitations`;
     try {
-      reqOrigin = getOrigin();
-    } catch (err) {
-      showBanner(err.message, "error");
-      return;
-    }
-    try {
-      const email = document.getElementById("invite-email").value.trim();
-      const role = document.getElementById("invite-role").value;
-      await apiFetch(`/v2/teams/${encodeURIComponent(teamId)}/invitations`, {
+      await apiFetch(path, {
         method: "POST",
-        originOverride: reqOrigin,
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ email, role }),
       });
-      if (myAuthSeq !== authSessionSeq) return;
+      e.target.reset();
+      closeModal("modal-invite-member");
       showBanner(`Invited ${email} as ${role}.`, "ok");
-      if (requestedTeamId === teamId) {
-        const emailInp = document.getElementById("invite-email");
-        if (emailInp.value.trim() === email) {
-          emailInp.value = "";
-        }
-        await loadTeamDetail(teamId);
-      }
+      if (wsKind === "org") await fetchOrgDetail(wsId); else await fetchTeamDetail(wsId);
     } catch (err) {
-      if (myAuthSeq !== authSessionSeq) return;
       showBanner(`Invite failed: ${err.message}`, "error");
     }
   });
 
-  document.getElementById("create-share-form").addEventListener("submit", async (e) => {
+  el("register-device-form")?.addEventListener("submit", async (e) => {
     e.preventDefault();
-    const myAuthSeq = authSessionSeq;
-    let reqOrigin;
+    const name = el("dev-name").value.trim();
+    const platform = el("dev-platform").value;
+    const osVersion = el("dev-os").value.trim() || "Unknown OS";
     try {
-      reqOrigin = getOrigin();
+      const { data } = await apiFetch("/v2/devices", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name,
+          platform,
+          app_version: "0.2.1",
+          os_version: osVersion,
+          install_id: crypto.randomUUID(),
+          machine_id_hash: `portal-${randomBase64Url(24)}`,
+        }),
+      });
+      e.target.reset();
+      closeModal("modal-add-device");
+      showBanner(`Registered device "${data.name}".`, "ok");
+      await loadAllAuthenticatedData();
     } catch (err) {
-      showBanner(err.message, "error");
-      return;
+      showBanner(`Register device failed: ${err.message}`, "error");
     }
+  });
+
+  el("create-share-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const reqOrigin = getOrigin();
+    const title = el("new-share-title").value.trim();
+    const sqlText = el("new-share-sql").value.trim();
+    const pw = el("new-share-pw").value;
+    const hours = parseInt(el("new-share-hours").value, 10) || 24;
+    const allowDownload = el("new-share-dl").checked;
+    const body = {
+      title,
+      sql_text: sqlText,
+      allow_download: allowDownload,
+      expires_in_hours: hours,
+      snapshot: {
+        columns: [
+          { name: "email", type_name: "text" },
+          { name: "plan", type_name: "text" },
+          { name: "mrr_cents", type_name: "int8" },
+        ],
+        rows: [
+          ["maya@pixelhaven.dev", "team", 15000],
+          ["liam@pixelhaven.dev", "pro", 900],
+        ],
+        truncated: false,
+      },
+    };
+    if (pw) body.password = pw;
     try {
-      const title = document.getElementById("new-share-title").value.trim();
-      const sqlText = document.getElementById("new-share-sql").value.trim();
-      const pw = document.getElementById("new-share-pw").value;
-      const hours = parseInt(document.getElementById("new-share-hours").value, 10) || 24;
-      const allowDownload = document.getElementById("new-share-dl").checked;
-
-      const body = {
-        title,
-        sql_text: sqlText,
-        allow_download: allowDownload,
-        expires_in_hours: hours,
-        snapshot: {
-          columns: [
-            { name: "email", type_name: "text" },
-            { name: "plan", type_name: "text" },
-            { name: "mrr_cents", type_name: "int8" },
-          ],
-          rows: [
-            ["maya@pixelhaven.dev", "team", 15000],
-            ["liam@pixelhaven.dev", "pro", 900],
-          ],
-          truncated: false,
-        },
-      };
-      if (pw) body.password = pw;
-
       const { data } = await apiFetch("/v2/shares", {
         method: "POST",
-        originOverride: reqOrigin,
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
       });
-      if (myAuthSeq !== authSessionSeq) return;
-      const callout = document.getElementById("created-share-callout");
-      callout.style.display = "block";
-      document.getElementById("created-share-token").textContent = data.token;
-      const viewerUrl = `share.html?origin=${encodeURIComponent(reqOrigin)}#token=${encodeURIComponent(data.token)}`;
-      document.getElementById("created-share-viewer-link").href = viewerUrl;
-      document.getElementById("new-share-pw").value = "";
-      showBanner(`Created hosted share "${title}".`, "ok");
+      e.target.reset();
+      closeModal("modal-create-share");
+      const callout = el("created-share-callout");
+      if (callout) callout.style.display = "block";
+      const tokEl = el("created-share-token");
+      if (tokEl) tokEl.textContent = data.token;
+      const linkEl = el("created-share-viewer-link");
+      if (linkEl) linkEl.href = `share.html?origin=${encodeURIComponent(reqOrigin)}#token=${encodeURIComponent(data.token)}`;
+      showBanner(`Created shared link "${title}".`, "ok");
       await loadAllAuthenticatedData();
     } catch (err) {
-      if (myAuthSeq !== authSessionSeq) return;
       showBanner(`Create share failed: ${err.message}`, "error");
     }
   });
 
-  document.getElementById("bootstrap-form").addEventListener("submit", async (e) => {
+  el("bootstrap-form")?.addEventListener("submit", async (e) => {
     e.preventDefault();
     try {
-      const code = document.getElementById("bs-code").value.trim();
-      const email = document.getElementById("bs-email").value.trim();
-      const display_name = document.getElementById("bs-name").value.trim();
       const { data } = await apiFetch("/bootstrap/redeem", {
         method: "POST",
         noAuth: true,
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ code, email, display_name }),
+        body: JSON.stringify({
+          code: el("bs-code").value.trim(),
+          email: el("bs-email").value.trim(),
+          display_name: el("bs-name").value.trim(),
+        }),
       });
-      document.getElementById("bs-code").value = "";
-      showBanner(`Bootstrap claimed! ${data.email} is now Server Admin (${data.account_id}).`, "ok");
+      el("bs-code").value = "";
+      showBanner(`Bootstrap claimed! ${data.email} is now Server Admin.`, "ok");
     } catch (err) {
       showBanner(`Bootstrap redeem failed: ${err.message}`, "error");
     }
   });
 
+  // Billing controls
   document.querySelectorAll("[data-portal-billing]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const mode = btn.dataset.portalBilling === "monthly" ? "monthly" : "annual";
       currentBillingCadence = mode;
       sessionStorage.setItem(STORAGE_DESIRED_BILLING, mode);
-      document.querySelectorAll("[data-portal-billing]").forEach((b) => {
-        b.classList.toggle("active", b.dataset.portalBilling === mode);
-      });
+      document.querySelectorAll("[data-portal-billing]").forEach((b) => b.classList.toggle("active", b.dataset.portalBilling === mode));
       renderPricing(lastPricingCatalog);
       updateSwipeCheckoutPreview();
     });
@@ -2677,216 +2672,120 @@
       const curr = btn.dataset.portalCurrency === "MVR" ? "MVR" : "USD";
       currentBillingCurrency = curr;
       sessionStorage.setItem(STORAGE_DESIRED_CURRENCY, curr);
-      document.querySelectorAll("[data-portal-currency]").forEach((b) => {
-        b.classList.toggle("active", b.dataset.portalCurrency === curr);
-      });
+      document.querySelectorAll("[data-portal-currency]").forEach((b) => b.classList.toggle("active", b.dataset.portalCurrency === curr));
       renderPricing(lastPricingCatalog);
       updateSwipeCheckoutPreview();
     });
   });
 
-  const swipeCloseBtn = document.getElementById("swipe-checkout-close");
-  if (swipeCloseBtn) {
-    swipeCloseBtn.addEventListener("click", () => {
-      stopSwipePolling();
-      activeCheckoutPlan = null;
-      const card = document.getElementById("swipe-checkout-card");
-      if (card) card.style.display = "none";
-      renderActiveSwipePayment(null);
-    });
-  }
+  el("swipe-checkout-close")?.addEventListener("click", () => {
+    stopSwipePolling();
+    activeCheckoutPlan = null;
+    const card = el("swipe-checkout-card");
+    if (card) card.style.display = "none";
+    renderActiveSwipePayment(null);
+  });
+  el("swipe-method-select")?.addEventListener("change", updateSwipeCheckoutPreview);
+  el("swipe-seats-input")?.addEventListener("input", updateSwipeCheckoutPreview);
+  el("swipe-pay-check-btn")?.addEventListener("click", () => {
+    if (activeSwipePayment && activeSwipePayment.id) pollSwipePaymentStatus(activeSwipePayment.id, false);
+  });
+  el("btn-refresh-billing")?.addEventListener("click", () => loadBillingOverview());
 
-  const swipeMethodSel = document.getElementById("swipe-method-select");
-  if (swipeMethodSel) {
-    swipeMethodSel.addEventListener("change", updateSwipeCheckoutPreview);
-  }
-  const swipeSeatsInp = document.getElementById("swipe-seats-input");
-  if (swipeSeatsInp) {
-    swipeSeatsInp.addEventListener("input", updateSwipeCheckoutPreview);
-  }
-  const swipeCheckBtn = document.getElementById("swipe-pay-check-btn");
-  if (swipeCheckBtn) {
-    swipeCheckBtn.addEventListener("click", () => {
-      if (activeSwipePayment && activeSwipePayment.id) {
-        pollSwipePaymentStatus(activeSwipePayment.id, false);
-      }
-    });
-  }
-  const refreshBillingBtn = document.getElementById("btn-refresh-billing");
-  if (refreshBillingBtn) {
-    refreshBillingBtn.addEventListener("click", () => {
-      loadBillingOverview();
-    });
-  }
-
-  const swipeForm = document.getElementById("swipe-checkout-form");
-  if (swipeForm) {
-    swipeForm.addEventListener("submit", async (e) => {
-      e.preventDefault();
-      if (!activeCheckoutPlan) return;
-      const myAuthSeq = authSessionSeq;
-      let reqOrigin;
-      try {
-        reqOrigin = getOrigin();
-      } catch (err) {
-        showBanner(err.message, "error");
-        return;
-      }
-      const method = (document.getElementById("swipe-method-select") || {}).value || "LINK";
-      const seats = activeCheckoutPlan === "team"
-        ? Math.max(1, parseInt((document.getElementById("swipe-seats-input") || {}).value, 10) || 1)
-        : 1;
-      const vpa = ((document.getElementById("swipe-vpa-input") || {}).value || "").trim();
-      const submitBtn = document.getElementById("swipe-checkout-submit");
-      if (submitBtn) submitBtn.disabled = true;
-      try {
-        const body = {
-          plan_id: activeCheckoutPlan,
-          billing_interval: currentBillingCadence,
-          seats,
-          currency: currentBillingCurrency,
-          payment_type: method,
-        };
-        if (method === "CONTACT") {
-          body.recipient_vpa = vpa;
-        }
-        const { data } = await apiFetch("/v2/billing/checkout", {
-          method: "POST",
-          originOverride: reqOrigin,
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(body),
-        });
-        if (myAuthSeq !== authSessionSeq) return;
-        if (data && data.payment) {
-          renderActiveSwipePayment(data.payment);
-          if (data.payment.status === "PENDING") {
-            startSwipePolling(data.payment.id);
-            showBanner(`Swipe payment created (${data.payment.reference || data.payment.short_code || "PENDING"}). Complete payment in Swipe to activate immediately.`, "ok");
-          } else if (data.payment.status === "COMPLETED") {
-            showBanner("Swipe payment completed and subscription activated!", "ok");
-          }
-          await loadBillingOverview();
-        }
-      } catch (err) {
-        if (myAuthSeq !== authSessionSeq) return;
-        showBanner(`Swipe checkout failed: ${err.message}`, "error");
-      } finally {
-        if (submitBtn) submitBtn.disabled = false;
-      }
-    });
-  }
-
-  function capturePlanIntentFromURL() {
-    const params = new URLSearchParams(window.location.search);
-    const plan = (params.get("plan") || "").toLowerCase();
-    const billing = (params.get("billing") || "").toLowerCase();
-    const currency = (params.get("currency") || "").toUpperCase();
-    const tab = (params.get("tab") || "").toLowerCase();
-    if (plan === "pro" || plan === "team" || plan === "free") {
-      sessionStorage.setItem(STORAGE_DESIRED_PLAN, plan);
-    }
-    if (billing === "monthly" || billing === "annual") {
-      sessionStorage.setItem(STORAGE_DESIRED_BILLING, billing);
-    }
-    if (currency === "USD" || currency === "MVR") {
-      sessionStorage.setItem(STORAGE_DESIRED_CURRENCY, currency);
-    }
-    const savedBilling = sessionStorage.getItem(STORAGE_DESIRED_BILLING);
-    if (savedBilling === "monthly" || savedBilling === "annual") {
-      currentBillingCadence = savedBilling;
-      document.querySelectorAll("[data-portal-billing]").forEach((b) => {
-        b.classList.toggle("active", b.dataset.portalBilling === savedBilling);
+  el("swipe-checkout-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (!activeCheckoutPlan) return;
+    const method = el("swipe-method-select")?.value || "LINK";
+    const seats = activeCheckoutPlan === "team" ? Math.max(1, parseInt(el("swipe-seats-input")?.value, 10) || 1) : 1;
+    const vpa = (el("swipe-vpa-input")?.value || "").trim();
+    const submitBtn = el("swipe-checkout-submit");
+    if (submitBtn) submitBtn.disabled = true;
+    try {
+      const body = { plan_id: activeCheckoutPlan, billing_interval: currentBillingCadence, seats, currency: currentBillingCurrency, payment_type: method };
+      if (method === "CONTACT") body.recipient_vpa = vpa;
+      const { data } = await apiFetch("/v2/billing/checkout", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
       });
-    }
-    const savedCurrency = sessionStorage.getItem(STORAGE_DESIRED_CURRENCY);
-    if (savedCurrency === "USD" || savedCurrency === "MVR") {
-      currentBillingCurrency = savedCurrency;
-      document.querySelectorAll("[data-portal-currency]").forEach((b) => {
-        b.classList.toggle("active", b.dataset.portalCurrency === savedCurrency);
-      });
-    }
-    const savedPlan = sessionStorage.getItem(STORAGE_DESIRED_PLAN);
-    const note = document.getElementById("signin-plan-note");
-    if (note && (savedPlan === "pro" || savedPlan === "team")) {
-      const label = savedPlan === "team" ? "QryBase Team" : "QryBase Pro";
-      const cadence = currentBillingCadence === "monthly" ? "Monthly" : "Annual";
-      note.textContent = `Selected: ${label} (${cadence} · ${currentBillingCurrency} via Swipe) — sign in to continue`;
-      note.style.display = "inline-flex";
-    }
-    return tab === "pricing" || savedPlan === "pro" || savedPlan === "team";
-  }
-
-  // Quick-jump buttons, account ID copy, Overview copy-token, and Portal Cmd+K Command Palette
-  document.querySelectorAll("[data-jump-pane]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      activatePane(btn.dataset.jumpPane);
-      if (btn.dataset.jumpPane === "teams") {
-        const orgInp = document.getElementById("org-name");
-        if (orgInp && btn.textContent.includes("New Org")) {
-          setTimeout(() => orgInp.focus(), 60);
+      if (data && data.payment) {
+        renderActiveSwipePayment(data.payment);
+        if (data.payment.status === "PENDING") {
+          startSwipePolling(data.payment.id);
+          showBanner(`Swipe payment created (${data.payment.reference || data.payment.short_code || "PENDING"}).`, "ok");
+        } else if (data.payment.status === "COMPLETED") {
+          showBanner("Swipe payment completed and subscription activated!", "ok");
         }
+        await loadBillingOverview();
       }
-    });
+    } catch (err) {
+      showBanner(`Swipe checkout failed: ${err.message}`, "error");
+    } finally {
+      if (submitBtn) submitBtn.disabled = false;
+    }
   });
 
-  const ovCopyTokenBtn = document.getElementById("ov-copy-token-btn");
-  if (ovCopyTokenBtn) {
-    ovCopyTokenBtn.addEventListener("click", () => {
-      const nativeBtn = document.getElementById("btn-copy-native-token");
-      if (nativeBtn) nativeBtn.click();
-    });
-  }
+  // Quick-jump cells & account ID copy
+  document.querySelectorAll("[data-jump-pane]").forEach((btn) => {
+    btn.addEventListener("click", () => activatePane(btn.dataset.jumpPane));
+  });
+  el("btn-copy-account-id")?.addEventListener("click", async () => {
+    const accEl = el("ov-account-id");
+    const raw = (accEl && (accEl.dataset.rawId || accEl.textContent)) || "";
+    if (!raw || raw === "—") return;
+    try {
+      await navigator.clipboard.writeText(raw.trim());
+      showBanner("Account ID copied to clipboard.", "ok");
+    } catch {
+      showBanner("Could not copy Account ID.", "error");
+    }
+  });
 
-  const copyAccIdBtn = document.getElementById("btn-copy-account-id");
-  if (copyAccIdBtn) {
-    copyAccIdBtn.addEventListener("click", async () => {
-      const accEl = document.getElementById("ov-account-id");
-      const raw = (accEl && (accEl.dataset.rawId || accEl.textContent)) || "";
-      if (!raw || raw === "—") return;
-      try {
-        await navigator.clipboard.writeText(raw.trim());
-        showBanner("Account ID copied to clipboard.", "ok");
-      } catch {
-        showBanner("Could not copy Account ID.", "error");
-      }
-    });
-  }
-
+  // ================= Command Palette (Cmd+K / Ctrl+K) =================
   (function initPortalCmdK() {
-    const backdrop = document.getElementById("portal-cmdk");
-    const input = document.getElementById("portal-cmdk-input");
-    const list = document.getElementById("portal-cmdk-list");
-    const trigger = document.getElementById("portal-cmdk-btn");
+    const backdrop = el("portal-cmdk");
+    const input = el("portal-cmdk-input");
+    const list = el("portal-cmdk-list");
+    const trigger = el("portal-cmdk-btn");
     if (!backdrop || !input || !list) return;
 
-    const actions = [
-      { label: "Overview", hint: "Account summary", run: () => activatePane("overview") },
-      { label: "Connected Devices", hint: "Manage & revoke devices", run: () => activatePane("devices") },
-      { label: "Encrypted Sync Vaults", hint: "Suite qb1 scopes", run: () => activatePane("sync") },
-      { label: "Organizations & Teams", hint: "Workspaces & invites", run: () => activatePane("teams") },
-      { label: "Shared Query Links", hint: "share.qrybase.dev", run: () => activatePane("shares") },
-      { label: "Plan & Swipe Billing", hint: "USD / MVR subscriptions", run: () => activatePane("pricing") },
-      { label: "Self-Host Setup & Discovery", hint: "OIDC & bootstrap", run: () => activatePane("bootstrap") },
-      { label: "Copy Desktop App Token", hint: "Pair macOS / Linux / Windows", run: () => document.getElementById("btn-copy-native-token")?.click() },
-      { label: "Refresh Portal Data", hint: "Sync now", run: () => loadAllAuthenticatedData() },
-      { label: "Toggle Dark / Light Theme", hint: "Appearance", run: () => document.getElementById("theme-toggle")?.click() },
-      { label: "Open Documentation", hint: "docs.qrybase.dev", run: () => window.open("docs.html", "_blank", "noopener") },
-      { label: "Sign Out", hint: "Revoke session", run: () => signOut() },
-    ];
+    function buildActions() {
+      const items = [
+        { label: "Switch to Personal account", hint: "Workspace", run: () => selectWorkspace({ kind: "personal" }) },
+      ];
+      for (const org of cachedOrgs) {
+        items.push({ label: `Switch to ${org.name}`, hint: `Org · ${org.role}`, run: () => selectWorkspace({ kind: "org", id: org.organization_id }) });
+      }
+      for (const tm of cachedTeams) {
+        items.push({ label: `Switch to ${tm.name}`, hint: "Team vault", run: () => selectWorkspace({ kind: "team", id: tm.team_id }) });
+      }
+      items.push(
+        { label: "Create organization", hint: "New org", run: () => openModal("modal-create-org") },
+        { label: "Create team", hint: "New team", run: () => openCreateTeamModal() },
+        { label: "Overview", hint: "Page", run: () => activatePane("overview") },
+        { label: "Sync Vaults", hint: "Suite qb1", run: () => activatePane("sync") },
+        { label: "Plan & Billing", hint: "Swipe USD/MVR", run: () => activatePane("pricing") },
+        { label: "Self-Host Setup", hint: "OIDC & bootstrap", run: () => activatePane("bootstrap") },
+        { label: "Copy Desktop Token", hint: "Pair desktop app", run: copyDesktopToken },
+        { label: "Refresh Data", hint: "Sync now", run: () => loadAllAuthenticatedData(true) },
+        { label: "Toggle Dark / Light Theme", hint: "Appearance", run: () => themeToggleBtn?.click() },
+        { label: "Sign Out", hint: "Revoke session", run: signOut },
+      );
+      return items;
+    }
 
     let activeIdx = 0;
-    let filtered = actions;
+    let filtered = [];
 
     function render() {
+      const all = buildActions();
       const q = (input.value || "").trim().toLowerCase();
-      filtered = q ? actions.filter((a) => (a.label + " " + a.hint).toLowerCase().includes(q)) : actions;
+      filtered = q ? all.filter((a) => (a.label + " " + a.hint).toLowerCase().includes(q)) : all;
       if (activeIdx >= filtered.length) activeIdx = 0;
       list.innerHTML = "";
       if (filtered.length === 0) {
         const empty = document.createElement("div");
-        empty.style.padding = "14px 12px";
-        empty.style.fontSize = "12.5px";
-        empty.style.color = "var(--qb-muted)";
+        empty.style.cssText = "padding:14px 12px;font-size:13px;color:var(--p-muted);";
         empty.textContent = "No matching commands.";
         list.appendChild(empty);
         return;
@@ -2894,12 +2793,9 @@
       filtered.forEach((item, idx) => {
         const btn = document.createElement("button");
         btn.type = "button";
-        btn.className = "portal-cmdk-item" + (idx === activeIdx ? " active" : "");
-        const left = document.createElement("span");
-        left.textContent = item.label;
-        const right = document.createElement("span");
-        right.className = "portal-cmdk-item-hint";
-        right.textContent = item.hint;
+        btn.className = "cmdk-item" + (idx === activeIdx ? " active" : "");
+        const left = document.createElement("span"); left.textContent = item.label;
+        const right = document.createElement("span"); right.className = "cmdk-hint"; right.textContent = item.hint;
         btn.append(left, right);
         btn.addEventListener("click", () => { close(); item.run(); });
         list.appendChild(btn);
@@ -2908,37 +2804,66 @@
 
     function open() {
       if (!isSignedIn) return;
+      closeWorkspacePopover();
       backdrop.classList.add("open");
       input.value = "";
       activeIdx = 0;
       render();
       setTimeout(() => input.focus(), 10);
     }
-    function close() {
-      backdrop.classList.remove("open");
-    }
+    function close() { backdrop.classList.remove("open"); }
 
-    if (trigger) trigger.addEventListener("click", open);
+    trigger?.addEventListener("click", open);
     backdrop.addEventListener("click", (e) => { if (e.target === backdrop) close(); });
     input.addEventListener("input", () => { activeIdx = 0; render(); });
     input.addEventListener("keydown", (e) => {
       if (e.key === "ArrowDown") { e.preventDefault(); activeIdx = (activeIdx + 1) % Math.max(1, filtered.length); render(); }
       else if (e.key === "ArrowUp") { e.preventDefault(); activeIdx = (activeIdx - 1 + Math.max(1, filtered.length)) % Math.max(1, filtered.length); render(); }
       else if (e.key === "Enter" && filtered[activeIdx]) { e.preventDefault(); const fn = filtered[activeIdx].run; close(); fn(); }
-      else if (e.key === "Escape") { close(); }
+      else if (e.key === "Escape") close();
     });
     document.addEventListener("keydown", (e) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k" && isSignedIn) {
         e.preventDefault();
-        if (backdrop.classList.contains("open")) close();
-        else open();
+        if (backdrop.classList.contains("open")) close(); else open();
       } else if (e.key === "Escape" && backdrop.classList.contains("open")) {
         close();
       }
     });
   })();
 
-  // Cross-tab sign-out / sign-in synchronization
+  function capturePlanIntentFromURL() {
+    const params = new URLSearchParams(window.location.search);
+    const plan = (params.get("plan") || "").toLowerCase();
+    const billing = (params.get("billing") || "").toLowerCase();
+    const currency = (params.get("currency") || "").toUpperCase();
+    const tab = (params.get("tab") || "").toLowerCase();
+    if (plan === "pro" || plan === "team" || plan === "free") sessionStorage.setItem(STORAGE_DESIRED_PLAN, plan);
+    if (billing === "monthly" || billing === "annual") sessionStorage.setItem(STORAGE_DESIRED_BILLING, billing);
+    if (currency === "USD" || currency === "MVR") sessionStorage.setItem(STORAGE_DESIRED_CURRENCY, currency);
+
+    const savedBilling = sessionStorage.getItem(STORAGE_DESIRED_BILLING);
+    if (savedBilling === "monthly" || savedBilling === "annual") {
+      currentBillingCadence = savedBilling;
+      document.querySelectorAll("[data-portal-billing]").forEach((b) => b.classList.toggle("active", b.dataset.portalBilling === savedBilling));
+    }
+    const savedCurrency = sessionStorage.getItem(STORAGE_DESIRED_CURRENCY);
+    if (savedCurrency === "USD" || savedCurrency === "MVR") {
+      currentBillingCurrency = savedCurrency;
+      document.querySelectorAll("[data-portal-currency]").forEach((b) => b.classList.toggle("active", b.dataset.portalCurrency === savedCurrency));
+    }
+    const savedPlan = sessionStorage.getItem(STORAGE_DESIRED_PLAN);
+    const note = el("signin-plan-note");
+    if (note && (savedPlan === "pro" || savedPlan === "team")) {
+      const label = savedPlan === "team" ? "QryBase Team" : "QryBase Pro";
+      const cadence = currentBillingCadence === "monthly" ? "Monthly" : "Annual";
+      note.textContent = `Selected: ${label} (${cadence} · ${currentBillingCurrency} via Swipe)`;
+      note.style.display = "inline-flex";
+    }
+    return tab === "pricing" || savedPlan === "pro" || savedPlan === "team";
+  }
+
+  // Cross-tab sync
   window.addEventListener("storage", (ev) => {
     if (ev.key === STORAGE_ACCESS && !ev.newValue && isSignedIn) {
       clearAuthenticatedDOM();
@@ -2950,21 +2875,14 @@
     }
   });
 
-  // Boot sequence (zero-flash: pre-hydrate from cache immediately, run checkServer + /v2/me in parallel)
+  // Boot sequence
   (async () => {
     clearBanner();
     const openPricingAfterAuth = capturePlanIntentFromURL();
-    if (!hasOAuthCallback) {
-      preHydrateFromCache();
-    }
+    if (!hasOAuthCallback) preHydrateFromCache();
     await handleOAuthCallbackIfPresent();
-    if (hasOAuthCallback) {
-      preHydrateFromCache();
-    }
-    await Promise.all([
-      checkServer(),
-      loadAllAuthenticatedData(),
-    ]);
+    if (hasOAuthCallback) preHydrateFromCache();
+    await Promise.all([checkServer(), loadAllAuthenticatedData()]);
     document.documentElement.classList.remove("portal-booting");
     if (isSignedIn && openPricingAfterAuth) {
       activatePane("pricing");
@@ -2973,8 +2891,6 @@
         openSwipeCheckout(savedPlan);
       }
     }
-    if (pendingUntrustedOrigin) {
-      showUntrustedOriginPrompt(pendingUntrustedOrigin);
-    }
+    if (pendingUntrustedOrigin) showUntrustedOriginPrompt(pendingUntrustedOrigin);
   })();
 })();

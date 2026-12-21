@@ -4,23 +4,21 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="referrer" content="no-referrer">
-  <title>Sign In — QryBase</title>
-  <script src="/boot.js?v=1"></script>
+  <title>Sign In | QryBase</title>
+  <script src="/boot.js?v=2"></script>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Manrope:wght@500;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/styles.css?v=22">
+  <link rel="stylesheet" href="/portal.css?v=1">
 </head>
 <body class="portal-page">
   <header class="topbar">
     <div class="topbar-left">
-      <button class="sidebar-toggle" type="button" aria-label="Toggle account menu" aria-expanded="false" aria-controls="portal-sidebar">
-        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <rect x="3" y="4" width="18" height="16" rx="2"/><line x1="9" y1="4" x2="9" y2="20"/>
-        </svg>
+      <button id="sidebar-toggle" class="icon-btn sidebar-toggle" type="button" aria-label="Toggle workspace menu" aria-expanded="false">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="9" y1="4" x2="9" y2="20"/></svg>
       </button>
       <a class="brand" href="index.html">
-        <svg width="24" height="24" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+        <svg width="22" height="22" viewBox="0 0 64 64" fill="none" aria-hidden="true">
           <path d="M32 8L54 20.5L32 33L10 20.5Z" stroke="currentColor" stroke-width="4.5" stroke-linejoin="round"/>
           <path d="M10 31.5L32 44L44.5 36.8" stroke="currentColor" stroke-width="4.5" stroke-linecap="round"/>
           <path d="M10 42.5L32 55L40.5 50.2" stroke="currentColor" stroke-width="4.5" stroke-linecap="round"/>
@@ -29,137 +27,137 @@
         <span>QryBase</span>
       </a>
       <a class="ph-byline" href="https://pixelhaven.mv/" target="_blank" rel="noopener noreferrer" title="Built by Pixel Haven">
-        <span class="ph-by-prefix">by</span>
-        <img src="/pixel-haven-logo.svg" alt="" width="15" height="15">
+        <span>by</span>
+        <img src="/pixel-haven-logo.svg" alt="" width="14" height="14">
         <strong>Pixel Haven</strong>
       </a>
-      <span class="portal-breadcrumb" aria-label="Current section">
-        <span class="portal-breadcrumb-sep">/</span>
-        <span id="portal-breadcrumb-label" class="portal-breadcrumb-current">Overview</span>
-      </span>
-      <span id="portal-profile-badge" class="badge badge-neutral mono portal-topbar-authed"></span>
-      <span id="portal-sync-pill" class="badge badge-neutral mono" aria-live="polite"><span class="sync-dot-mini" aria-hidden="true"></span><span>Syncing…</span></span>
-    </div>
-    <button class="nav-toggle" type="button" aria-label="Toggle navigation menu" aria-expanded="false" aria-controls="primary-nav">
-      <svg class="icon-menu" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
-        <line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="17" x2="20" y2="17"/>
-      </svg>
-      <svg class="icon-close" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
-        <line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/>
-      </svg>
-    </button>
-    <nav id="primary-nav" class="nav">
-      <a class="portal-marketing-link" href="index.html">Home</a>
-      <a class="portal-marketing-link" href="pricing.html">Pricing</a>
-      <a class="portal-marketing-link" href="docs.html">Docs</a>
-      <a class="nav-link-icon portal-marketing-link" href="agents.html"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2z"/></svg><span>AI Agents</span></a>
-      <a class="btn btn-sm btn-donate portal-marketing-link" href="donate.html" title="Support QryBase with a one-time donation"><svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/></svg><span>Donate</span></a>
-      <a class="btn btn-sm btn-icon portal-marketing-link" href="https://github.com/Pixel-Haven/QryBase" target="_blank" rel="noopener noreferrer" aria-label="GitHub Repository" title="GitHub — Pixel-Haven/QryBase"><svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5C5.65.5.5 5.65.5 12c0 5.09 3.29 9.4 7.86 10.92.58.11.79-.25.79-.55 0-.27-.01-1.17-.02-2.12-3.2.7-3.87-1.36-3.87-1.36-.52-1.33-1.28-1.69-1.28-1.69-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.76 2.7 1.25 3.36.96.1-.75.4-1.25.73-1.54-2.55-.29-5.24-1.28-5.24-5.68 0-1.25.45-2.28 1.18-3.08-.12-.29-.51-1.46.11-3.04 0 0 .97-.31 3.16 1.18a10.9 10.9 0 0 1 5.76 0c2.19-1.49 3.16-1.18 3.16-1.18.62 1.58.23 2.75.11 3.04.74.8 1.18 1.83 1.18 3.08 0 4.41-2.69 5.38-5.26 5.67.41.36.78 1.06.78 2.14 0 1.55-.01 2.79-.01 3.17 0 .31.21.67.8.55A11.5 11.5 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5z"/></svg><span class="icon-label">GitHub</span></a>
-      <button id="portal-cmdk-btn" class="portal-icon-btn portal-topbar-authed" type="button" title="Quick Jump (⌘K / Ctrl+K)" aria-label="Open command palette">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
-        <span class="mono" style="font-size:11px;">⌘K</span>
+      <span class="crumb-sep portal-topbar-authed" aria-hidden="true">/</span>
+      <button id="topbar-ws-btn" class="crumb-ws-btn portal-topbar-authed" type="button" aria-haspopup="menu" aria-expanded="false">
+        <span id="topbar-ws-label">Personal</span>
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m7 15 5 5 5-5"/><path d="m7 9 5-5 5 5"/></svg>
       </button>
-      <a class="portal-icon-btn portal-topbar-authed" href="docs.html" title="Documentation" aria-label="Documentation">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/></svg>
-      </a>
-      <button id="theme-toggle" class="btn btn-sm btn-icon" type="button" aria-label="Switch to Light Mode" title="Toggle Light/Dark Mode"><svg class="icon-sun" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg><svg class="icon-moon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg><span class="icon-label">Light Mode</span></button>
-      <button id="portal-refresh-btn" class="portal-icon-btn portal-topbar-authed" type="button" title="Refresh Session & Sync Data" aria-label="Refresh session">
+      <span class="crumb-sep portal-topbar-authed" aria-hidden="true">/</span>
+      <span id="portal-breadcrumb-label" class="crumb-page portal-topbar-authed">Overview</span>
+    </div>
+
+    <div class="topbar-right">
+      <a class="btn btn-sm btn-ghost portal-guest-only" href="index.html">Home</a>
+      <a class="btn btn-sm btn-ghost portal-guest-only" href="pricing.html">Pricing</a>
+      <a class="btn btn-sm btn-ghost portal-guest-only" href="docs.html">Docs</a>
+
+      <button id="portal-cmdk-btn" class="icon-btn portal-topbar-authed" type="button" title="Quick jump (⌘K / Ctrl+K)" aria-label="Quick jump">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+        <span class="mono">⌘K</span>
+      </button>
+      <button id="theme-toggle" class="icon-btn" type="button" aria-label="Toggle theme" title="Toggle Light/Dark Mode">
+        <svg class="icon-sun" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg>
+        <svg class="icon-moon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+      </button>
+      <button id="portal-refresh-btn" class="icon-btn portal-topbar-authed" type="button" title="Refresh data" aria-label="Refresh data">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>
       </button>
-      <div class="portal-topbar-chip portal-topbar-authed" title="Signed-in account">
-        <span id="portal-topbar-avatar" class="portal-avatar">Q</span>
-        <span id="portal-user-pill" class="portal-topbar-email mono"></span>
+      <div class="account-chip portal-topbar-authed" title="Signed-in account">
+        <span id="portal-topbar-avatar" class="avatar">Q</span>
+        <span id="portal-user-pill" class="account-chip-email"></span>
       </div>
-      <button id="portal-signout-btn" class="portal-icon-btn portal-icon-btn-danger portal-topbar-authed" type="button" title="Sign Out" aria-label="Sign Out">
+      <button id="portal-signout-btn" class="icon-btn icon-btn-danger portal-topbar-authed" type="button" title="Sign out" aria-label="Sign out">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
       </button>
-    </nav>
+    </div>
   </header>
 
-  <div class="portal-shell">
-    <!-- Left Navigation Sidebar (shown ONLY after sign-in) -->
-    <aside id="portal-sidebar" class="portal-sidebar" aria-label="Account sections">
-      <div class="portal-ws-card">
-        <span id="portal-sidebar-avatar" class="portal-avatar">Q</span>
-        <div class="portal-ws-meta">
-          <div id="portal-sidebar-email" class="portal-ws-name">QryBase Account</div>
-          <div class="portal-ws-sub"><span class="portal-live-dot" aria-hidden="true"></span><span id="portal-sidebar-env">QryBase Cloud</span></div>
-        </div>
-      </div>
+  <div id="nav-backdrop" class="nav-backdrop" aria-hidden="true"></div>
 
-      <div class="portal-nav-label">Account</div>
-      <button class="portal-nav-btn active" data-pane="overview" type="button">
-        <span class="portal-nav-left"><svg class="portal-nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg><span>Overview</span></span>
+  <!-- Interactive Workspace / Org / Team Switcher Popover -->
+  <div id="ws-popover" class="ws-popover" role="menu" aria-label="Switch workspace or team"></div>
+
+  <div class="portal-shell">
+    <!-- Left Sidebar -->
+    <aside id="portal-sidebar" class="portal-sidebar" aria-label="Workspace navigation">
+      <button id="ws-switcher-btn" class="ws-switcher-btn" type="button" aria-haspopup="menu" aria-expanded="false">
+        <span class="ws-switcher-left">
+          <span id="ws-switcher-avatar" class="avatar avatar-sq">P</span>
+          <span style="min-width:0;flex:1;">
+            <span id="ws-switcher-name" class="ws-switcher-name" style="display:block;">Personal</span>
+            <span id="ws-switcher-role" class="ws-switcher-role" style="display:block;">Personal account</span>
+          </span>
+        </span>
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="color:var(--p-muted);flex-shrink:0;"><path d="m7 15 5 5 5-5"/><path d="m7 9 5-5 5 5"/></svg>
       </button>
-      <button class="portal-nav-btn" data-pane="devices" type="button">
-        <span class="portal-nav-left"><svg class="portal-nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><line x1="2" y1="20" x2="22" y2="20"/></svg><span>Devices</span></span>
-        <span id="nav-device-count" class="badge badge-neutral mono">0</span>
+
+      <div class="nav-section-label" id="nav-scope-heading">Workspace</div>
+      <button class="portal-nav-btn active" data-pane="overview" type="button">
+        <span class="nav-btn-left"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg><span>Overview</span></span>
+      </button>
+      <button class="portal-nav-btn" data-pane="members" data-scope-only="org-team" type="button">
+        <span class="nav-btn-left"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg><span>Members</span></span>
+        <span id="nav-member-count" class="nav-count">0</span>
+      </button>
+      <button class="portal-nav-btn" data-pane="teams" type="button">
+        <span class="nav-btn-left"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 21h18"/><path d="M5 21V7l8-4v18"/><path d="M19 21V11l-6-4"/></svg><span id="nav-teams-label">Teams</span></span>
+        <span id="nav-team-count" class="nav-count">0</span>
+      </button>
+      <button class="portal-nav-btn" data-pane="devices" data-scope-only="personal" type="button">
+        <span class="nav-btn-left"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><line x1="2" y1="20" x2="22" y2="20"/></svg><span>Devices</span></span>
+        <span id="nav-device-count" class="nav-count">0</span>
       </button>
       <button class="portal-nav-btn" data-pane="sync" type="button">
-        <span class="portal-nav-left"><svg class="portal-nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg><span>Sync Vaults</span></span>
-        <span id="nav-scope-count" class="badge badge-neutral mono">0</span>
+        <span class="nav-btn-left"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg><span>Sync Vaults</span></span>
+        <span id="nav-scope-count" class="nav-count">0</span>
+      </button>
+      <button class="portal-nav-btn" data-pane="shares" data-scope-only="personal" type="button">
+        <span class="nav-btn-left"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg><span>Shared Links</span></span>
+        <span id="nav-share-count" class="nav-count">0</span>
       </button>
 
-      <div class="portal-nav-label">Workspace</div>
-      <button class="portal-nav-btn" data-pane="teams" type="button">
-        <span class="portal-nav-left"><svg class="portal-nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg><span>Orgs &amp; Teams</span></span>
-        <span id="nav-team-count" class="badge badge-neutral mono">0</span>
-      </button>
-      <button class="portal-nav-btn" data-pane="shares" type="button">
-        <span class="portal-nav-left"><svg class="portal-nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg><span>Shared Links</span></span>
-        <span id="nav-share-count" class="badge badge-neutral mono">0</span>
-      </button>
-
-      <div class="portal-nav-label">Settings</div>
+      <div class="nav-section-label">Settings</div>
       <button class="portal-nav-btn" data-pane="pricing" type="button">
-        <span class="portal-nav-left"><svg class="portal-nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="2"/><line x1="2" y1="10" x2="22" y2="10"/></svg><span>Plan &amp; Billing</span></span>
+        <span class="nav-btn-left"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="2"/><line x1="2" y1="10" x2="22" y2="10"/></svg><span>Billing</span></span>
       </button>
       <button class="portal-nav-btn" data-pane="bootstrap" type="button">
-        <span class="portal-nav-left"><svg class="portal-nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="7" rx="1.5"/><rect x="2" y="14" width="20" height="7" rx="1.5"/><line x1="6" y1="6.5" x2="6.01" y2="6.5"/><line x1="6" y1="17.5" x2="6.01" y2="17.5"/></svg><span>Self-Host Setup</span></span>
+        <span class="nav-btn-left"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="7" rx="1.5"/><rect x="2" y="14" width="20" height="7" rx="1.5"/><line x1="6" y1="6.5" x2="6.01" y2="6.5"/><line x1="6" y1="17.5" x2="6.01" y2="17.5"/></svg><span>Self-Host</span></span>
       </button>
 
-      <div class="portal-sidebar-footer">
-        <div class="portal-e2ee-card">
-          <div class="portal-e2ee-head">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
-            <span>Suite <code>qb1</code> E2EE</span>
-          </div>
-          Database passwords &amp; SSH keys stay encrypted client-side on your devices.
+      <div class="sidebar-footer">
+        <div class="sidebar-e2ee">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="color:var(--p-accent);"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+          <span>Suite qb1 Encrypted</span>
         </div>
-        <div class="portal-sidebar-links">
-          <a href="index.html">qrybase.dev ↗</a>
-          <a href="docs.html">Docs ↗</a>
-          <a href="donate.html">Donate ♥</a>
+        <div class="sidebar-links">
+          <a href="index.html">Website</a>
+          <a href="docs.html">Docs</a>
+          <a href="donate.html">Donate</a>
         </div>
       </div>
     </aside>
 
-    <!-- Main Area -->
+    <!-- Main Workspace Area -->
     <main class="portal-main">
       <div id="portal-banner" class="alert-banner" style="display:none;"></div>
 
-      <!-- PRE-PAINT OAUTH / SESSION LOADER (shown only while completing OAuth callback) -->
+      <!-- Pre-Paint OAuth Loader -->
       <section id="portal-boot-loader" class="auth-card" aria-live="polite">
         <div class="boot-spinner" aria-hidden="true"></div>
-        <h2 style="margin:0;font-size:17px;color:var(--qb-text-strong);">Completing sign-in…</h2>
-        <p class="auth-sub" style="margin:0;">Verifying your encrypted session with QryBase Cloud.</p>
+        <h2 style="margin:0;font-size:17px;">Completing sign-in…</h2>
+        <p class="auth-sub" style="margin:0;">Verifying your encrypted QryBase session.</p>
       </section>
 
-      <!-- CLEAN SIGN-IN GATE (Only thing visible before signing in) -->
+      <!-- Sign-In Gate -->
       <section id="portal-signin-card" class="auth-card">
-        <div class="auth-brand-badge" aria-hidden="true">
-          <svg width="24" height="24" viewBox="0 0 64 64" fill="none">
+        <div class="auth-brand-row">
+          <svg width="20" height="20" viewBox="0 0 64 64" fill="none" aria-hidden="true">
             <path d="M32 8L54 20.5L32 33L10 20.5Z" stroke="currentColor" stroke-width="4.5" stroke-linejoin="round"/>
             <path d="M10 31.5L32 44L44.5 36.8" stroke="currentColor" stroke-width="4.5" stroke-linecap="round"/>
             <path d="M10 42.5L32 55L40.5 50.2" stroke="currentColor" stroke-width="4.5" stroke-linecap="round"/>
             <path d="M38 39L55 51" stroke="#22C55E" stroke-width="5.2" stroke-linecap="round"/>
           </svg>
+          <span>QryBase</span>
         </div>
-        <div id="signin-plan-note" class="badge" style="display:none;margin-bottom:12px;"></div>
+        <div id="signin-plan-note" class="pill pill-accent" style="display:none;margin-bottom:14px;"></div>
         <h1>Sign in to QryBase</h1>
-        <p class="auth-sub">Sync connections across your devices and collaborate with your team.</p>
+        <p class="auth-sub">Sync database connections across your devices and collaborate with your team.</p>
 
-        <div id="portal-google-wrap" class="auth-social-wrap">
+        <div id="portal-google-wrap">
           <button id="btn-google-signin" class="btn btn-google" type="button">
             <svg width="17" height="17" viewBox="0 0 24 24" aria-hidden="true">
               <path fill="#4285F4" d="M23.49 12.27c0-.79-.07-1.54-.2-2.27H12v4.3h6.44a5.5 5.5 0 0 1-2.39 3.61v3h3.87c2.26-2.08 3.57-5.15 3.57-8.64z"/>
@@ -174,613 +172,554 @@
 
         <form id="signin-form" class="auth-form">
           <input id="signin-email" class="input" type="email" placeholder="you@company.com" autocomplete="email" required>
-          <button id="btn-pkce-signin" class="btn btn-primary" type="submit">Continue</button>
+          <button id="btn-pkce-signin" class="btn btn-primary" type="submit">Continue with email</button>
         </form>
 
-        <p style="margin:14px 0 0;font-size:12.5px;color:var(--qb-muted);">
-          Just want the desktop app? <a href="index.html#downloads">Download QryBase free</a> — no account needed.
-        </p>
-        <p style="margin:8px 0 0;font-size:11.5px;color:var(--qb-muted);">
-          By signing in, you agree to our <a href="https://qrybase.dev/terms">Terms of Service</a> and <a href="https://qrybase.dev/privacy">Privacy Policy</a>.
-        </p>
-
-        <a class="ph-auth-credit" href="https://pixelhaven.mv/" target="_blank" rel="noopener noreferrer">
-          <img src="/pixel-haven-logo.svg" alt="" width="16" height="16">
-          <span>Built by <strong>Pixel Haven</strong></span>
-        </a>
-
         <details class="subtle-details">
-          <summary>Using a self-hosted server? ▾</summary>
+          <summary>Connect to a self-hosted server</summary>
           <div class="subtle-details-body">
             <input id="portal-origin" class="input mono" value="https://api.qrybase.dev" placeholder="https://qrybase.yourdomain.com" aria-label="Server URL">
             <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-              <button id="btn-check-server" class="btn btn-sm" type="button">Check Server</button>
-              <button id="btn-use-cloud" class="btn btn-sm" type="button">Use Default</button>
-              <span id="server-health-pill" class="badge badge-neutral mono">Checking…</span>
+              <button id="btn-check-server" class="btn btn-sm" type="button">Check server</button>
+              <button id="btn-use-cloud" class="btn btn-sm" type="button">Use QryBase Cloud</button>
+              <span id="server-health-pill" class="pill mono">Checking…</span>
             </div>
           </div>
         </details>
+
+        <div class="auth-footer">
+          <span><a href="https://qrybase.dev/terms">Terms</a> · <a href="https://qrybase.dev/privacy">Privacy</a></span>
+          <a href="https://pixelhaven.mv/" target="_blank" rel="noopener noreferrer" style="display:inline-flex;align-items:center;gap:5px;color:var(--p-muted);">
+            <img src="/pixel-haven-logo.svg" alt="" width="14" height="14">
+            <span>Built by <strong style="color:var(--p-text);">Pixel Haven</strong></span>
+          </a>
+        </div>
       </section>
 
-      <!-- AUTHENTICATED WORKSPACE PANES (hidden until signed in) -->
+      <!-- Authenticated Workspace Content -->
       <div class="portal-authed-only">
+        <!-- Incoming Invitations Banner (only visible when pending invitations exist) -->
+        <section id="incoming-invites-strip" class="invite-strip" aria-label="Pending workspace invitations">
+          <div class="section-head" style="margin-bottom:10px;">
+            <h2 style="font-size:14.5px;">Pending invitations (<span id="incoming-invites-count">0</span>)</h2>
+          </div>
+          <div class="table-surface">
+            <table class="p-table">
+              <thead><tr><th>Workspace</th><th>Type</th><th>Role</th><th>Invited by</th><th class="cell-actions">Action</th></tr></thead>
+              <tbody id="incoming-invites-tbody"></tbody>
+            </table>
+          </div>
+        </section>
+
         <!-- PANE 1: OVERVIEW -->
         <section id="pane-overview" class="portal-pane active">
-          <div class="portal-hero-banner">
-            <div class="portal-hero-left">
-              <span id="portal-hero-avatar" class="portal-avatar portal-avatar-lg">Q</span>
-              <div style="min-width:0;">
-                <div class="portal-hero-eyebrow"><span class="portal-live-dot" aria-hidden="true"></span><span>QryBase Account Workspace</span></div>
-                <h1 id="ov-email" class="portal-hero-title">—</h1>
-                <div class="portal-hero-meta">
-                  <button id="btn-copy-account-id" class="portal-copy-chip" type="button" title="Copy Account ID">
-                    <span id="ov-account-id">—</span>
-                    <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
-                  </button>
-                  <span id="ov-profile" class="badge badge-neutral mono">—</span>
-                  <span id="ov-policies">Sync &amp; sharing policies</span>
-                </div>
-              </div>
+          <div class="page-header">
+            <div>
+              <h1 id="ov-title">Overview</h1>
+              <p id="ov-subtitle" class="page-sub">Loading your encrypted workspace…</p>
             </div>
-            <div class="portal-hero-actions">
-              <button id="ov-copy-token-btn" class="btn btn-sm btn-primary" type="button">
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>
-                <span>Copy Desktop Token</span>
-              </button>
-              <button class="btn btn-sm" type="button" data-jump-pane="teams">
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
-                <span>New Org</span>
-              </button>
-              <button id="btn-reload-all" class="btn btn-sm" type="button">Refresh</button>
+            <div class="page-actions">
+              <button id="ov-primary-cta" class="btn btn-primary" type="button">Copy desktop token</button>
+              <button id="ov-secondary-cta" class="btn" type="button">New organization</button>
             </div>
           </div>
 
-          <!-- 4-Card KPI Strip -->
-          <div class="portal-kpi-grid">
-            <button class="portal-kpi-card" type="button" data-jump-pane="devices">
-              <div class="portal-kpi-top">
-                <span class="portal-kpi-label">Devices</span>
-                <span class="portal-tile-icon sm blue"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><line x1="2" y1="20" x2="22" y2="20"/></svg></span>
-              </div>
-              <div id="kpi-devices" class="portal-kpi-value mono">0</div>
-              <div class="portal-kpi-foot">Linked native clients →</div>
+          <div class="summary-strip" id="ov-summary-strip">
+            <button class="summary-cell" type="button" data-jump-pane="devices">
+              <span class="summary-label" id="sum-1-label">Devices</span>
+              <span class="summary-value mono" id="sum-1-val">0</span>
+              <span class="summary-note" id="sum-1-note">Linked clients</span>
             </button>
-            <button class="portal-kpi-card" type="button" data-jump-pane="sync">
-              <div class="portal-kpi-top">
-                <span class="portal-kpi-label">Sync Vaults</span>
-                <span class="portal-tile-icon sm emerald"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg></span>
-              </div>
-              <div id="kpi-scopes" class="portal-kpi-value mono">0</div>
-              <div class="portal-kpi-foot">Suite qb1 zero-knowledge →</div>
+            <button class="summary-cell" type="button" data-jump-pane="sync">
+              <span class="summary-label" id="sum-2-label">Sync Vaults</span>
+              <span class="summary-value mono" id="sum-2-val">0</span>
+              <span class="summary-note" id="sum-2-note">Suite qb1 encrypted</span>
             </button>
-            <button class="portal-kpi-card" type="button" data-jump-pane="teams">
-              <div class="portal-kpi-top">
-                <span class="portal-kpi-label">Orgs &amp; Teams</span>
-                <span class="portal-tile-icon sm violet"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg></span>
-              </div>
-              <div id="kpi-teams" class="portal-kpi-value mono">0</div>
-              <div id="kpi-teams-sub" class="portal-kpi-foot">Shared team vaults →</div>
+            <button class="summary-cell" type="button" data-jump-pane="teams">
+              <span class="summary-label" id="sum-3-label">Organizations &amp; Teams</span>
+              <span class="summary-value mono" id="sum-3-val">0</span>
+              <span class="summary-note" id="sum-3-note">Shared workspaces</span>
             </button>
-            <button class="portal-kpi-card" type="button" data-jump-pane="bootstrap">
-              <div class="portal-kpi-top">
-                <span class="portal-kpi-label">Signing Keys</span>
-                <span class="portal-tile-icon sm amber"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6"/><path d="m15.5 7.5 3 3L22 7l-3-3"/></svg></span>
-              </div>
-              <div id="ov-jwks-count" class="portal-kpi-value mono" style="font-size:18px;">—</div>
-              <div id="ov-jwks-kid" class="portal-kpi-foot mono">Ed25519 JWKS</div>
+            <button class="summary-cell" type="button" data-jump-pane="pricing">
+              <span class="summary-label">Plan</span>
+              <span class="summary-value" id="sum-4-val" style="font-size:18px;padding-top:3px;">Free</span>
+              <span class="summary-note" id="sum-4-note">Manage billing</span>
             </button>
           </div>
 
-          <div class="card">
-            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;flex-wrap:wrap;gap:8px;">
+          <div class="section-block">
+            <div class="section-head">
               <div>
-                <h3 style="margin:0;font-size:15.5px;">Account Capabilities &amp; Modules</h3>
-                <p style="margin:3px 0 0;font-size:12.5px;color:var(--qb-muted);">Features unlocked across your QryBase desktop, CLI, and cloud workspace.</p>
+                <h2>Account &amp; Workspace Details</h2>
+                <p class="section-desc">Active identity, encryption keys, and server policies.</p>
               </div>
-              <button class="btn btn-sm" type="button" data-jump-pane="pricing">Manage Plan →</button>
+              <button id="btn-copy-account-id" class="btn btn-sm" type="button">Copy Account ID</button>
             </div>
-            <div id="ov-features" class="portal-feature-grid"></div>
+            <div class="list-surface">
+              <div class="list-row">
+                <div>
+                  <div class="list-row-title" id="ov-email">Loading…</div>
+                  <div class="list-row-sub mono" id="ov-account-id">Pending</div>
+                </div>
+                <span id="ov-profile" class="pill">Cloud</span>
+              </div>
+              <div class="list-row">
+                <div>
+                  <div class="list-row-title">Sync &amp; Sharing Policies</div>
+                  <div class="list-row-sub" id="ov-policies">Loading…</div>
+                </div>
+                <span class="pill pill-accent">E2EE Active</span>
+              </div>
+              <div class="list-row">
+                <div>
+                  <div class="list-row-title">Ed25519 Signing Keys</div>
+                  <div class="list-row-sub mono" id="ov-jwks-kid">Pending</div>
+                </div>
+                <span id="ov-jwks-count" class="pill mono">0 keys</span>
+              </div>
+            </div>
+          </div>
 
-            <div class="portal-quickstart-grid">
-              <div class="portal-qs-step">
-                <span class="portal-qs-num">01 · DESKTOP</span>
-                <span class="portal-qs-title">Install Native Client</span>
-                <span class="portal-qs-desc">Native macOS, Linux GTK 4, and Windows WinUI 3 builds with zero Electron bloat.</span>
-                <a class="btn btn-sm" href="index.html#downloads" style="align-self:flex-start;">Download App ↗</a>
+          <div class="section-block">
+            <div class="section-head">
+              <div>
+                <h2>Included Capabilities</h2>
+                <p class="section-desc">Features available on your current plan.</p>
               </div>
-              <div class="portal-qs-step">
-                <span class="portal-qs-num">02 · PAIR</span>
-                <span class="portal-qs-title">Link Your Vaults</span>
-                <span class="portal-qs-desc">Copy your session token and paste it in Account → Orgs &amp; Sync inside QryBase.</span>
-                <button class="btn btn-sm" type="button" data-jump-pane="sync" style="align-self:flex-start;">Open Sync Vaults →</button>
-              </div>
-              <div class="portal-qs-step">
-                <span class="portal-qs-num">03 · COLLABORATE</span>
-                <span class="portal-qs-title">Invite Your Team</span>
-                <span class="portal-qs-desc">Create an Organization and invite engineers with Admin, Editor, or Viewer roles.</span>
-                <button class="btn btn-sm" type="button" data-jump-pane="teams" style="align-self:flex-start;">Orgs &amp; Teams →</button>
-              </div>
+              <button class="btn btn-sm" type="button" data-jump-pane="pricing">Compare plans</button>
+            </div>
+            <div id="ov-features" class="list-surface"></div>
+          </div>
+        </section>
+
+        <!-- PANE 2: MEMBERS (Org / Team context) -->
+        <section id="pane-members" class="portal-pane">
+          <div class="page-header">
+            <div>
+              <h1 id="members-title">Members</h1>
+              <p id="members-sub" class="page-sub">Manage who has access to this workspace's encrypted vaults.</p>
+            </div>
+            <div class="page-actions">
+              <button id="btn-open-invite-modal" class="btn btn-primary" type="button">Invite member</button>
+            </div>
+          </div>
+
+          <div class="tab-bar" role="tablist">
+            <button class="tab-btn active" type="button" role="tab" data-member-tab="active">Active members (<span id="tab-active-member-count">0</span>)</button>
+            <button class="tab-btn" type="button" role="tab" data-member-tab="pending">Pending invitations (<span id="tab-pending-invite-count">0</span>)</button>
+          </div>
+
+          <div id="members-active-wrap" class="table-surface">
+            <table class="p-table">
+              <thead><tr><th>Member</th><th>Role</th><th class="cell-actions">Action</th></tr></thead>
+              <tbody id="workspace-members-tbody"></tbody>
+            </table>
+          </div>
+
+          <div id="members-pending-wrap" class="table-surface is-hidden">
+            <table class="p-table">
+              <thead><tr><th>Email</th><th>Role</th><th>Status</th><th class="cell-actions">Action</th></tr></thead>
+              <tbody id="workspace-invites-tbody"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <!-- PANE 3: TEAMS & ORGANIZATIONS -->
+        <section id="pane-teams" class="portal-pane">
+          <div class="page-header">
+            <div>
+              <h1 id="teams-page-title">Teams</h1>
+              <p id="teams-page-sub" class="page-sub">Switch between organizations and teams using the top-left switcher, or create a new one.</p>
+            </div>
+            <div class="page-actions">
+              <button id="btn-open-create-org-modal" class="btn" type="button">New organization</button>
+              <button id="btn-open-create-team-modal" class="btn btn-primary" type="button">New team</button>
+            </div>
+          </div>
+
+          <div id="teams-list-section" class="section-block">
+            <div class="table-surface">
+              <table class="p-table">
+                <thead><tr><th>Name</th><th>Slug</th><th>Role / Seats</th><th>Sync Scope</th><th class="cell-actions">Action</th></tr></thead>
+                <tbody id="workspace-teams-tbody"></tbody>
+              </table>
             </div>
           </div>
         </section>
 
-        <!-- PANE 2: DEVICES -->
+        <!-- PANE 4: DEVICES -->
         <section id="pane-devices" class="portal-pane">
-          <div class="portal-pane-header">
-            <div class="portal-pane-title-wrap">
-              <span class="portal-tile-icon blue"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><line x1="2" y1="20" x2="22" y2="20"/></svg></span>
-              <div>
-                <h2 class="portal-pane-title">Connected Devices</h2>
-                <p class="portal-pane-sub">Register, inspect, or revoke native QryBase devices linked to your encrypted sync account.</p>
-              </div>
+          <div class="page-header">
+            <div>
+              <h1>Devices</h1>
+              <p class="page-sub">Native macOS, Linux, Windows, and mobile clients paired with your account.</p>
+            </div>
+            <div class="page-actions">
+              <button id="btn-open-device-modal" class="btn btn-primary" type="button">Add device</button>
             </div>
           </div>
-          <div class="card" style="margin-bottom:16px;">
-            <h3 style="margin-bottom:10px;">Add Device</h3>
-            <form id="register-device-form" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
-              <input id="dev-name" class="input" style="flex:1;min-width:min(180px, 100%);" placeholder="Device Name (e.g. MacBook Pro)" required>
-              <select id="dev-platform" class="select">
-                <option value="macos">macOS</option>
-                <option value="linux">Linux</option>
-                <option value="windows">Windows</option>
-                <option value="ios">iOS / iPadOS</option>
-              </select>
-              <input id="dev-os" class="input" style="width:min(150px, 100%);" value="macOS" placeholder="OS Version">
-              <button class="btn btn-primary" type="submit">Add Device</button>
-            </form>
-          </div>
 
-          <div class="card" style="margin-bottom:16px;">
-            <h3 style="margin-bottom:10px;">Connected Devices (<span id="devices-count-label">0</span>)</h3>
-            <div class="data-table-wrap">
-              <table class="qb-grid">
-                <thead>
-                  <tr><th>Name</th><th>Platform</th><th>OS / App</th><th>Device ID</th><th>Last Seen</th><th>Actions</th></tr>
-                </thead>
+          <div class="section-block">
+            <div class="table-surface">
+              <table class="p-table">
+                <thead><tr><th>Device</th><th>Platform</th><th>OS / App</th><th>Last seen</th><th class="cell-actions">Actions</th></tr></thead>
                 <tbody id="devices-tbody"></tbody>
               </table>
             </div>
           </div>
 
-          <div id="entitlement-inspector" class="card" style="display:none;">
-            <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
-              <h3 style="margin:0;">Device License Token</h3>
-              <span id="ent-kid-badge" class="badge mono"></span>
+          <div id="entitlement-inspector" class="section-block is-hidden">
+            <div class="section-head">
+              <h2>Device License Token</h2>
+              <span id="ent-kid-badge" class="pill mono"></span>
             </div>
-            <pre id="ent-jwt-json" class="code-box mono"></pre>
+            <pre id="ent-jwt-json" class="code-box"></pre>
           </div>
         </section>
 
-        <!-- PANE 3: SYNC -->
+        <!-- PANE 5: SYNC VAULTS -->
         <section id="pane-sync" class="portal-pane">
-          <div class="portal-pane-header">
-            <div class="portal-pane-title-wrap">
-              <span class="portal-tile-icon emerald"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg></span>
-              <div>
-                <h2 class="portal-pane-title">Encrypted Sync Vaults</h2>
-                <p class="portal-pane-sub">Zero-knowledge Suite <code>qb1</code> personal, organization, and team sync scopes.</p>
-              </div>
+          <div class="page-header">
+            <div>
+              <h1>Sync Vaults</h1>
+              <p id="sync-limits-line" class="page-sub">Zero-knowledge Suite qb1 vaults synced across your authorized devices.</p>
+            </div>
+            <div class="page-actions">
+              <button id="btn-copy-native-token" class="btn btn-primary" type="button">Copy desktop token</button>
             </div>
           </div>
-          <div class="card" style="margin-bottom:16px;">
-            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
-              <div>
-                <h3 style="margin:0;">Encrypted Sync Vaults</h3>
-                <p id="sync-limits-line" class="mono" style="font-size:11.5px;margin-top:4px;"></p>
-              </div>
-              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-                <button id="btn-copy-native-token" class="btn btn-sm btn-primary" type="button" title="Copy your current session access token to paste into the QryBase macOS, Linux, or Windows app">Copy Token for Desktop App</button>
-                <span id="sync-etag-badge" class="badge badge-neutral mono"></span>
-              </div>
-            </div>
-            <div class="data-table-wrap">
-              <table class="qb-grid">
-                <thead>
-                  <tr><th>Vault</th><th>Type</th><th>Role</th><th>Epoch</th><th>Revision</th><th>Status</th></tr>
-                </thead>
-                <tbody id="sync-tbody"></tbody>
-              </table>
-            </div>
+
+          <div class="table-surface">
+            <table class="p-table">
+              <thead><tr><th>Vault scope</th><th>Type</th><th>Role</th><th>Epoch</th><th>Revision</th><th class="cell-actions">Status</th></tr></thead>
+              <tbody id="sync-tbody"></tbody>
+            </table>
           </div>
         </section>
 
-        <!-- PANE 4: ORGANIZATIONS & TEAMS -->
-        <section id="pane-teams" class="portal-pane">
-          <div class="portal-pane-header">
-            <div class="portal-pane-title-wrap">
-              <span class="portal-tile-icon violet"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg></span>
-              <div>
-                <h2 class="portal-pane-title">Organizations &amp; Teams</h2>
-                <p class="portal-pane-sub">Create shared workspaces, invite collaborators, and manage role-based E2EE vault access.</p>
-              </div>
-            </div>
-          </div>
-          <div id="incoming-invites-card" class="card" style="display:none;margin-bottom:16px;border-color:rgba(34,197,94,0.45);">
-            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
-              <h3 style="margin:0;">Pending Invitations for You</h3>
-              <span id="incoming-invites-badge" class="badge mono">0 pending</span>
-            </div>
-            <div class="data-table-wrap">
-              <table class="qb-grid">
-                <thead><tr><th>Type</th><th>Workspace</th><th>Role</th><th>Invited By</th><th>Actions</th></tr></thead>
-                <tbody id="incoming-invites-tbody"></tbody>
-              </table>
-            </div>
-          </div>
-
-          <div class="card" style="margin-bottom:16px;">
-            <h3 style="margin-bottom:6px;">Create Organization</h3>
-            <p style="margin:0 0 10px;font-size:12.5px;color:var(--qb-muted);">
-              Organizations provide an org-wide E2EE sync vault (<code>org:&lt;id&gt;</code>) and group multiple teams under one workspace.
-            </p>
-            <form id="create-org-form" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
-              <input id="org-name" class="input" style="flex:1;min-width:min(180px, 100%);" placeholder="Organization Name (e.g. PixelHaven)" required>
-              <input id="org-slug" class="input mono" style="width:min(180px, 100%);" placeholder="pixelhaven" required>
-              <button class="btn btn-primary" type="submit">Create Organization</button>
-            </form>
-          </div>
-
-          <div class="card" style="margin-bottom:16px;">
-            <h3 style="margin-bottom:10px;">Your Organizations</h3>
-            <div class="data-table-wrap">
-              <table class="qb-grid">
-                <thead>
-                  <tr><th>Name</th><th>Slug</th><th>Your Role</th><th>Members</th><th>Teams</th><th>Sync Scope</th><th>Actions</th></tr>
-                </thead>
-                <tbody id="orgs-tbody"></tbody>
-              </table>
-            </div>
-          </div>
-
-          <div id="org-detail-panel" class="card" style="display:none;margin-bottom:16px;">
-            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
-              <h3 id="org-detail-title" style="margin:0;">Organization Details</h3>
-              <span id="org-detail-scope" class="badge mono"></span>
-            </div>
-            <p id="org-detail-meta" class="mono" style="font-size:12px;margin-bottom:12px;"></p>
-
-            <form id="invite-org-member-form" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:14px;">
-              <input id="invite-org-email" class="input" type="email" style="flex:1;min-width:min(220px, 100%);" placeholder="member@company.com" required>
-              <select id="invite-org-role" class="select">
-                <option value="editor">Editor (Read &amp; Sync)</option>
-                <option value="admin">Admin</option>
-                <option value="viewer">Viewer (Read-Only)</option>
-              </select>
-              <button class="btn btn-primary" type="submit">Invite to Org</button>
-            </form>
-
-            <div class="grid-2" style="margin-bottom:14px;">
-              <div>
-                <div class="wb-field-label mono" style="margin-bottom:6px;">ORG MEMBERS</div>
-                <div class="data-table-wrap">
-                  <table class="qb-grid">
-                    <thead><tr><th>Email</th><th>Role</th><th>Action</th></tr></thead>
-                    <tbody id="org-members-tbody"></tbody>
-                  </table>
-                </div>
-              </div>
-              <div>
-                <div class="wb-field-label mono" style="margin-bottom:6px;">PENDING ORG INVITES</div>
-                <div class="data-table-wrap">
-                  <table class="qb-grid">
-                    <thead><tr><th>Email</th><th>Role</th><th>Status</th><th>Action</th></tr></thead>
-                    <tbody id="org-invites-tbody"></tbody>
-                  </table>
-                </div>
-              </div>
-            </div>
-
-            <div style="padding-top:12px;border-top:1px solid var(--qb-border);">
-              <div class="wb-field-label mono" style="margin-bottom:8px;">TEAMS IN THIS ORGANIZATION</div>
-              <form id="create-org-team-form" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:10px;">
-                <input id="org-team-name" class="input" style="flex:1;min-width:min(180px, 100%);" placeholder="New Team Name (e.g. Data Platform)" required>
-                <input id="org-team-slug" class="input mono" style="width:min(180px, 100%);" placeholder="data-platform" required>
-                <button class="btn btn-sm btn-primary" type="submit">Add Team to Org</button>
-              </form>
-              <div class="data-table-wrap">
-                <table class="qb-grid">
-                  <thead><tr><th>Team</th><th>Slug</th><th>Members</th><th>Sync Scope</th><th>Action</th></tr></thead>
-                  <tbody id="org-teams-tbody"></tbody>
-                </table>
-              </div>
-            </div>
-          </div>
-
-          <div class="card" style="margin-bottom:16px;">
-            <h3 style="margin-bottom:10px;">Create Team</h3>
-            <form id="create-team-form" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
-              <input id="team-name" class="input" style="flex:1;min-width:min(180px, 100%);" placeholder="Team Name" required>
-              <input id="team-slug" class="input mono" style="width:min(180px, 100%);" placeholder="team-slug" required>
-              <select id="team-parent-org" class="select" aria-label="Parent Organization">
-                <option value="">Standalone Team</option>
-              </select>
-              <button class="btn btn-primary" type="submit">Create Team</button>
-            </form>
-          </div>
-
-          <div class="card" style="margin-bottom:16px;">
-            <h3 style="margin-bottom:10px;">Your Teams</h3>
-            <div class="data-table-wrap">
-              <table class="qb-grid">
-                <thead>
-                  <tr><th>Name</th><th>Slug</th><th>Password Sync</th><th>Seats</th><th>Sync Scope</th><th>Actions</th></tr>
-                </thead>
-                <tbody id="teams-tbody"></tbody>
-              </table>
-            </div>
-          </div>
-
-          <div id="team-detail-panel" class="card" style="display:none;">
-            <h3 id="team-detail-title" style="margin-bottom:8px;">Team Details</h3>
-            <p id="team-seats-line" class="mono" style="font-size:12px;margin-bottom:12px;"></p>
-
-            <form id="invite-member-form" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:14px;">
-              <input id="invite-email" class="input" type="email" style="flex:1;min-width:min(220px, 100%);" placeholder="teammate@company.com" required>
-              <select id="invite-role" class="select">
-                <option value="editor">Editor (Read &amp; Sync)</option>
-                <option value="admin">Admin</option>
-                <option value="viewer">Viewer (Read-Only)</option>
-              </select>
-              <button class="btn btn-primary" type="submit">Invite</button>
-            </form>
-
-            <div class="grid-2">
-              <div>
-                <div class="wb-field-label mono" style="margin-bottom:6px;">MEMBERS</div>
-                <div class="data-table-wrap">
-                  <table class="qb-grid">
-                    <thead><tr><th>Email</th><th>Role</th><th>Action</th></tr></thead>
-                    <tbody id="team-members-tbody"></tbody>
-                  </table>
-                </div>
-              </div>
-              <div>
-                <div class="wb-field-label mono" style="margin-bottom:6px;">INVITATIONS</div>
-                <div class="data-table-wrap">
-                  <table class="qb-grid">
-                    <thead><tr><th>Email</th><th>Role</th><th>Status</th><th>Action</th></tr></thead>
-                    <tbody id="team-invites-tbody"></tbody>
-                  </table>
-                </div>
-              </div>
-            </div>
-          </div>
-        </section>
-
-        <!-- PANE 5: SHARED LINKS -->
+        <!-- PANE 6: SHARED LINKS -->
         <section id="pane-shares" class="portal-pane">
-          <div class="portal-pane-header">
-            <div class="portal-pane-title-wrap">
-              <span class="portal-tile-icon blue"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg></span>
+          <div class="page-header">
+            <div>
+              <h1>Shared Links</h1>
+              <p class="page-sub">Expiring, read-only SQL result snapshots hosted on share.qrybase.dev.</p>
+            </div>
+            <div class="page-actions">
+              <span id="share-limits-badge" class="pill mono"></span>
+              <button id="btn-open-share-modal" class="btn btn-primary" type="button">New shared link</button>
+            </div>
+          </div>
+
+          <div id="created-share-callout" class="alert-banner alert-ok" style="display:none;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
               <div>
-                <h2 class="portal-pane-title">Shared Query Links</h2>
-                <p class="portal-pane-sub">Publish password-protected, expiring read-only SQL snapshots on share.qrybase.dev.</p>
+                <strong>Share link created:</strong>
+                <span id="created-share-token" class="mono" style="margin-left:6px;word-break:break-all;"></span>
               </div>
-            </div>
-          </div>
-          <div class="card" style="margin-bottom:16px;">
-            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
-              <h3 style="margin:0;">Create Shared Query Link</h3>
-              <span id="share-limits-badge" class="badge badge-neutral mono"></span>
-            </div>
-            <form id="create-share-form" style="display:flex;flex-direction:column;gap:10px;">
-              <div style="display:flex;flex-wrap:wrap;gap:8px;">
-                <input id="new-share-title" class="input" style="flex:2;min-width:min(200px, 100%);" placeholder="Title (e.g. Monthly Revenue)" required>
-                <input id="new-share-pw" class="input" type="password" style="flex:1;min-width:min(150px, 100%);" placeholder="Password (optional)">
-                <input id="new-share-hours" class="input mono" type="number" style="width:min(110px, 100%);" value="24" min="1" max="720" title="Expires in hours">
-                <label style="display:inline-flex;align-items:center;gap:6px;font-size:12.5px;color:var(--qb-muted);">
-                  <input id="new-share-dl" type="checkbox" checked> Allow CSV
-                </label>
-              </div>
-              <textarea id="new-share-sql" class="textarea mono" rows="2" placeholder="SELECT ..."></textarea>
-              <div style="display:flex;justify-content:flex-end;">
-                <button class="btn btn-primary" type="submit">Create Link</button>
-              </div>
-            </form>
-
-            <div id="created-share-callout" class="alert-banner alert-ok" style="display:none;margin-top:12px;margin-bottom:0;">
-              <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;">
-                <div style="min-width:0;max-width:100%;">
-                  <strong>Share link created:</strong>
-                  <div id="created-share-token" class="mono" style="margin-top:3px;font-size:12px;overflow-wrap:anywhere;word-break:break-all;"></div>
-                </div>
-                <a id="created-share-viewer-link" class="btn btn-sm btn-primary" href="share.html" target="_blank" rel="noopener noreferrer">Open Link</a>
-              </div>
+              <a id="created-share-viewer-link" class="btn btn-sm btn-primary" href="share.html" target="_blank" rel="noopener noreferrer">Open link</a>
             </div>
           </div>
 
-          <div class="card">
-            <h3 style="margin-bottom:10px;">Your Shared Links</h3>
-            <div class="data-table-wrap">
-              <table class="qb-grid">
-                <thead>
-                  <tr><th>Title</th><th>Password</th><th>CSV</th><th>Created</th><th>Status</th><th>Action</th></tr>
-                </thead>
-                <tbody id="shares-tbody"></tbody>
-              </table>
-            </div>
+          <div class="table-surface">
+            <table class="p-table">
+              <thead><tr><th>Title</th><th>Protection</th><th>CSV</th><th>Created</th><th>Status</th><th class="cell-actions">Action</th></tr></thead>
+              <tbody id="shares-tbody"></tbody>
+            </table>
           </div>
         </section>
 
-        <!-- PANE 6: SELF-HOST SETUP -->
-        <section id="pane-bootstrap" class="portal-pane">
-          <div class="portal-pane-header">
-            <div class="portal-pane-title-wrap">
-              <span class="portal-tile-icon amber"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="7" rx="1.5"/><rect x="2" y="14" width="20" height="7" rx="1.5"/><line x1="6" y1="6.5" x2="6.01" y2="6.5"/><line x1="6" y1="17.5" x2="6.01" y2="17.5"/></svg></span>
-              <div>
-                <h2 class="portal-pane-title">Self-Host Setup &amp; Discovery</h2>
-                <p class="portal-pane-sub">Claim ownership of an air-gapped <code>qrybase-cloud</code> server and inspect OIDC discovery metadata.</p>
-              </div>
-            </div>
-          </div>
-          <div class="card" style="margin-bottom:16px;">
-            <h3 style="margin-bottom:6px;">Claim Self-Hosted Server Ownership</h3>
-            <p style="margin-bottom:12px;">Enter the one-time setup code from your self-hosted server to become admin.</p>
-            <form id="bootstrap-form" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
-              <input id="bs-code" class="input mono" style="flex:1;min-width:min(220px, 100%);" placeholder="Setup code" required>
-              <input id="bs-email" class="input" type="email" style="flex:1;min-width:min(200px, 100%);" placeholder="you@company.com" required>
-              <input id="bs-name" class="input" style="width:min(160px, 100%);" placeholder="Name">
-              <button class="btn btn-primary" type="submit">Claim Ownership</button>
-            </form>
-          </div>
-
-          <div class="card">
-            <h3 style="margin-bottom:8px;">Server Discovery</h3>
-            <pre id="discovery-json" class="code-box mono"></pre>
-          </div>
-        </section>
-
-        <!-- PANE 7: PLAN & SUBSCRIPTION -->
+        <!-- PANE 7: BILLING -->
         <section id="pane-pricing" class="portal-pane">
-          <div class="portal-pane-header">
-            <div class="portal-pane-title-wrap">
-              <span class="portal-tile-icon emerald"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="2"/><line x1="2" y1="10" x2="22" y2="10"/></svg></span>
-              <div>
-                <h2 class="portal-pane-title">Plan &amp; Swipe Billing</h2>
-                <p class="portal-pane-sub">Manage your QryBase Cloud plan, USD/MVR Swipe payments, and invoice history.</p>
-              </div>
+          <div class="page-header">
+            <div>
+              <h1>Plan &amp; Billing</h1>
+              <p id="sub-current-detail" class="page-sub">Manage your QryBase Cloud subscription and Swipe payments.</p>
             </div>
-          </div>
-          <div class="card" style="margin-bottom:16px;">
-            <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px;">
-              <div>
-                <div class="wb-field-label mono">CURRENT SUBSCRIPTION</div>
-                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:4px;">
-                  <h3 id="sub-current-plan" style="margin:0;">Local / Free</h3>
-                  <span id="sub-current-status" class="badge">Active</span>
-                  <span id="sub-gateway-pill" class="badge badge-neutral mono">Swipe</span>
-                </div>
-                <p id="sub-current-detail" style="margin:6px 0 0;font-size:12.5px;color:var(--qb-muted);">
-                  Full native client included. Upgrade below with Swipe (USD or MVR) to unlock managed encrypted sync and team libraries.
-                </p>
+            <div class="page-actions">
+              <div class="seg-group" role="tablist" aria-label="Billing interval">
+                <button class="seg-btn" type="button" data-portal-billing="monthly">Monthly</button>
+                <button class="seg-btn active" type="button" data-portal-billing="annual">Annual (Save 20%)</button>
               </div>
-              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-                <span id="pricing-profile-pill" class="badge mono"></span>
-                <div class="seg-group" role="tablist" aria-label="Subscription Billing Interval">
-                  <button class="seg-btn" type="button" data-portal-billing="monthly">Monthly</button>
-                  <button class="seg-btn active" type="button" data-portal-billing="annual">Annual <span class="save-tag">Save 20%</span></button>
-                </div>
-                <div class="seg-group" role="tablist" aria-label="Payment Currency">
-                  <button class="seg-btn active" type="button" data-portal-currency="USD">USD</button>
-                  <button class="seg-btn" type="button" data-portal-currency="MVR">MVR</button>
-                </div>
+              <div class="seg-group" role="tablist" aria-label="Currency">
+                <button class="seg-btn active" type="button" data-portal-currency="USD">USD</button>
+                <button class="seg-btn" type="button" data-portal-currency="MVR">MVR</button>
               </div>
             </div>
           </div>
 
-          <!-- SWIPE CHECKOUT PANEL (opens when user selects Pro or Team) -->
-          <div id="swipe-checkout-card" class="card" style="display:none;margin-bottom:16px;border-color:rgba(34,197,94,0.45);">
-            <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:12px;">
+          <div class="list-surface section-block">
+            <div class="list-row">
               <div>
-                <div class="wb-field-label mono" style="color:var(--qb-emerald);">SWIPE CHECKOUT · DEFAULT PAYMENT ACCEPTANCE</div>
-                <h3 id="swipe-checkout-title" style="margin:4px 0 0;">Subscribe to QryBase Pro</h3>
+                <div class="list-row-title" id="sub-current-plan">Local / Free</div>
+                <div class="list-row-sub">Default payment processor: Swipe Merchants API (USD &amp; MVR)</div>
               </div>
+              <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                <span id="sub-current-status" class="pill pill-accent">Active</span>
+                <span id="sub-gateway-pill" class="pill mono">Swipe</span>
+                <span id="pricing-profile-pill" class="pill">QryBase Cloud</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Swipe Checkout Panel -->
+          <div id="swipe-checkout-card" class="list-surface section-block" style="display:none;border-color:var(--p-accent-border);">
+            <div class="list-row" style="background:var(--p-surface-2);">
+              <div class="list-row-title" id="swipe-checkout-title">Subscribe to QryBase Pro</div>
               <button id="swipe-checkout-close" class="btn btn-sm" type="button">Close</button>
             </div>
-
-            <form id="swipe-checkout-form" style="display:flex;flex-direction:column;gap:12px;">
-              <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end;">
-                <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--qb-muted);min-width:140px;">
-                  <span>Payment Method</span>
-                  <select id="swipe-method-select" class="select">
-                    <option value="LINK">Swipe Payment Link</option>
-                    <option value="QR">Swipe QR / Short Code</option>
-                    <option value="CONTACT">Swipe Contact Request (VPA)</option>
-                  </select>
-                </label>
-
-                <label id="swipe-seats-wrap" style="display:none;flex-direction:column;gap:4px;font-size:12px;color:var(--qb-muted);width:100px;">
-                  <span>Seats</span>
-                  <input id="swipe-seats-input" class="input mono" type="number" min="1" max="500" value="1">
-                </label>
-
-                <label id="swipe-vpa-wrap" style="display:none;flex-direction:column;gap:4px;font-size:12px;color:var(--qb-muted);flex:1;min-width:min(220px, 100%);">
-                  <span>Your Swipe VPA</span>
-                  <input id="swipe-vpa-input" class="input mono" placeholder="username@swipe">
-                </label>
-
-                <div style="margin-left:auto;text-align:right;">
-                  <div style="font-size:11px;color:var(--qb-muted);" class="mono">TOTAL DUE</div>
-                  <div id="swipe-total-amount" style="font-size:18px;font-weight:700;" class="mono">$84.00 USD</div>
+            <div style="padding:18px;">
+              <form id="swipe-checkout-form" style="display:flex;flex-direction:column;gap:14px;">
+                <div style="display:flex;flex-wrap:wrap;gap:12px;align-items:flex-end;">
+                  <div class="field" style="margin:0;min-width:190px;">
+                    <label for="swipe-method-select">Payment method</label>
+                    <select id="swipe-method-select" class="select">
+                      <option value="LINK">Swipe Payment Link</option>
+                      <option value="QR">Swipe QR / Short Code</option>
+                      <option value="CONTACT">Swipe Contact Request (VPA)</option>
+                    </select>
+                  </div>
+                  <div id="swipe-seats-wrap" class="field" style="display:none;margin:0;width:110px;">
+                    <label for="swipe-seats-input">Seats</label>
+                    <input id="swipe-seats-input" class="input mono" type="number" min="1" max="500" value="1">
+                  </div>
+                  <div id="swipe-vpa-wrap" class="field" style="display:none;margin:0;flex:1;min-width:200px;">
+                    <label for="swipe-vpa-input">Your Swipe VPA</label>
+                    <input id="swipe-vpa-input" class="input mono" placeholder="username@swipe">
+                  </div>
+                  <div style="margin-left:auto;text-align:right;">
+                    <div class="field-hint">Total due</div>
+                    <div id="swipe-total-amount" class="mono" style="font-size:20px;font-weight:800;">$84.00 USD</div>
+                  </div>
                 </div>
-              </div>
-
-              <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;">
-                <span id="swipe-checkout-hint" style="font-size:12px;color:var(--qb-muted);">
-                  Creates a verified Swipe Merchant payment request and unlocks Pro/Team features automatically upon completion.
-                </span>
-                <button id="swipe-checkout-submit" class="btn btn-primary" type="submit">Pay with Swipe</button>
-              </div>
-            </form>
-
-            <!-- LIVE PENDING / COMPLETED SWIPE PAYMENT PANEL -->
-            <div id="swipe-active-payment" style="display:none;margin-top:14px;padding-top:14px;border-top:1px solid var(--qb-border);">
-              <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;margin-bottom:10px;">
-                <div>
-                  <span id="swipe-pay-status-badge" class="badge badge-warn mono">PENDING</span>
-                  <span id="swipe-pay-ref-line" class="mono" style="margin-left:8px;font-size:12px;color:var(--qb-muted);"></span>
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
+                  <span id="swipe-checkout-hint" class="field-hint"></span>
+                  <button id="swipe-checkout-submit" class="btn btn-primary" type="submit">Pay with Swipe</button>
                 </div>
-                <div style="display:flex;gap:8px;flex-wrap:wrap;">
-                  <a id="swipe-pay-open-link" class="btn btn-sm btn-primary" href="#" target="_blank" rel="noopener noreferrer" style="display:none;">Open Swipe Payment Portal ↗</a>
-                  <button id="swipe-pay-check-btn" class="btn btn-sm" type="button">Check Payment Status</button>
+              </form>
+              <div id="swipe-active-payment" style="display:none;margin-top:16px;padding-top:16px;border-top:1px solid var(--p-border);">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+                  <div style="display:flex;align-items:center;gap:8px;">
+                    <span id="swipe-pay-status-badge" class="pill pill-warn mono">PENDING</span>
+                    <span id="swipe-pay-ref-line" class="mono cell-muted"></span>
+                  </div>
+                  <div style="display:flex;gap:8px;">
+                    <a id="swipe-pay-open-link" class="btn btn-sm btn-primary" href="#" target="_blank" rel="noopener noreferrer" style="display:none;">Open Swipe Portal</a>
+                    <button id="swipe-pay-check-btn" class="btn btn-sm" type="button">Check status</button>
+                  </div>
                 </div>
+                <div id="swipe-pay-qr-box" style="display:none;margin-top:12px;"></div>
+                <p id="swipe-pay-help-text" class="field-hint" style="margin:8px 0 0;"></p>
               </div>
-              <div id="swipe-pay-qr-box" style="display:none;margin-top:10px;"></div>
-              <p id="swipe-pay-help-text" style="margin:6px 0 0;font-size:12.5px;color:var(--qb-muted);"></p>
             </div>
           </div>
 
-          <div id="pricing-plans-grid" class="pricing-grid" style="grid-template-columns:repeat(auto-fit,minmax(230px,1fr));margin-bottom:16px;"></div>
+          <div id="pricing-plans-grid" class="pricing-grid"></div>
 
-          <div id="billing-history-card" class="card" style="margin-bottom:16px;">
-            <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;">
-              <h3 style="margin:0;">Swipe Payment History</h3>
+          <div id="billing-history-card" class="section-block">
+            <div class="section-head">
+              <h2>Payment History</h2>
               <button id="btn-refresh-billing" class="btn btn-sm" type="button">Refresh</button>
             </div>
-            <div class="data-table-wrap">
-              <table class="qb-grid">
-                <thead>
-                  <tr><th>Date</th><th>Plan</th><th>Method</th><th>Reference</th><th>Amount</th><th>Status</th><th>Action</th></tr>
-                </thead>
-                <tbody id="billing-payments-tbody">
-                  <tr><td colspan="7" class="null">No Swipe payments yet.</td></tr>
-                </tbody>
+            <div class="table-surface">
+              <table class="p-table">
+                <thead><tr><th>Date</th><th>Plan</th><th>Method</th><th>Reference</th><th>Amount</th><th>Status</th><th class="cell-actions">Action</th></tr></thead>
+                <tbody id="billing-payments-tbody"><tr><td colspan="7" class="cell-muted" style="text-align:center;padding:28px;">No Swipe payments yet.</td></tr></tbody>
               </table>
             </div>
           </div>
+        </section>
 
-          <div class="card">
-            <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;">
-              <div>
-                <h3 style="margin:0 0 4px;">Need full plan comparison or self-hosting details?</h3>
-                <p style="margin:0;font-size:12.5px;color:var(--qb-muted);">
-                  Compare every feature or self-host <code>qrybase-cloud</code> on your own server under Apache-2.0 with zero seat fees.
-                </p>
-              </div>
-              <div style="display:flex;gap:8px;flex-wrap:wrap;">
-                <a class="btn btn-sm" href="https://qrybase.dev/pricing">Full Pricing Table</a>
-                <a class="btn btn-sm" href="https://docs.qrybase.dev/#self-hosting">Self-Host Free</a>
-              </div>
+        <!-- PANE 8: SELF-HOST SETUP -->
+        <section id="pane-bootstrap" class="portal-pane">
+          <div class="page-header">
+            <div>
+              <h1>Self-Host Setup</h1>
+              <p class="page-sub">Claim ownership of an air-gapped <code>qrybase-cloud</code> server or inspect OIDC discovery.</p>
             </div>
           </div>
+
+          <div class="section-block">
+            <div class="section-head"><h2>Claim Server Ownership</h2></div>
+            <div class="list-surface" style="padding:20px;">
+              <form id="bootstrap-form" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px;align-items:end;">
+                <div class="field" style="margin:0;"><label for="bs-code">Setup code</label><input id="bs-code" class="input mono" placeholder="One-time code" required></div>
+                <div class="field" style="margin:0;"><label for="bs-email">Admin email</label><input id="bs-email" class="input" type="email" placeholder="you@company.com" required></div>
+                <div class="field" style="margin:0;"><label for="bs-name">Display name</label><input id="bs-name" class="input" placeholder="Optional"></div>
+                <button class="btn btn-primary" type="submit">Claim ownership</button>
+              </form>
+            </div>
+          </div>
+
+          <details class="subtle-details" style="margin-top:0;border-top:0;padding-top:0;">
+            <summary>Inspect OIDC &amp; server discovery JSON</summary>
+            <div style="margin-top:12px;">
+              <pre id="discovery-json" class="code-box"></pre>
+            </div>
+          </details>
         </section>
       </div>
     </main>
   </div>
 
-  <!-- Portal Command Palette Modal (Cmd+K / Ctrl+K) -->
-  <div id="portal-cmdk" class="portal-cmdk-backdrop" role="dialog" aria-modal="true" aria-label="Portal Quick Jump">
-    <div class="portal-cmdk-dialog">
-      <div class="portal-cmdk-head">
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
-        <input id="portal-cmdk-input" class="portal-cmdk-input" type="text" placeholder="Jump to section or run action…" autocomplete="off">
-        <span class="badge badge-neutral mono" style="font-size:10px;">ESC</span>
+  <!-- Focused Modals (opened ONLY on user action — zero permanent form clutter!) -->
+  <dialog id="modal-create-org" class="p-modal" aria-labelledby="modal-create-org-title">
+    <form id="create-org-form">
+      <div class="p-modal-head">
+        <h2 id="modal-create-org-title">Create organization</h2>
+        <button class="icon-btn" type="button" data-close-modal="modal-create-org" aria-label="Close">✕</button>
       </div>
-      <div id="portal-cmdk-list" class="portal-cmdk-list"></div>
+      <div class="p-modal-body">
+        <div class="field">
+          <label for="org-name">Organization name</label>
+          <input id="org-name" class="input" placeholder="e.g. Pixel Haven" required>
+        </div>
+        <div class="field" style="margin-bottom:0;">
+          <label for="org-slug">URL slug</label>
+          <input id="org-slug" class="input mono" placeholder="pixel-haven" required>
+          <span class="field-hint">Creates a shared Suite qb1 org vault for your team.</span>
+        </div>
+      </div>
+      <div class="p-modal-foot">
+        <button class="btn" type="button" data-close-modal="modal-create-org">Cancel</button>
+        <button class="btn btn-primary" type="submit">Create organization</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="modal-create-team" class="p-modal" aria-labelledby="modal-create-team-title">
+    <form id="create-team-form">
+      <div class="p-modal-head">
+        <h2 id="modal-create-team-title">Create team</h2>
+        <button class="icon-btn" type="button" data-close-modal="modal-create-team" aria-label="Close">✕</button>
+      </div>
+      <div class="p-modal-body">
+        <div class="field">
+          <label for="team-name">Team name</label>
+          <input id="team-name" class="input" placeholder="e.g. Data Platform" required>
+        </div>
+        <div class="field">
+          <label for="team-slug">Slug</label>
+          <input id="team-slug" class="input mono" placeholder="data-platform" required>
+        </div>
+        <div class="field" style="margin-bottom:0;">
+          <label for="team-parent-org">Organization</label>
+          <select id="team-parent-org" class="select"><option value="">Standalone team</option></select>
+        </div>
+      </div>
+      <div class="p-modal-foot">
+        <button class="btn" type="button" data-close-modal="modal-create-team">Cancel</button>
+        <button class="btn btn-primary" type="submit">Create team</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="modal-invite-member" class="p-modal" aria-labelledby="modal-invite-title">
+    <form id="invite-workspace-form">
+      <div class="p-modal-head">
+        <h2 id="modal-invite-title">Invite member</h2>
+        <button class="icon-btn" type="button" data-close-modal="modal-invite-member" aria-label="Close">✕</button>
+      </div>
+      <div class="p-modal-body">
+        <div class="field">
+          <label for="invite-ws-email">Email address</label>
+          <input id="invite-ws-email" class="input" type="email" placeholder="teammate@company.com" required>
+        </div>
+        <div class="field" style="margin-bottom:0;">
+          <label for="invite-ws-role">Role</label>
+          <select id="invite-ws-role" class="select">
+            <option value="editor">Editor (Read &amp; sync connections)</option>
+            <option value="admin">Admin (Manage members &amp; teams)</option>
+            <option value="viewer">Viewer (Read-only vault access)</option>
+          </select>
+        </div>
+      </div>
+      <div class="p-modal-foot">
+        <button class="btn" type="button" data-close-modal="modal-invite-member">Cancel</button>
+        <button class="btn btn-primary" type="submit">Send invitation</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="modal-add-device" class="p-modal" aria-labelledby="modal-device-title">
+    <form id="register-device-form">
+      <div class="p-modal-head">
+        <h2 id="modal-device-title">Add device</h2>
+        <button class="icon-btn" type="button" data-close-modal="modal-add-device" aria-label="Close">✕</button>
+      </div>
+      <div class="p-modal-body">
+        <div class="field">
+          <label for="dev-name">Device name</label>
+          <input id="dev-name" class="input" placeholder="e.g. MacBook Pro" required>
+        </div>
+        <div class="field">
+          <label for="dev-platform">Platform</label>
+          <select id="dev-platform" class="select">
+            <option value="macos">macOS</option>
+            <option value="linux">Linux</option>
+            <option value="windows">Windows</option>
+            <option value="ios">iOS / iPadOS</option>
+          </select>
+        </div>
+        <div class="field" style="margin-bottom:0;">
+          <label for="dev-os">OS version</label>
+          <input id="dev-os" class="input" value="macOS" placeholder="macOS 15">
+        </div>
+      </div>
+      <div class="p-modal-foot">
+        <button class="btn" type="button" data-close-modal="modal-add-device">Cancel</button>
+        <button class="btn btn-primary" type="submit">Register device</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="modal-create-share" class="p-modal" aria-labelledby="modal-share-title">
+    <form id="create-share-form">
+      <div class="p-modal-head">
+        <h2 id="modal-share-title">Create shared query link</h2>
+        <button class="icon-btn" type="button" data-close-modal="modal-create-share" aria-label="Close">✕</button>
+      </div>
+      <div class="p-modal-body">
+        <div class="field">
+          <label for="new-share-title">Title</label>
+          <input id="new-share-title" class="input" placeholder="e.g. Monthly Revenue" required>
+        </div>
+        <div class="field">
+          <label for="new-share-sql">SQL query</label>
+          <textarea id="new-share-sql" class="textarea mono" placeholder="SELECT email, plan FROM users LIMIT 25;"></textarea>
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 120px;gap:12px;">
+          <div class="field">
+            <label for="new-share-pw">Password (optional)</label>
+            <input id="new-share-pw" class="input" type="password" placeholder="Leave blank for link-only">
+          </div>
+          <div class="field">
+            <label for="new-share-hours">Expires (hrs)</label>
+            <input id="new-share-hours" class="input mono" type="number" value="24" min="1" max="720">
+          </div>
+        </div>
+        <label style="display:inline-flex;align-items:center;gap:8px;font-size:13px;color:var(--p-muted);cursor:pointer;">
+          <input id="new-share-dl" type="checkbox" checked> Allow CSV download
+        </label>
+      </div>
+      <div class="p-modal-foot">
+        <button class="btn" type="button" data-close-modal="modal-create-share">Cancel</button>
+        <button class="btn btn-primary" type="submit">Create link</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Command Palette (Cmd+K / Ctrl+K) -->
+  <div id="portal-cmdk" class="cmdk-backdrop" role="dialog" aria-modal="true" aria-label="Quick jump">
+    <div class="cmdk-dialog">
+      <div class="cmdk-head">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+        <input id="portal-cmdk-input" class="cmdk-input" type="text" placeholder="Switch workspace, jump to page, or run action…" autocomplete="off">
+        <span class="pill mono">ESC</span>
+      </div>
+      <div id="portal-cmdk-list" class="cmdk-list"></div>
     </div>
   </div>
 
-  <script src="/site.js?v=20"></script>
-  <script src="/portal.js?v=16"></script>
+  <script src="/portal.js?v=17"></script>
 </body>
 </html>

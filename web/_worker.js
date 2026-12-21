@@ -25,6 +25,7 @@ export default {
     // Never rewrite static assets or machine-readable agent docs.
     if (
       path === "/styles.css" ||
+      path === "/portal.css" ||
       path === "/boot.js" ||
       path === "/site.js" ||
       path === "/portal.js" ||
