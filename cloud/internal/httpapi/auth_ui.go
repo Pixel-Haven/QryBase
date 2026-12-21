@@ -51,8 +51,16 @@ var oauthLoginTmpl = template.Must(template.New("oauth_login").Parse(`<!doctype 
     width: 100%; max-width: 400px; background: #222222; border: 1px solid #333333;
     border-radius: 12px; padding: 28px; box-shadow: 0 20px 44px rgba(0,0,0,0.45);
   }
-  .brand { display: flex; align-items: center; gap: 10px; margin-bottom: 18px; }
+  .brand { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 18px; }
+  .brand-left { display: flex; align-items: center; gap: 10px; }
   .brand-name { font-size: 17px; font-weight: 700; color: #f5f5f5; letter-spacing: -0.02em; }
+  .ph-pill {
+    display: inline-flex; align-items: center; gap: 5px; padding: 3px 8px 3px 6px;
+    border-radius: 999px; border: 1px solid #333333; background: #191919;
+    color: #9a9a9a; font-size: 11px; text-decoration: none;
+  }
+  .ph-pill strong { color: #e5e5e5; font-weight: 600; }
+  .ph-pill:hover { border-color: #4a4a4a; color: #f5f5f5; }
   .tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; background: #191919; border: 1px solid #333333; border-radius: 8px; padding: 3px; margin-bottom: 18px; }
   .tab {
     text-align: center; text-decoration: none; font-size: 13px; font-weight: 500; padding: 7px 10px;
@@ -95,13 +103,24 @@ var oauthLoginTmpl = template.Must(template.New("oauth_login").Parse(`<!doctype 
 <body>
   <div class="card">
     <div class="brand">
-      <svg width="24" height="24" viewBox="0 0 64 64" fill="none" aria-hidden="true">
-        <path d="M32 8L54 20.5L32 33L10 20.5Z" stroke="#f5f5f5" stroke-width="4.5" stroke-linejoin="round"/>
-        <path d="M10 31.5L32 44L44.5 36.8" stroke="#f5f5f5" stroke-width="4.5" stroke-linecap="round"/>
-        <path d="M10 42.5L32 55L40.5 50.2" stroke="#f5f5f5" stroke-width="4.5" stroke-linecap="round"/>
-        <path d="M38 39L55 51" stroke="#22C55E" stroke-width="5.2" stroke-linecap="round"/>
-      </svg>
-      <span class="brand-name">QryBase</span>
+      <div class="brand-left">
+        <svg width="24" height="24" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+          <path d="M32 8L54 20.5L32 33L10 20.5Z" stroke="#f5f5f5" stroke-width="4.5" stroke-linejoin="round"/>
+          <path d="M10 31.5L32 44L44.5 36.8" stroke="#f5f5f5" stroke-width="4.5" stroke-linecap="round"/>
+          <path d="M10 42.5L32 55L40.5 50.2" stroke="#f5f5f5" stroke-width="4.5" stroke-linecap="round"/>
+          <path d="M38 39L55 51" stroke="#22C55E" stroke-width="5.2" stroke-linecap="round"/>
+        </svg>
+        <span class="brand-name">QryBase</span>
+      </div>
+      <a class="ph-pill" href="https://pixelhaven.mv/" target="_blank" rel="noopener noreferrer">
+        <svg width="14" height="14" viewBox="26 26 148 148" fill="none" aria-hidden="true">
+          <path fill="#FF3366" d="M86.7 46.8h26.65v26.65H86.7z"/><path fill="#FF6663" d="M86.7 46.8v26.65H60.05z"/>
+          <path fill="#FF9968" d="M60.05 73.45h26.65v26.65H60.05z"/><path fill="#FFCB30" d="M33.4 100.1h26.65v26.65H33.4z"/>
+          <path fill="#32CCFE" d="M140 73.45h26.65v26.65H140z"/><path fill="#2DD7CE" d="M113.35 100.1H140v26.65h-26.65z"/>
+          <path fill="#21AA52" d="M86.7 126.75h26.65v26.65H86.7z"/><path fill="#1FB79F" d="M113.35 126.75H140l-26.65 26.65z"/>
+        </svg>
+        <span>by <strong>Pixel Haven</strong></span>
+      </a>
     </div>
 
     <div class="tabs">

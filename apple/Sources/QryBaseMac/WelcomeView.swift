@@ -53,8 +53,32 @@ struct WelcomeView: View {
                     .font(.system(size: 22, weight: .bold))
                     .foregroundStyle(t.text)
 
-                Text("Version \(QryBaseUpdater.currentAppVersion) (build \(QryBaseUpdater.currentAppBuild)) · by PixelHaven")
-                    .font(.system(size: 11))
+                Button {
+                    if let url = URL(string: "https://pixelhaven.mv/") {
+                        NSWorkspace.shared.open(url)
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        PixelHavenLogoMark()
+                            .frame(width: 14, height: 14)
+                        Text("by")
+                            .foregroundStyle(t.muted)
+                        Text("Pixel Haven")
+                            .fontWeight(.semibold)
+                            .foregroundStyle(t.text)
+                    }
+                    .font(.system(size: 11.5))
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 3)
+                    .background(t.panel)
+                    .overlay(Capsule().stroke(t.border, lineWidth: 1))
+                    .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .help("Visit pixelhaven.mv")
+
+                Text("Version \(QryBaseUpdater.currentAppVersion) (build \(QryBaseUpdater.currentAppBuild))")
+                    .font(.system(size: 10.5))
                     .foregroundStyle(t.muted)
 
                 if state.isCheckingForUpdates {
@@ -585,5 +609,38 @@ struct NeutralOutlineButtonStyle: ButtonStyle {
                     .stroke(theme.border, lineWidth: 1)
             )
             .cornerRadius(6)
+    }
+}
+
+/// Official Pixel Haven geometric pixel emblem (`https://pixelhaven.mv/brand/pixel-haven-logo.svg`).
+struct PixelHavenLogoMark: View {
+    var body: some View {
+        Canvas { ctx, size in
+            let s = min(size.width, size.height) / 148.0
+            let ox = (size.width - 148.0 * s) / 2.0 - 26.0 * s
+            let oy = (size.height - 148.0 * s) / 2.0 - 26.0 * s
+
+            func rect(_ x: Double, _ y: Double, _ w: Double, _ h: Double, _ hex: UInt32) {
+                let r = CGRect(x: ox + x * s, y: oy + y * s, width: w * s, height: h * s)
+                ctx.fill(Path(r), with: .color(Color(hex: hex)))
+            }
+            func tri(_ p1: (Double, Double), _ p2: (Double, Double), _ p3: (Double, Double), _ hex: UInt32) {
+                var p = Path()
+                p.move(to: CGPoint(x: ox + p1.0 * s, y: oy + p1.1 * s))
+                p.addLine(to: CGPoint(x: ox + p2.0 * s, y: oy + p2.1 * s))
+                p.addLine(to: CGPoint(x: ox + p3.0 * s, y: oy + p3.1 * s))
+                p.closeSubpath()
+                ctx.fill(p, with: .color(Color(hex: hex)))
+            }
+
+            rect(86.7, 46.8, 26.65, 26.65, 0xFF3366)
+            tri((86.7, 46.8), (86.7, 73.45), (60.05, 73.45), 0xFF6663)
+            rect(60.05, 73.45, 26.65, 26.65, 0xFF9968)
+            rect(33.4, 100.1, 26.65, 26.65, 0xFFCB30)
+            rect(140.0, 73.45, 26.65, 26.65, 0x32CCFE)
+            rect(113.35, 100.1, 26.65, 26.65, 0x2DD7CE)
+            rect(86.7, 126.75, 26.65, 26.65, 0x21AA52)
+            tri((113.35, 126.75), (140.0, 126.75), (113.35, 153.4), 0x1FB79F)
+        }
     }
 }

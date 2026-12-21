@@ -8,7 +8,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Manrope:wght@500;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/styles.css?v=20">
+  <link rel="stylesheet" href="/styles.css?v=21">
 </head>
 <body>
   <header class="topbar">
@@ -21,6 +21,11 @@
           <path d="M38 39L55 51" stroke="#22C55E" stroke-width="5.2" stroke-linecap="round"/>
         </svg>
         <span>QryBase</span>
+      </a>
+      <a class="ph-byline" href="https://pixelhaven.mv/" target="_blank" rel="noopener noreferrer" title="Built by Pixel Haven">
+        <span class="ph-by-prefix">by</span>
+        <img src="/pixel-haven-logo.svg" alt="" width="15" height="15">
+        <strong>Pixel Haven</strong>
       </a>
     </div>
     <button class="nav-toggle" type="button" aria-label="Toggle navigation menu" aria-expanded="false" aria-controls="primary-nav">
@@ -104,7 +109,14 @@
 
   <footer class="footer">
     <div class="footer-inner">
-      <div><strong>QryBase</strong> by <a href="https://pixelhaven.mv/" target="_blank" rel="noopener noreferrer" style="color:var(--qb-text-strong);text-decoration:none;">Pixel Haven</a> · Apache-2.0 Open Source</div>
+      <div class="ph-footer-brand">
+        <a class="ph-footer-link" href="https://pixelhaven.mv/" target="_blank" rel="noopener noreferrer">
+          <img src="/pixel-haven-logo.svg" alt="" width="22" height="22">
+          <span><strong>QryBase</strong> by <strong>Pixel Haven</strong></span>
+        </a>
+        <span class="ph-footer-sep" aria-hidden="true">·</span>
+        <span>Apache-2.0 Open Source</span>
+      </div>
       <div class="footer-links">
         <a href="index.html">Home</a>
         <a href="pricing.html">Pricing</a>
