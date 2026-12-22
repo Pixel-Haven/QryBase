@@ -1,8 +1,8 @@
 {
   "version": "0.2.2",
-  "build_number": 13,
-  "commit": "e947536",
-  "built_at": "2026-12-22T08:02:10Z",
+  "build_number": 14,
+  "commit": "8908e3b",
+  "built_at": "2026-12-22T08:42:39Z",
   "release_notes": "QryBase v0.2.2: Organizations, nested org teams, incoming invitations, multi-scope zero-knowledge E2EE sync, Apple-notarized macOS app, and unified native workbench UI.",
   "checksums_url": "downloads/SHA256SUMS.txt",
   "artifacts": [
@@ -35,9 +35,9 @@
       "arch": "arm64",
       "kind": "desktop",
       "label": "macOS 14+ Apple Silicon Installer (.dmg)",
-      "size_bytes": 11806116,
-      "size_human": "11.3 MB",
-      "sha256": "437b0988895af8203bae4acea5f00147290100f70d8a097e883bbb947504ed42"
+      "size_bytes": 11971345,
+      "size_human": "11.4 MB",
+      "sha256": "f68e72016f4639aa872ab8a403b556473716affc7418c322e313b57e507e1b9a"
     },
     {
       "filename": "QryBase-0.2.2-macos-arm64.zip",
@@ -46,9 +46,9 @@
       "arch": "arm64",
       "kind": "desktop",
       "label": "macOS 14+ Apple Silicon App Archive (.zip)",
-      "size_bytes": 10531856,
-      "size_human": "10.0 MB",
-      "sha256": "25caa8555112eb75c194380f4ac0f30cc8e88c151643c1bf7838e42c830a4e92"
+      "size_bytes": 10656189,
+      "size_human": "10.2 MB",
+      "sha256": "c41faca97cd387ffacc8fa80ac661111b52ddebc7b7ebcd24575943e5c72eda5"
     },
     {
       "filename": "QryBase-0.2.2-windows-x86_64.zip",
@@ -90,9 +90,9 @@
       "arch": "arm64",
       "kind": "cli",
       "label": "macOS Apple Silicon CLI & MCP Server (.tar.gz)",
-      "size_bytes": 3895286,
+      "size_bytes": 3895271,
       "size_human": "3.7 MB",
-      "sha256": "dd5b2d14841ff76251e8fc9953dc9d61bbc4e8bc9bda70f732ca6498363aee2d"
+      "sha256": "ee6fe740a2fd21ba71a21e25f6c94b7ec4583bf05a2696562021d1ea4937e89b"
     },
     {
       "filename": "qrybase-cli-0.2.2-windows-x86_64.zip",
