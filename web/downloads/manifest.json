@@ -1,9 +1,9 @@
 {
   "version": "0.2.2",
-  "build_number": 14,
-  "commit": "8908e3b",
-  "built_at": "2026-12-22T08:42:39Z",
-  "release_notes": "QryBase v0.2.2: Organizations, nested org teams, incoming invitations, multi-scope zero-knowledge E2EE sync, Apple-notarized macOS app, and unified native workbench UI.",
+  "build_number": 15,
+  "commit": "9ada581",
+  "built_at": "2026-12-22T12:18:00Z",
+  "release_notes": "QryBase v0.2.2 (build 15): hardened macOS OTA Install & Relaunch (detached ditto swap with codesign verification, atomic rollback, LaunchServices refresh, relaunch retries, and force-quit watchdog), plus Organizations, nested org teams, multi-scope E2EE sync, and unified native UI.",
   "checksums_url": "downloads/SHA256SUMS.txt",
   "artifacts": [
     {
@@ -35,9 +35,9 @@
       "arch": "arm64",
       "kind": "desktop",
       "label": "macOS 14+ Apple Silicon Installer (.dmg)",
-      "size_bytes": 11971345,
+      "size_bytes": 11973913,
       "size_human": "11.4 MB",
-      "sha256": "f68e72016f4639aa872ab8a403b556473716affc7418c322e313b57e507e1b9a"
+      "sha256": "71699432c5ee2e8c1e2d7b6005fc32a46476bc7b0dd50c43a88e033ce81d1dff"
     },
     {
       "filename": "QryBase-0.2.2-macos-arm64.zip",
@@ -46,9 +46,9 @@
       "arch": "arm64",
       "kind": "desktop",
       "label": "macOS 14+ Apple Silicon App Archive (.zip)",
-      "size_bytes": 10656189,
+      "size_bytes": 10658479,
       "size_human": "10.2 MB",
-      "sha256": "c41faca97cd387ffacc8fa80ac661111b52ddebc7b7ebcd24575943e5c72eda5"
+      "sha256": "beb1c424b76a863e47c834c3164ccc52355a74361d199732d54622898286be19"
     },
     {
       "filename": "QryBase-0.2.2-windows-x86_64.zip",
@@ -90,9 +90,9 @@
       "arch": "arm64",
       "kind": "cli",
       "label": "macOS Apple Silicon CLI & MCP Server (.tar.gz)",
-      "size_bytes": 3895271,
+      "size_bytes": 3895280,
       "size_human": "3.7 MB",
-      "sha256": "ee6fe740a2fd21ba71a21e25f6c94b7ec4583bf05a2696562021d1ea4937e89b"
+      "sha256": "e1402c5781e2649807c2a74c1ef99c09c675a73a53e123ac57e40513e67e15eb"
     },
     {
       "filename": "qrybase-cli-0.2.2-windows-x86_64.zip",
