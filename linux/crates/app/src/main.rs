@@ -293,6 +293,54 @@ fn build_workspace_window(app: &adw::Application, open_dialogs: Rc<Cell<u32>>) {
     sidebar_footer.append(&sidebar_count_lbl);
     sidebar.append(&sidebar_footer);
 
+    // Pinned Bottom Team/Org/Vault Switcher + Always-Displayed User / Sign In / Sign Up Card
+    let sidebar_account_wrap = GtkBox::new(Orientation::Vertical, 6);
+    sidebar_account_wrap.add_css_class("qb-sidebar-account-wrap");
+
+    let sidebar_vault_btn = Button::with_label("● Personal Vault  ▾");
+    sidebar_vault_btn.add_css_class("qb-sidebar-vault-btn");
+    sidebar_vault_btn.set_tooltip_text(Some("Switch Personal, Organization or Team E2EE Vault"));
+    sidebar_account_wrap.append(&sidebar_vault_btn);
+
+    let sidebar_user_card = GtkBox::new(Orientation::Vertical, 7);
+    sidebar_user_card.add_css_class("qb-sidebar-user-card");
+
+    let sidebar_user_row = GtkBox::new(Orientation::Horizontal, 8);
+    let sidebar_user_avatar = Label::new(Some("QB"));
+    sidebar_user_avatar.add_css_class("qb-sidebar-avatar");
+    let sidebar_user_meta = GtkBox::new(Orientation::Vertical, 1);
+    sidebar_user_meta.set_hexpand(true);
+    let sidebar_user_title = Label::new(Some("Not signed in"));
+    sidebar_user_title.add_css_class("qb-sidebar-user-title");
+    sidebar_user_title.set_xalign(0.0);
+    sidebar_user_title.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+    let sidebar_user_sub = Label::new(Some("E2EE Cloud Sync · Sign in"));
+    sidebar_user_sub.add_css_class("qb-sidebar-user-sub");
+    sidebar_user_sub.set_xalign(0.0);
+    sidebar_user_sub.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+    sidebar_user_meta.append(&sidebar_user_title);
+    sidebar_user_meta.append(&sidebar_user_sub);
+    sidebar_user_row.append(&sidebar_user_avatar);
+    sidebar_user_row.append(&sidebar_user_meta);
+
+    let sidebar_user_btn = Button::new();
+    sidebar_user_btn.add_css_class("qb-sidebar-user-btn");
+    sidebar_user_btn.set_child(Some(&sidebar_user_row));
+    sidebar_user_card.append(&sidebar_user_btn);
+
+    let sidebar_auth_row = GtkBox::new(Orientation::Horizontal, 6);
+    sidebar_auth_row.set_homogeneous(true);
+    let sidebar_signin_btn = Button::with_label("Sign In");
+    sidebar_signin_btn.add_css_class("qb-btn-primary");
+    let sidebar_signup_btn = Button::with_label("Sign Up");
+    sidebar_signup_btn.add_css_class("qb-btn-neutral");
+    sidebar_auth_row.append(&sidebar_signin_btn);
+    sidebar_auth_row.append(&sidebar_signup_btn);
+    sidebar_user_card.append(&sidebar_auth_row);
+
+    sidebar_account_wrap.append(&sidebar_user_card);
+    sidebar.append(&sidebar_account_wrap);
+
     // Center Canvas: Rounded Pill Tab Bar + SQL Editor (with Line Gutter & Action Bar) + Results
     let center_box = GtkBox::new(Orientation::Vertical, 0);
     center_box.add_css_class("qb-canvas");
@@ -1366,6 +1414,83 @@ fn build_workspace_window(app: &adw::Application, open_dialogs: Rc<Cell<u32>>) {
     ));
     let saved_token: Rc<RefCell<String>> = Rc::new(RefCell::new(init_token));
     let saved_summary: Rc<RefCell<String>> = Rc::new(RefCell::new(init_summary));
+    let refresh_sidebar_account: Rc<dyn Fn()> = {
+        let saved_origin = Rc::clone(&saved_origin);
+        let saved_token = Rc::clone(&saved_token);
+        let saved_summary = Rc::clone(&saved_summary);
+        let sidebar_vault_btn = sidebar_vault_btn.clone();
+        let sidebar_user_avatar = sidebar_user_avatar.clone();
+        let sidebar_user_title = sidebar_user_title.clone();
+        let sidebar_user_sub = sidebar_user_sub.clone();
+        let sidebar_auth_row = sidebar_auth_row.clone();
+        Rc::new(move || {
+            let tok = saved_token.borrow();
+            let sum = saved_summary.borrow();
+            let orig = saved_origin.borrow();
+            let signed_in = !tok.trim().is_empty() || sum.starts_with("Signed in as ");
+            if signed_in {
+                let email = sum
+                    .lines()
+                    .next()
+                    .and_then(|l| l.strip_prefix("Signed in as "))
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("Cloud Account");
+                let initials: String = email
+                    .chars()
+                    .filter(|c| c.is_ascii_alphanumeric())
+                    .take(2)
+                    .collect::<String>()
+                    .to_ascii_uppercase();
+                sidebar_user_avatar.set_text(if initials.is_empty() { "QB" } else { &initials });
+                sidebar_user_title.set_text(email);
+                let host = orig
+                    .trim_start_matches("https://")
+                    .trim_start_matches("http://");
+                sidebar_user_sub.set_text(&format!("E2EE Sync · {host}"));
+                sidebar_vault_btn.set_label("● Personal + Org Vaults  ▾");
+                sidebar_auth_row.set_visible(false);
+            } else {
+                sidebar_user_avatar.set_text("QB");
+                sidebar_user_title.set_text("Not signed in");
+                sidebar_user_sub.set_text("E2EE Cloud Sync · Sign in");
+                sidebar_vault_btn.set_label("● Personal Vault  ▾");
+                sidebar_auth_row.set_visible(true);
+            }
+        })
+    };
+    refresh_sidebar_account();
+    {
+        let vaults_btn = vaults_btn.clone();
+        sidebar_vault_btn.connect_clicked(move |_| vaults_btn.emit_clicked());
+    }
+    {
+        let vaults_btn = vaults_btn.clone();
+        sidebar_user_btn.connect_clicked(move |_| vaults_btn.emit_clicked());
+    }
+    {
+        let vaults_btn = vaults_btn.clone();
+        sidebar_signin_btn.connect_clicked(move |_| vaults_btn.emit_clicked());
+    }
+    {
+        let saved_origin = Rc::clone(&saved_origin);
+        let vaults_btn = vaults_btn.clone();
+        sidebar_signup_btn.connect_clicked(move |_| {
+            let orig = saved_origin.borrow().clone();
+            let portal_url = if orig.contains("api.qrybase.dev") {
+                "https://account.qrybase.dev".to_owned()
+            } else {
+                orig
+            };
+            if std::process::Command::new("xdg-open")
+                .arg(&portal_url)
+                .spawn()
+                .is_err()
+            {
+                vaults_btn.emit_clicked();
+            }
+        });
+    }
     if !saved_summary.borrow().is_empty()
         && let Some(first_line) = saved_summary.borrow().lines().next()
     {
@@ -1378,6 +1503,7 @@ fn build_workspace_window(app: &adw::Application, open_dialogs: Rc<Cell<u32>>) {
         let saved_origin = Rc::clone(&saved_origin);
         let saved_token = Rc::clone(&saved_token);
         let saved_summary = Rc::clone(&saved_summary);
+        let refresh_sidebar_account = Rc::clone(&refresh_sidebar_account);
         vaults_btn.connect_clicked(move |_| {
             let dialog = adw::AlertDialog::new(
                 Some("Organizations, Teams & E2EE Sync"),
@@ -1448,6 +1574,7 @@ fn build_workspace_window(app: &adw::Application, open_dialogs: Rc<Cell<u32>>) {
                 let footer_status_c = footer_status_c.clone();
                 let saved_token = Rc::clone(&saved_token);
                 let saved_summary = Rc::clone(&saved_summary);
+                let refresh_sidebar_account = Rc::clone(&refresh_sidebar_account);
                 sign_out_btn.connect_clicked(move |btn| {
                     clear_linux_cloud_state();
                     saved_token.borrow_mut().clear();
@@ -1459,6 +1586,7 @@ fn build_workspace_window(app: &adw::Application, open_dialogs: Rc<Cell<u32>>) {
                         "Signed out. Paste a token from account.qrybase.dev to reconnect.",
                     );
                     footer_status_c.set_text("Signed out of cloud sync");
+                    refresh_sidebar_account();
                 });
             }
 
@@ -1472,6 +1600,7 @@ fn build_workspace_window(app: &adw::Application, open_dialogs: Rc<Cell<u32>>) {
                 let saved_origin = Rc::clone(&saved_origin);
                 let saved_token = Rc::clone(&saved_token);
                 let saved_summary = Rc::clone(&saved_summary);
+                let refresh_sidebar_account = Rc::clone(&refresh_sidebar_account);
                 move |action: String, name: String, slug: String| {
                     let origin_str = origin_entry.text().to_string();
                     let token_str = token_entry.text().to_string();
@@ -1571,6 +1700,7 @@ fn build_workspace_window(app: &adw::Application, open_dialogs: Rc<Cell<u32>>) {
                     let load_btn = load_btn.clone();
                     let sign_out_btn = sign_out_btn.clone();
                     let saved_summary = Rc::clone(&saved_summary);
+                    let refresh_sidebar_account = Rc::clone(&refresh_sidebar_account);
                     gtk4::glib::timeout_add_local(
                         std::time::Duration::from_millis(100),
                         move || match rx.try_recv() {
@@ -1581,6 +1711,7 @@ fn build_workspace_window(app: &adw::Application, open_dialogs: Rc<Cell<u32>>) {
                                     save_linux_cloud_state(&origin_for_save, &msg, &token_for_save);
                                     load_btn.set_label("Refresh Vaults");
                                     sign_out_btn.set_visible(true);
+                                    refresh_sidebar_account();
                                     if let Some(first) = msg.lines().next() {
                                         footer_status_c.set_text(first);
                                     }

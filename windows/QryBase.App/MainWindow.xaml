@@ -90,6 +90,7 @@
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="*" />
                     <RowDefinition Height="28" />
+                    <RowDefinition Height="Auto" />
                 </Grid.RowDefinitions>
 
                 <StackPanel Grid.Row="0" Orientation="Horizontal" Spacing="4" Margin="8,8,8,6">
@@ -114,6 +115,62 @@
                     <TextBlock Text="+" FontSize="12" Foreground="{StaticResource QbDarkMutedBrush}" VerticalAlignment="Center" />
                     <TextBlock x:Name="SidebarTableCount" Text="2 tables" FontFamily="Cascadia Mono, Consolas" FontSize="10.5" Foreground="{StaticResource QbDarkMutedBrush}" HorizontalAlignment="Right" VerticalAlignment="Center" />
                 </Grid>
+
+                <!-- Pinned Bottom Team/Org/Vault Switcher + Always-Displayed User / Sign In / Sign Up Card -->
+                <Border Grid.Row="5" Background="{StaticResource QbDarkToolbarBrush}" BorderBrush="{StaticResource QbDarkBorderBrush}" BorderThickness="0,1,0,0" Padding="8">
+                    <StackPanel Spacing="6">
+                        <Button x:Name="SidebarVaultButton"
+                                Click="OnOpenVaultsClick"
+                                HorizontalAlignment="Stretch"
+                                HorizontalContentAlignment="Stretch"
+                                Padding="8,5"
+                                CornerRadius="7"
+                                Background="{StaticResource QbDarkCanvasBrush}"
+                                BorderBrush="{StaticResource QbDarkBorderBrush}"
+                                BorderThickness="1"
+                                ToolTipService.ToolTip="Switch Personal, Organization or Team E2EE Vault">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <Border Grid.Column="0" Width="6" Height="6" CornerRadius="3" Background="{StaticResource QbBrandEmeraldBrush}" VerticalAlignment="Center" Margin="0,0,7,0" />
+                                <TextBlock x:Name="SidebarVaultLabel" Grid.Column="1" Text="Personal Vault" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource QbDarkTextStrongBrush}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                                <TextBlock Grid.Column="2" Text="▾" FontSize="10" Foreground="{StaticResource QbDarkMutedBrush}" VerticalAlignment="Center" Margin="4,0,0,0" />
+                            </Grid>
+                        </Button>
+
+                        <Border CornerRadius="8" Padding="8" Background="{StaticResource QbDarkCanvasBrush}" BorderBrush="{StaticResource QbDarkBorderBrush}" BorderThickness="1">
+                            <StackPanel Spacing="7">
+                                <Button Click="OnOpenVaultsClick" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Padding="0" Background="{StaticResource QbTransparentBrush}" BorderThickness="0">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <Border Grid.Column="0" Width="26" Height="26" CornerRadius="13" Background="{StaticResource QbDarkHoverBrush}" BorderBrush="{StaticResource QbDarkBorderBrush}" BorderThickness="1" Margin="0,0,8,0">
+                                            <TextBlock x:Name="SidebarUserAvatar" Text="QB" FontSize="10" FontWeight="Bold" Foreground="{StaticResource QbBrandEmeraldBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                        </Border>
+                                        <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="1">
+                                            <TextBlock x:Name="SidebarUserTitle" Text="Not signed in" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource QbDarkTextStrongBrush}" TextTrimming="CharacterEllipsis" />
+                                            <TextBlock x:Name="SidebarUserSubtitle" Text="E2EE Cloud Sync · Sign in" FontSize="10" Foreground="{StaticResource QbDarkMutedBrush}" TextTrimming="CharacterEllipsis" />
+                                        </StackPanel>
+                                    </Grid>
+                                </Button>
+
+                                <Grid x:Name="SidebarAuthActions" ColumnSpacing="6">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <Button Grid.Column="0" Content="Sign In" Click="OnOpenVaultsClick" HorizontalAlignment="Stretch" Padding="6,4" FontSize="11" FontWeight="Bold" CornerRadius="6" Background="{StaticResource QbBrandEmeraldBrush}" BorderBrush="{StaticResource QbBrandEmeraldBrush}" Foreground="{StaticResource QbPrimaryTextBrush}" />
+                                    <Button Grid.Column="1" Content="Sign Up" Click="OnSidebarSignUpClick" HorizontalAlignment="Stretch" Padding="6,4" FontSize="11" FontWeight="SemiBold" CornerRadius="6" Background="{StaticResource QbDarkPanelBrush}" BorderBrush="{StaticResource QbDarkBorderBrush}" Foreground="{StaticResource QbDarkTextStrongBrush}" />
+                                </Grid>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+                </Border>
             </Grid>
 
             <!-- Center Canvas: 34px Rounded Pill Tab Bar + SQL Editor (Line Gutter & Action Bar) + Results -->

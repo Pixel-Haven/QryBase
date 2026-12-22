@@ -58,6 +58,7 @@ public sealed partial class MainWindow : Window
     {
         LoadPersistedCloudSession();
         InitializeComponent();
+        RefreshSidebarAccountFooter();
         if (!string.IsNullOrEmpty(_cachedAccountEmail))
         {
             FooterStatus.Text = $"Signed in as {_cachedAccountEmail}";
@@ -113,6 +114,7 @@ public sealed partial class MainWindow : Window
         _syncBearerToken = token;
         _cachedAccountEmail = email;
         _cachedVaultSummary = summary;
+        RefreshSidebarAccountFooter();
         try
         {
             var cache = new CloudUiCache(origin, email, summary);
@@ -144,6 +146,48 @@ public sealed partial class MainWindow : Window
         _syncBearerToken = "";
         _cachedAccountEmail = "";
         _cachedVaultSummary = "";
+        RefreshSidebarAccountFooter();
+    }
+
+    private void RefreshSidebarAccountFooter()
+    {
+        if (SidebarUserTitle is null) return;
+        var signedIn = !string.IsNullOrWhiteSpace(_cachedAccountEmail) || !string.IsNullOrWhiteSpace(_syncBearerToken);
+        if (signedIn)
+        {
+            var email = string.IsNullOrWhiteSpace(_cachedAccountEmail) ? "Cloud Account" : _cachedAccountEmail.Trim();
+            SidebarUserTitle.Text = email;
+            var host = Uri.TryCreate(_syncOrigin, UriKind.Absolute, out var uri) ? uri.Host : _syncOrigin;
+            SidebarUserSubtitle.Text = $"E2EE Sync · {host}";
+            SidebarUserAvatar.Text = email.Length >= 2 ? email[..2].ToUpperInvariant() : "QB";
+            SidebarVaultLabel.Text = string.IsNullOrWhiteSpace(_cachedVaultSummary) ? "Personal & Org Vaults" : "Personal + Org Vaults";
+            SidebarAuthActions.Visibility = Visibility.Collapsed;
+        }
+        else
+        {
+            SidebarUserTitle.Text = "Not signed in";
+            SidebarUserSubtitle.Text = "E2EE Cloud Sync · Sign in";
+            SidebarUserAvatar.Text = "QB";
+            SidebarVaultLabel.Text = "Personal Vault";
+            SidebarAuthActions.Visibility = Visibility.Visible;
+        }
+    }
+
+    private async void OnSidebarSignUpClick(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var portalOrigin = _syncOrigin.Contains("api.qrybase.dev", StringComparison.OrdinalIgnoreCase)
+                ? "https://account.qrybase.dev"
+                : _syncOrigin.TrimEnd('/');
+            if (Uri.TryCreate(portalOrigin, UriKind.Absolute, out var uri))
+            {
+                await Windows.System.Launcher.LaunchUriAsync(uri);
+                return;
+            }
+        }
+        catch { }
+        OnOpenVaultsClick(sender, e);
     }
 
     private async void OnRootGridLoaded(object sender, RoutedEventArgs e)

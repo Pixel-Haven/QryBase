@@ -127,29 +127,10 @@ struct WelcomeView: View {
 
                 HStack(spacing: 6) {
                     Button {
-                        state.showSelfHostModal = true
-                    } label: {
-                        HStack(spacing: 4) {
-                            Text(state.accountEmail ?? "Account")
-                                .lineLimit(1)
-                            if !state.cloudIncomingInvitations.isEmpty {
-                                Text("\(state.cloudIncomingInvitations.count)")
-                                    .font(.system(size: 9.5, weight: .bold))
-                                    .foregroundStyle(.black)
-                                    .padding(.horizontal, 4)
-                                    .padding(.vertical, 1)
-                                    .background(QryBasePalette.brandEmerald)
-                                    .clipShape(Capsule())
-                            }
-                        }
-                    }
-                    .buttonStyle(NeutralOutlineButtonStyle(theme: t))
-                    Button("Orgs & Sync") { state.showSelfHostModal = true }
-                        .buttonStyle(NeutralOutlineButtonStyle(theme: t))
-                    Button {
                         state.showAiSettingsModal = true
                     } label: {
-                        Image(systemName: "sparkles")
+                        Label("AI Settings", systemImage: "sparkles")
+                            .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(NeutralOutlineButtonStyle(theme: t))
                     .help("AI Assistant Settings (OpenAI, Gemini, Claude, Ollama)")
@@ -186,9 +167,9 @@ struct WelcomeView: View {
                     .help("Toggle Dark / Light Theme")
                 }
 
-                Spacer()
+                Spacer(minLength: 8)
 
-                VStack(spacing: 7) {
+                VStack(spacing: 6) {
                     Button {
                         state.showImportModal = true
                     } label: {
@@ -198,21 +179,23 @@ struct WelcomeView: View {
                     .buttonStyle(NeutralOutlineButtonStyle(theme: t))
                     .help("Import from TablePlus, Redpanda, Lenses.io, Kafka .properties, or URL")
 
-                    Button {
-                        performBackupDatabase()
-                    } label: {
-                        Label("Backup Database", systemImage: "externaldrive.badge.plus")
-                            .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(NeutralOutlineButtonStyle(theme: t))
+                    HStack(spacing: 6) {
+                        Button {
+                            performBackupDatabase()
+                        } label: {
+                            Label("Backup", systemImage: "externaldrive.badge.plus")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(NeutralOutlineButtonStyle(theme: t))
 
-                    Button {
-                        performRestoreDatabase()
-                    } label: {
-                        Label("Restore Database", systemImage: "clock.arrow.circlepath")
-                            .frame(maxWidth: .infinity)
+                        Button {
+                            performRestoreDatabase()
+                        } label: {
+                            Label("Restore", systemImage: "clock.arrow.circlepath")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(NeutralOutlineButtonStyle(theme: t))
                     }
-                    .buttonStyle(NeutralOutlineButtonStyle(theme: t))
 
                     Button {
                         state.editingConnection = nil
@@ -223,9 +206,14 @@ struct WelcomeView: View {
                     }
                     .buttonStyle(NeutralOutlineButtonStyle(theme: t))
                 }
+
+                Divider().overlay(t.border).padding(.vertical, 2)
+
+                // Always-displayed bottom Team/Org Switcher + User / Sign In / Sign Up Panel
+                QryBaseSidebarAccountFooter(state: state)
             }
-            .padding(20)
-            .frame(width: 256)
+            .padding(16)
+            .frame(width: 262)
             .frame(maxHeight: .infinity)
             .background(t.canvas)
 
@@ -719,6 +707,226 @@ struct NeutralOutlineButtonStyle: ButtonStyle {
                     .stroke(theme.border, lineWidth: 1)
             )
             .cornerRadius(6)
+    }
+}
+
+/// Shared bottom-of-sidebar Team/Org Vault Switcher + Always-Displayed User / Sign In / Sign Up card.
+/// Keeps QryBase and TermBase 100% consistent across Welcome & active Workspace views.
+struct QryBaseSidebarAccountFooter: View {
+    @ObservedObject var state: QryBaseAppState
+
+    private var t: QryBaseTheme { state.theme }
+
+    private var activeVaultLabel: String {
+        if state.selectedVaultFilter == "all" { return "All Vaults" }
+        return state.syncVaultDisplayLabel(for: state.selectedVaultFilter)
+    }
+
+    private var activeVaultIcon: String {
+        if state.selectedVaultFilter == "all" { return "square.stack.3d.up" }
+        if state.selectedVaultFilter.hasPrefix("org:") { return "building.2" }
+        if state.selectedVaultFilter.hasPrefix("team:") { return "person.3" }
+        return "lock.shield"
+    }
+
+    private func initials(for email: String) -> String {
+        let parts = email.split(whereSeparator: { $0 == "@" || $0 == "." || $0 == " " }).prefix(2)
+        let str = parts.compactMap { $0.first.map(String.init) }.joined().uppercased()
+        return str.isEmpty ? "QB" : str
+    }
+
+    var body: some View {
+        VStack(spacing: 7) {
+            // 1. Organization / Team / Vault Switcher
+            Menu {
+                Button {
+                    state.selectedVaultFilter = "all"
+                } label: {
+                    Label(state.selectedVaultFilter == "all" ? "✓ All Vaults" : "All Vaults", systemImage: "square.stack.3d.up")
+                }
+                Button {
+                    state.selectedVaultFilter = "personal"
+                } label: {
+                    Label(state.selectedVaultFilter == "personal" ? "✓ Personal Vault" : "Personal Vault", systemImage: "person.crop.circle")
+                }
+                if !state.cloudOrganizations.isEmpty {
+                    Divider()
+                    Section("Organizations") {
+                        ForEach(state.cloudOrganizations) { org in
+                            let scope = org.sync_scope
+                            Button {
+                                state.selectedVaultFilter = scope
+                            } label: {
+                                Label(state.selectedVaultFilter == scope ? "✓ \(org.name) (\(org.role))" : "\(org.name) (\(org.role))", systemImage: "building.2")
+                            }
+                        }
+                    }
+                }
+                if !state.cloudTeams.isEmpty {
+                    Divider()
+                    Section("Teams") {
+                        ForEach(state.cloudTeams) { team in
+                            let scope = team.syncScope
+                            Button {
+                                state.selectedVaultFilter = scope
+                            } label: {
+                                Label(state.selectedVaultFilter == scope ? "✓ \(team.name)" : team.name, systemImage: "person.3")
+                            }
+                        }
+                    }
+                }
+                Divider()
+                Button {
+                    state.showSelfHostModal = true
+                } label: {
+                    Label(state.cloudSignedIn ? "Manage Orgs & Teams…" : "Sign In for Team Vaults…", systemImage: "slider.horizontal.3")
+                }
+            } label: {
+                HStack(spacing: 8) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 5, style: .continuous)
+                            .fill(QryBasePalette.brandEmerald.opacity(0.14))
+                            .frame(width: 22, height: 22)
+                        Image(systemName: activeVaultIcon)
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(QryBasePalette.brandEmerald)
+                    }
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(activeVaultLabel)
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(t.text)
+                            .lineLimit(1)
+                        Text(state.cloudOrganizations.isEmpty ? "Vault Scope" : "\(state.cloudOrganizations.count) org · \(state.cloudTeams.count) team")
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(t.muted)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 4)
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(t.muted)
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6)
+                .background(t.panel)
+                .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).stroke(t.border, lineWidth: 1))
+                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .help("Switch Personal, Organization, or Team Vault")
+
+            // 2. Always-Displayed User / Sign In / Sign Up Account Card
+            if state.cloudSignedIn {
+                let email = state.accountEmail ?? "Signed In"
+                Menu {
+                    Button("Account, Orgs & Sync…") { state.showSelfHostModal = true }
+                    Button("Sync All Vaults Now") { Task { await state.syncAllVaultsAsync() } }
+                    Button("Open Web Account Portal ↗") {
+                        let urlStr = state.isSelfHosted ? "\(state.cloudOrigin)/portal.html" : "https://account.qrybase.dev"
+                        if let u = URL(string: urlStr) { NSWorkspace.shared.open(u) }
+                    }
+                    Divider()
+                    Button("Sign Out", role: .destructive) { state.signOutCloud() }
+                } label: {
+                    HStack(spacing: 8) {
+                        ZStack {
+                            Circle()
+                                .fill(QryBasePalette.brandEmerald.opacity(0.20))
+                                .frame(width: 26, height: 26)
+                            Text(initials(for: email))
+                                .font(.system(size: 10.5, weight: .bold))
+                                .foregroundStyle(QryBasePalette.brandEmerald)
+                        }
+                        VStack(alignment: .leading, spacing: 1) {
+                            HStack(spacing: 4) {
+                                Text(email)
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(t.text)
+                                    .lineLimit(1)
+                                if !state.cloudIncomingInvitations.isEmpty {
+                                    Text("\(state.cloudIncomingInvitations.count)")
+                                        .font(.system(size: 9, weight: .bold))
+                                        .foregroundStyle(.black)
+                                        .padding(.horizontal, 4)
+                                        .padding(.vertical, 0.5)
+                                        .background(QryBasePalette.brandEmerald)
+                                        .clipShape(Capsule())
+                                }
+                            }
+                            Text(state.isSelfHosted ? state.cloudOrigin : "QryBase Cloud · E2EE")
+                                .font(.system(size: 9.5, design: .monospaced))
+                                .foregroundStyle(QryBasePalette.brandEmerald)
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: 2)
+                        Image(systemName: "ellipsis")
+                            .font(.system(size: 11))
+                            .foregroundStyle(t.muted)
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 6)
+                    .background(t.panel)
+                    .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).stroke(t.border, lineWidth: 1))
+                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+            } else {
+                VStack(alignment: .leading, spacing: 7) {
+                    HStack(spacing: 7) {
+                        ZStack {
+                            Circle()
+                                .fill(t.toolbar)
+                                .frame(width: 24, height: 24)
+                            Image(systemName: "person")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(t.muted)
+                        }
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("Not signed in")
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundStyle(t.text)
+                            Text("Local Mode")
+                                .font(.system(size: 9.5, design: .monospaced))
+                                .foregroundStyle(t.muted)
+                        }
+                        Spacer()
+                    }
+                    HStack(spacing: 6) {
+                        Button {
+                            state.showSelfHostModal = true
+                        } label: {
+                            Text("Sign In")
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundStyle(Color(hex: 0x0D0D0D))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 5)
+                                .background(QryBasePalette.brandEmerald)
+                                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            let urlStr = state.isSelfHosted ? "\(state.cloudOrigin)/portal.html" : "https://account.qrybase.dev/?mode=register"
+                            if let u = URL(string: urlStr) {
+                                NSWorkspace.shared.open(u)
+                            } else {
+                                state.showSelfHostModal = true
+                            }
+                        } label: {
+                            Text("Sign Up")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(NeutralOutlineButtonStyle(theme: t))
+                    }
+                }
+                .padding(8)
+                .background(t.panel)
+                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(t.border, lineWidth: 1))
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }
+        }
     }
 }
 

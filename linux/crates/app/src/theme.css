@@ -200,6 +200,62 @@ window,
   font-size: 10.5px;
 }
 
+.qb-sidebar-account-wrap {
+  background-color: #1D1D1D;
+  border-top: 1px solid #333333;
+  padding: 8px;
+}
+
+.qb-sidebar-vault-btn {
+  background-color: #1E1E1E;
+  color: #F5F5F5;
+  border: 1px solid #333333;
+  border-radius: 7px;
+  padding: 5px 8px;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.qb-sidebar-vault-btn:hover {
+  background-color: #2A2A2A;
+  border-color: #444444;
+}
+
+.qb-sidebar-user-card {
+  background-color: #1E1E1E;
+  border: 1px solid #333333;
+  border-radius: 8px;
+  padding: 8px;
+}
+
+.qb-sidebar-user-btn {
+  background-color: transparent;
+  border: 0;
+  padding: 0;
+}
+
+.qb-sidebar-avatar {
+  background-color: #2A2A2A;
+  color: #22C55E;
+  border: 1px solid #333333;
+  border-radius: 999px;
+  min-width: 26px;
+  min-height: 26px;
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.qb-sidebar-user-title {
+  color: #F5F5F5;
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.qb-sidebar-user-sub {
+  color: #8E8E8E;
+  font-size: 10px;
+}
+
 .qb-field-label {
   color: #8E8E8E;
   font-family: monospace;

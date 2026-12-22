@@ -41,6 +41,7 @@ var PublicClients = []string{
 	"qrybase-ios",
 	"qrybase-linux",
 	"qrybase-windows",
+	"qrybase-desktop",
 	"qrybase-cli",
 	"qrybase-portal",
 }
@@ -592,7 +593,7 @@ func isAllowedRedirectURI(clientID, raw, accountOrigin string, allowDevAuth bool
 			return (host == "127.0.0.1" || host == "::1" || host == "localhost") && isAllowedPortalPath(u.Path)
 		}
 		return false
-	case "qrybase-macos", "qrybase-ios", "qrybase-linux", "qrybase-windows":
+	case "qrybase-macos", "qrybase-ios", "qrybase-linux", "qrybase-windows", "qrybase-desktop":
 		if u.Scheme == "dev.qrybase" {
 			return u.Host == "" && u.Opaque == "" && (u.Path == "/oauth/callback" || u.Path == "/callback")
 		}

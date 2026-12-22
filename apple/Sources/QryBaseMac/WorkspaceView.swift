@@ -582,9 +582,16 @@ struct WorkspaceView: View {
                     .foregroundStyle(t.muted)
             }
             .padding(.horizontal, 10)
-            .frame(height: 28)
+            .frame(height: 26)
+
+            Rectangle().fill(t.border).frame(height: 1)
+
+            // Always-displayed bottom Team/Org Switcher + User / Sign In / Sign Up Panel
+            QryBaseSidebarAccountFooter(state: state)
+                .padding(8)
+                .background(t.rail.opacity(t.isDark ? 0.55 : 0.45))
         }
-        .frame(width: 220)
+        .frame(width: 224)
         .background(t.panel)
     }
 
