@@ -28,7 +28,7 @@ private func requestBiometricOrDeviceAuth(reason: String, completion: @escaping 
 
 struct SelfHostServerSheet: View {
     private enum CloudTab: String, CaseIterable, Identifiable {
-        case account = "Account & Sync"
+        case account = "Account"
         case organizations = "Organizations"
         case teams = "Teams"
         case invitations = "Invitations"
@@ -52,27 +52,289 @@ struct SelfHostServerSheet: View {
     @State private var inviteRole: String = "editor"
     @State private var feedback: String = ""
     @State private var isError: Bool = false
+    @State private var showSelfHostEditor: Bool = false
+    @State private var showTokenFallback: Bool = false
+    @State private var hoverGoogle: Bool = false
+    @State private var hoverEmail: Bool = false
 
     private var t: QryBaseTheme { state.theme }
 
+    private var serverDisplayHost: String {
+        URL(string: state.cloudOrigin)?.host ?? state.cloudOrigin
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Account, Organizations & Team E2EE Sync")
-                        .font(.system(size: 15, weight: .bold))
+        ZStack(alignment: .topTrailing) {
+            if state.cloudSignedIn {
+                signedInWorkspaceBody
+                    .padding(.horizontal, 22)
+                    .padding(.top, 20)
+                    .padding(.bottom, 18)
+            } else {
+                signedOutAuthBody
+                    .padding(.horizontal, 26)
+                    .padding(.top, 26)
+                    .padding(.bottom, 20)
+            }
+
+            QBModalCloseButton(theme: t) { state.showSelfHostModal = false }
+                .padding(14)
+        }
+        .frame(width: state.cloudSignedIn ? 610 : 430)
+        .background(t.panel)
+        .tint(QryBasePalette.brandEmerald)
+        .onAppear {
+            customOrigin = state.isSelfHosted ? state.cloudOrigin : ""
+            showSelfHostEditor = state.isSelfHosted
+            if state.cloudSignedIn {
+                Task { await state.refreshCloudWorkspaceAsync() }
+            }
+        }
+    }
+
+    // MARK: - 2026 Signed-Out Auth Hero (Matches TermBase 1:1)
+
+    @ViewBuilder
+    private var signedOutAuthBody: some View {
+        VStack(spacing: 16) {
+            VStack(spacing: 10) {
+                QryBaseAppMark(size: 48)
+                VStack(spacing: 4) {
+                    Text("Sign in to QryBase")
+                        .font(.system(size: 20, weight: .bold))
                         .foregroundStyle(t.text)
-                    Text(state.cloudSignedIn ? "Signed in as \(state.accountEmail ?? "") · \(state.cloudOrigin)" : "Server: \(state.cloudOrigin)")
-                        .font(.system(size: 11.5, design: .monospaced))
+                    Text("Sync encrypted database connections, saved queries, and team vaults across all your devices.")
+                        .font(.system(size: 12.5))
                         .foregroundStyle(t.muted)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 6)
                 }
-                Spacer()
-                if state.isSyncingCloud {
-                    ProgressView().controlSize(.small)
+            }
+            .padding(.top, 4)
+
+            if !feedback.isEmpty {
+                HStack(spacing: 8) {
+                    Image(systemName: isError ? "exclamationmark.circle.fill" : "checkmark.circle.fill")
+                        .font(.system(size: 12))
+                    Text(feedback)
+                        .font(.system(size: 12))
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                }
+                .foregroundStyle(isError ? Color(hex: 0xE5484D) : QryBasePalette.brandEmerald)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9)
+                .background((isError ? Color(hex: 0xE5484D) : QryBasePalette.brandEmerald).opacity(0.11))
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }
+
+            VStack(spacing: 10) {
+                Button {
+                    if let url = state.beginCloudOAuthSignIn(provider: "google") {
+                        NSWorkspace.shared.open(url)
+                        feedback = "Complete Google sign-in in your browser — QryBase will connect automatically."
+                        isError = false
+                    }
+                } label: {
+                    HStack(spacing: 10) {
+                        QBGoogleLogoMark(size: 16)
+                        Text("Continue with Google")
+                            .font(.system(size: 13.5, weight: .semibold))
+                    }
+                    .foregroundStyle(Color(white: 0.08))
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 40)
+                    .background(
+                        state.isDarkMode
+                            ? Color(white: hoverGoogle ? 1.0 : 0.95)
+                            : Color(white: hoverGoogle ? 0.97 : 1.0)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            .stroke(state.isDarkMode ? Color.clear : t.border, lineWidth: 1)
+                    )
+                    .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .focusEffectDisabled()
+                .onHover { hoverGoogle = $0 }
+
+                HStack(spacing: 10) {
+                    Rectangle().fill(t.border.opacity(0.8)).frame(height: 1)
+                    Text("or")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(t.muted)
+                    Rectangle().fill(t.border.opacity(0.8)).frame(height: 1)
+                }
+                .padding(.vertical, 2)
+
+                Button {
+                    if let url = state.beginCloudOAuthSignIn(provider: nil) {
+                        NSWorkspace.shared.open(url)
+                        feedback = "Complete sign-in in your browser — QryBase will connect automatically."
+                        isError = false
+                    }
+                } label: {
+                    HStack(spacing: 9) {
+                        Image(systemName: "envelope.fill")
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(QryBasePalette.brandEmerald)
+                        Text("Continue with Email or Passkey")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(t.text)
+                        Spacer(minLength: 4)
+                        Image(systemName: "arrow.right")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(t.muted)
+                    }
+                    .padding(.horizontal, 14)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 40)
+                    .background(hoverEmail ? t.hover : t.canvas)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            .stroke(hoverEmail ? t.muted.opacity(0.6) : t.border, lineWidth: 1)
+                    )
+                    .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .focusEffectDisabled()
+                .onHover { hoverEmail = $0 }
+
+                HStack(spacing: 5) {
+                    Text("New to QryBase?")
+                        .foregroundStyle(t.muted)
+                    Button {
+                        let urlStr = state.isSelfHosted ? "\(state.cloudOrigin)/portal.html" : "https://account.qrybase.dev/?mode=register"
+                        if let url = URL(string: urlStr) { NSWorkspace.shared.open(url) }
+                    } label: {
+                        Text("Create a free account")
+                            .fontWeight(.semibold)
+                            .foregroundStyle(QryBasePalette.brandEmerald)
+                    }
+                    .buttonStyle(.plain)
+                    .focusEffectDisabled()
+                }
+                .font(.system(size: 12))
+                .padding(.top, 2)
+            }
+
+            // Quiet Collapsible Self-Hosted Server Disclosure
+            selfHostDisclosureSection
+
+            // Quiet Optional Token Fallback (for headless / air-gapped environments)
+            VStack(spacing: 6) {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.15)) { showTokenFallback.toggle() }
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "key")
+                            .font(.system(size: 10.5))
+                        Text(showTokenFallback ? "Hide API token sign-in" : "Sign in with an API token instead")
+                        Spacer()
+                        Image(systemName: showTokenFallback ? "chevron.up" : "chevron.down")
+                            .font(.system(size: 9))
+                    }
+                    .font(.system(size: 11))
+                    .foregroundStyle(t.muted)
+                    .padding(.horizontal, 4)
+                }
+                .buttonStyle(.plain)
+                .focusEffectDisabled()
+
+                if showTokenFallback {
+                    HStack(spacing: 8) {
+                        QBTextInputField(placeholder: "Paste access token", text: $bearerTokenInput, icon: "key.fill", isSecure: true, mono: true, theme: t)
+                        Button("Connect") {
+                            let tok = bearerTokenInput
+                            Task {
+                                do {
+                                    try await state.signInCloudWithTokenAsync(tok)
+                                    bearerTokenInput = ""
+                                    feedback = state.lastSyncMessage
+                                    isError = false
+                                } catch {
+                                    feedback = error.localizedDescription
+                                    isError = true
+                                }
+                            }
+                        }
+                        .buttonStyle(QBPrimaryEmeraldButtonStyle())
+                        .disabled(bearerTokenInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || state.isSyncingCloud)
+                    }
                 }
             }
 
-            HStack(spacing: 6) {
+            HStack(spacing: 12) {
+                HStack(spacing: 4) {
+                    Image(systemName: "lock.fill")
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(QryBasePalette.brandEmerald)
+                    Text("End-to-end encrypted")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(t.muted)
+                }
+                Spacer()
+                Button {
+                    if let url = URL(string: "https://pixelhaven.mv/") { NSWorkspace.shared.open(url) }
+                } label: {
+                    HStack(spacing: 5) {
+                        PixelHavenLogoMark().frame(width: 12, height: 12)
+                        Text("Pixel Haven")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(t.muted)
+                    }
+                }
+                .buttonStyle(.plain)
+                .focusEffectDisabled()
+            }
+            .padding(.top, 2)
+        }
+    }
+
+    // MARK: - 2026 Signed-In Account, Organizations & Teams Workspace
+
+    @ViewBuilder
+    private var signedInWorkspaceBody: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 12) {
+                ZStack {
+                    Circle()
+                        .fill(QryBasePalette.brandEmerald.opacity(0.18))
+                        .overlay(Circle().stroke(QryBasePalette.brandEmerald.opacity(0.45), lineWidth: 1.5))
+                        .frame(width: 40, height: 40)
+                    Text(String((state.accountEmail ?? "QB").prefix(2)).uppercased())
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundStyle(QryBasePalette.brandEmerald)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 7) {
+                        Text(state.accountEmail ?? "QryBase Account")
+                            .font(.system(size: 15, weight: .bold))
+                            .foregroundStyle(t.text)
+                        HStack(spacing: 4) {
+                            Circle().fill(QryBasePalette.brandEmerald).frame(width: 6, height: 6)
+                            Text("Synced")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(QryBasePalette.brandEmerald)
+                        }
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(QryBasePalette.brandEmerald.opacity(0.14))
+                        .clipShape(Capsule())
+                    }
+                    Text("\(serverDisplayHost) · \(state.cloudOrganizations.count) org(s) · \(state.cloudTeams.count) team(s)")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(t.muted)
+                }
+                Spacer(minLength: 32)
+                if state.isSyncingCloud {
+                    ProgressView().controlSize(.small).padding(.trailing, 24)
+                }
+            }
+
+            HStack(spacing: 5) {
                 ForEach(CloudTab.allCases) { tab in
                     let selected = activeTab == tab
                     Button {
@@ -92,18 +354,21 @@ struct SelfHostServerSheet: View {
                             }
                         }
                         .foregroundStyle(selected ? t.text : t.muted)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(selected ? t.hover : Color.clear)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 6)
+                        .background(selected ? t.canvas : Color.clear)
                         .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).stroke(selected ? t.border : Color.clear, lineWidth: 1))
-                        .cornerRadius(7)
+                        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                     }
                     .buttonStyle(.plain)
+                    .focusEffectDisabled()
                 }
                 Spacer()
             }
-
-            Divider().overlay(t.border)
+            .padding(3)
+            .background(t.toolbar)
+            .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).stroke(t.border, lineWidth: 1))
+            .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
@@ -128,121 +393,153 @@ struct SelfHostServerSheet: View {
             }
 
             HStack {
-                if state.cloudSignedIn {
-                    Button("Sync All Vaults Now") {
-                        Task {
-                            await state.syncAllVaultsAsync()
-                            feedback = state.lastSyncMessage
-                            isError = false
-                        }
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(QryBasePalette.brandEmerald)
-                    .disabled(state.isSyncingCloud)
+                Button("Open Web Portal ↗") {
+                    let urlStr = state.isSelfHosted ? "\(state.cloudOrigin)/portal.html" : "https://account.qrybase.dev"
+                    if let url = URL(string: urlStr) { NSWorkspace.shared.open(url) }
                 }
+                .buttonStyle(NeutralOutlineButtonStyle(theme: t))
                 Spacer()
-                Button("Close") { state.showSelfHostModal = false }
-            }
-        }
-        .padding(20)
-        .frame(width: 600)
-        .background(t.panel)
-        .onAppear {
-            customOrigin = state.isSelfHosted ? state.cloudOrigin : ""
-            if state.cloudSignedIn {
-                Task { await state.refreshCloudWorkspaceAsync() }
+                Button {
+                    Task {
+                        await state.syncAllVaultsAsync()
+                        feedback = state.lastSyncMessage
+                        isError = false
+                    }
+                } label: {
+                    Label("Sync All Vaults", systemImage: "arrow.triangle.2.circlepath")
+                }
+                .buttonStyle(QBPrimaryEmeraldButtonStyle())
+                .disabled(state.isSyncingCloud)
             }
         }
     }
 
     @ViewBuilder
-    private var accountAndSyncTab: some View {
-        Text("Server Origin (Cloud or Self-Hosted)")
-            .font(.system(size: 12, weight: .semibold))
-            .foregroundStyle(t.text)
-
-        HStack(spacing: 8) {
-            TextField("https://api.qrybase.dev or https://qrybase.company.internal", text: $customOrigin)
-                .textFieldStyle(.roundedBorder)
-            Button("Apply") {
-                let trimmed = customOrigin.trimmingCharacters(in: .whitespacesAndNewlines)
-                if trimmed.isEmpty {
-                    state.cloudOrigin = "https://api.qrybase.dev"
-                    state.isSelfHosted = false
-                    feedback = "Switched to QryBase Cloud (https://api.qrybase.dev)"
-                    isError = false
-                } else if let normalized = QryBaseAppState.validateServerOrigin(trimmed) {
-                    state.cloudOrigin = normalized
-                    state.isSelfHosted = (normalized != "https://api.qrybase.dev")
-                    feedback = "Using server \(normalized)"
-                    isError = false
-                } else {
-                    feedback = "Origin must be https://host[:port] (or loopback http://) with no path."
-                    isError = true
+    private var selfHostDisclosureSection: some View {
+        VStack(spacing: 8) {
+            Button {
+                withAnimation(.easeInOut(duration: 0.16)) { showSelfHostEditor.toggle() }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: state.isSelfHosted ? "server.rack" : "cloud")
+                        .font(.system(size: 11))
+                        .foregroundStyle(state.isSelfHosted ? QryBasePalette.brandEmerald : t.muted)
+                    Text(state.isSelfHosted ? "Self-hosted · \(serverDisplayHost)" : "QryBase Cloud")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(t.muted)
+                    Spacer()
+                    HStack(spacing: 4) {
+                        Text(showSelfHostEditor ? "Hide" : "Self-hosted?")
+                        Image(systemName: showSelfHostEditor ? "chevron.up" : "chevron.down")
+                            .font(.system(size: 9, weight: .semibold))
+                    }
+                    .font(.system(size: 11))
+                    .foregroundStyle(t.text.opacity(0.8))
                 }
+                .padding(.horizontal, 11)
+                .padding(.vertical, 8)
+                .background(t.toolbar)
+                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(t.border.opacity(0.85), lineWidth: 1))
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .focusEffectDisabled()
+
+            if showSelfHostEditor {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 8) {
+                        QBTextInputField(placeholder: "https://qrybase.company.internal", text: $customOrigin, icon: "link", mono: true, theme: t) {
+                            applyCustomOrigin()
+                        }
+                        Button("Connect") { applyCustomOrigin() }
+                            .buttonStyle(QBPrimaryEmeraldButtonStyle())
+                    }
+                    if state.isSelfHosted {
+                        Button("Reset to QryBase Cloud (api.qrybase.dev)") {
+                            customOrigin = ""
+                            state.cloudOrigin = "https://api.qrybase.dev"
+                            state.isSelfHosted = false
+                            feedback = "Switched to QryBase Cloud."
+                            isError = false
+                        }
+                        .buttonStyle(.plain)
+                        .focusEffectDisabled()
+                        .font(.system(size: 11))
+                        .foregroundStyle(t.muted)
+                    }
+                }
+                .padding(10)
+                .background(t.toolbar.opacity(0.65))
+                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(t.border, lineWidth: 1))
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }
+        }
+    }
+
+    private func applyCustomOrigin() {
+        let trimmed = customOrigin.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            state.cloudOrigin = "https://api.qrybase.dev"
+            state.isSelfHosted = false
+            feedback = "Switched to QryBase Cloud."
+            isError = false
+        } else if let normalized = QryBaseAppState.validateServerOrigin(trimmed) {
+            state.cloudOrigin = normalized
+            state.isSelfHosted = (normalized != "https://api.qrybase.dev")
+            feedback = "Connected to \(normalized)"
+            isError = false
+        } else {
+            feedback = "Server URL must use https:// with no path."
+            isError = true
+        }
+    }
+
+    @ViewBuilder
+    private var accountAndSyncTab: some View {
+        HStack(spacing: 8) {
+            Button("Refresh Workspace") {
+                Task { await state.refreshCloudWorkspaceAsync() }
             }
             .buttonStyle(NeutralOutlineButtonStyle(theme: t))
-            Button("Open Web Portal ↗") {
-                let urlStr = state.isSelfHosted ? "\(state.cloudOrigin)/portal.html" : "https://account.qrybase.dev"
-                if let url = URL(string: urlStr) { NSWorkspace.shared.open(url) }
+            Spacer()
+            Button("Sign Out", role: .destructive) {
+                state.signOutCloud()
+                feedback = "Signed out."
+                isError = false
             }
             .buttonStyle(NeutralOutlineButtonStyle(theme: t))
         }
 
-        Divider().overlay(t.border)
-
-        if state.cloudSignedIn {
-            HStack {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("Connected to Sync")
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .foregroundStyle(QryBasePalette.brandEmerald)
-                    Text("\(state.cloudOrganizations.count) Organization(s) · \(state.cloudTeams.count) Team(s) · \(state.cloudSyncScopes.count) Sync Scope(s)")
-                        .font(.system(size: 11.5, design: .monospaced))
-                        .foregroundStyle(t.muted)
-                }
-                Spacer()
-                Button("Refresh") {
-                    Task { await state.refreshCloudWorkspaceAsync() }
-                }
-                .buttonStyle(NeutralOutlineButtonStyle(theme: t))
-                Button("Sign Out") {
-                    state.signOutCloud()
-                    feedback = "Signed out."
-                    isError = false
-                }
-                .buttonStyle(NeutralOutlineButtonStyle(theme: t))
-            }
-
-            Divider().overlay(t.border)
-
-            Text("Suite qb1 E2EE Vault Passphrase (Zero-Knowledge Password Sync)")
-                .font(.system(size: 12, weight: .semibold))
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Encrypted Vault Passphrase")
+                .font(.system(size: 12.5, weight: .semibold))
                 .foregroundStyle(t.text)
-            Text("Derives a 256-bit HKDF-SHA256 vault key locally in Rust and saves it in your macOS Keychain. Teammates sharing the same Org or Team vault passphrase decrypt shared passwords locally — the server never sees plaintext.")
+            Text("Unlock a Personal, Organization, or Team vault on this Mac to sync encrypted connection passwords with your teammates.")
                 .font(.system(size: 11.5))
                 .foregroundStyle(t.muted)
 
             HStack(spacing: 8) {
-                Picker("Vault", selection: $selectedPassphraseScope) {
+                let selectedLabel = state.availableSyncVaults.first(where: { $0.scope == selectedPassphraseScope }).map {
+                    "\($0.label)\(state.hasVaultKey(for: $0.scope) ? " ✓" : "")"
+                } ?? "Personal Vault"
+                QBSelectMenu(title: selectedLabel, icon: "lock.shield", theme: t, width: 175, height: 34) {
                     ForEach(state.availableSyncVaults) { v in
-                        Text("\(v.label)\(state.hasVaultKey(for: v.scope) ? " ✓" : "")").tag(v.scope)
+                        Button("\(v.label)\(state.hasVaultKey(for: v.scope) ? " ✓" : "")") {
+                            selectedPassphraseScope = v.scope
+                        }
                     }
                 }
-                .labelsHidden()
-                .frame(width: 190)
 
-                SecureField("Vault E2EE passphrase", text: $vaultPassphrase)
-                    .textFieldStyle(.roundedBorder)
+                QBTextInputField(placeholder: "Vault passphrase", text: $vaultPassphrase, icon: "key.fill", isSecure: true, theme: t)
 
-                Button("Unlock Vault") {
+                Button("Unlock") {
                     let pass = vaultPassphrase
                     let sc = selectedPassphraseScope
                     Task {
                         do {
                             try await state.setVaultPassphraseAsync(scope: sc, passphrase: pass)
                             vaultPassphrase = ""
-                            feedback = "Unlocked zero-knowledge Suite qb1 key for \(state.syncVaultDisplayLabel(for: sc))."
+                            feedback = "Unlocked encrypted vault key for \(state.syncVaultDisplayLabel(for: sc))."
                             isError = false
                         } catch {
                             feedback = error.localizedDescription
@@ -250,199 +547,162 @@ struct SelfHostServerSheet: View {
                         }
                     }
                 }
-                .buttonStyle(NeutralOutlineButtonStyle(theme: t))
+                .buttonStyle(QBPrimaryEmeraldButtonStyle())
                 .disabled(vaultPassphrase.isEmpty)
             }
-        } else {
-            Text("Sign In for Personal, Organization & Team Sync")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(t.text)
-            Text("Sign in on the QryBase Web Portal, then paste your OAuth access token below (stored exclusively in macOS Keychain alongside your device Ed25519 DSK).")
-                .font(.system(size: 11.5))
-                .foregroundStyle(t.muted)
-            HStack(spacing: 8) {
-                SecureField("Bearer access token", text: $bearerTokenInput)
-                    .textFieldStyle(.roundedBorder)
-                Button("Connect & Register Device") {
-                    let tok = bearerTokenInput
-                    Task {
-                        do {
-                            try await state.signInCloudWithTokenAsync(tok)
-                            bearerTokenInput = ""
-                            feedback = state.lastSyncMessage
-                            isError = false
-                        } catch {
-                            feedback = error.localizedDescription
-                            isError = true
-                        }
-                    }
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(QryBasePalette.brandEmerald)
-                .disabled(bearerTokenInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || state.isSyncingCloud)
-            }
         }
+        .padding(12)
+        .background(t.canvas)
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(t.border, lineWidth: 1))
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+        selfHostDisclosureSection
     }
 
     @ViewBuilder
     private var organizationsTab: some View {
-        if !state.cloudSignedIn {
-            Text("Sign in on the Account & Sync tab first to create or manage Organizations.")
+        Text("Create Organization")
+            .font(.system(size: 12.5, weight: .semibold))
+            .foregroundStyle(t.text)
+        HStack(spacing: 8) {
+            QBTextInputField(placeholder: "Organization name (e.g. PixelHaven)", text: $newOrgName, theme: t)
+            QBTextInputField(placeholder: "slug", text: $newOrgSlug, mono: true, theme: t)
+                .frame(width: 150)
+            Button("Create") {
+                let n = newOrgName; let s = newOrgSlug
+                Task {
+                    do {
+                        try await state.createOrganizationAsync(name: n, slug: s)
+                        newOrgName = ""; newOrgSlug = ""
+                        feedback = "Created organization \"\(n)\"."
+                        isError = false
+                    } catch {
+                        feedback = error.localizedDescription; isError = true
+                    }
+                }
+            }
+            .buttonStyle(QBPrimaryEmeraldButtonStyle())
+            .disabled(newOrgName.trimmingCharacters(in: .whitespaces).isEmpty || newOrgSlug.trimmingCharacters(in: .whitespaces).isEmpty)
+        }
+
+        if state.cloudOrganizations.isEmpty {
+            Text("No organizations yet.")
                 .font(.system(size: 12))
                 .foregroundStyle(t.muted)
+                .padding(.top, 6)
         } else {
-            Text("Create Organization (includes org-wide E2EE sync vault)")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(t.text)
-            HStack(spacing: 8) {
-                TextField("Name (e.g. PixelHaven)", text: $newOrgName).textFieldStyle(.roundedBorder)
-                TextField("slug (e.g. pixelhaven)", text: $newOrgSlug).textFieldStyle(.roundedBorder).frame(width: 160)
-                Button("Create Org") {
-                    let n = newOrgName; let s = newOrgSlug
-                    Task {
-                        do {
-                            try await state.createOrganizationAsync(name: n, slug: s)
-                            newOrgName = ""; newOrgSlug = ""
-                            feedback = "Created organization \"\(n)\"."
-                            isError = false
-                        } catch {
-                            feedback = error.localizedDescription; isError = true
-                        }
+            ForEach(state.cloudOrganizations) { org in
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("\(org.name) (\(org.slug))")
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(t.text)
+                        Text("Role: \(org.role) · \(org.member_count ?? 1) member(s) · \(org.team_count ?? 0) team(s)")
+                            .font(.system(size: 11))
+                            .foregroundStyle(t.muted)
                     }
-                }
-                .buttonStyle(NeutralOutlineButtonStyle(theme: t))
-                .disabled(newOrgName.trimmingCharacters(in: .whitespaces).isEmpty || newOrgSlug.trimmingCharacters(in: .whitespaces).isEmpty)
-            }
-
-            if state.cloudOrganizations.isEmpty {
-                Text("No organizations yet.")
-                    .font(.system(size: 12))
-                    .foregroundStyle(t.muted)
-                    .padding(.top, 6)
-            } else {
-                ForEach(state.cloudOrganizations) { org in
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("\(org.name) (\(org.slug))")
-                                .font(.system(size: 12.5, weight: .semibold))
-                                .foregroundStyle(t.text)
-                            Text("Role: \(org.role) · \(org.member_count ?? 1) member(s) · \(org.team_count ?? 0) team(s) · \(org.sync_scope)")
-                                .font(.system(size: 10.5, design: .monospaced))
-                                .foregroundStyle(t.muted)
-                        }
-                        Spacer()
-                        Button("Invite…") {
-                            inviteKind = "org"
-                            inviteTargetId = org.organization_id
-                        }
-                        .buttonStyle(NeutralOutlineButtonStyle(theme: t))
+                    Spacer()
+                    Button("Invite…") {
+                        inviteKind = "org"
+                        inviteTargetId = org.organization_id
                     }
-                    .padding(8)
-                    .background(t.canvas)
-                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(t.border, lineWidth: 1))
-                    .cornerRadius(8)
+                    .buttonStyle(NeutralOutlineButtonStyle(theme: t))
                 }
+                .padding(10)
+                .background(t.canvas)
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(t.border, lineWidth: 1))
+                .clipShape(RoundedRectangle(cornerRadius: 8))
             }
+        }
 
-            if inviteKind == "org" && !inviteTargetId.isEmpty {
-                inviteBar(label: "Invite Member to Organization")
-            }
+        if inviteKind == "org" && !inviteTargetId.isEmpty {
+            inviteBar(label: "Invite Member to Organization")
         }
     }
 
     @ViewBuilder
     private var teamsTab: some View {
-        if !state.cloudSignedIn {
-            Text("Sign in on the Account & Sync tab first to create or manage Teams.")
+        Text("Create Team")
+            .font(.system(size: 12.5, weight: .semibold))
+            .foregroundStyle(t.text)
+        HStack(spacing: 8) {
+            QBTextInputField(placeholder: "Team name", text: $newTeamName, theme: t)
+            QBTextInputField(placeholder: "slug", text: $newTeamSlug, mono: true, theme: t)
+                .frame(width: 118)
+            let parentTitle = state.cloudOrganizations.first(where: { $0.organization_id == newTeamOrgId }).map { "Org: \($0.name)" } ?? "Standalone"
+            QBSelectMenu(title: parentTitle, theme: t, width: 132, height: 34) {
+                Button("Standalone") { newTeamOrgId = "" }
+                ForEach(state.cloudOrganizations.filter { $0.role == "owner" || $0.role == "admin" }) { org in
+                    Button("Org: \(org.name)") { newTeamOrgId = org.organization_id }
+                }
+            }
+            Button("Create") {
+                let n = newTeamName; let s = newTeamSlug; let oid = newTeamOrgId
+                Task {
+                    do {
+                        try await state.createTeamAsync(name: n, slug: s, orgId: oid)
+                        newTeamName = ""; newTeamSlug = ""
+                        feedback = "Created team \"\(n)\"."
+                        isError = false
+                    } catch {
+                        feedback = error.localizedDescription; isError = true
+                    }
+                }
+            }
+            .buttonStyle(QBPrimaryEmeraldButtonStyle())
+            .disabled(newTeamName.trimmingCharacters(in: .whitespaces).isEmpty || newTeamSlug.trimmingCharacters(in: .whitespaces).isEmpty)
+        }
+
+        if state.cloudTeams.isEmpty {
+            Text("No teams yet.")
                 .font(.system(size: 12))
                 .foregroundStyle(t.muted)
+                .padding(.top, 6)
         } else {
-            Text("Create Team (standalone or inside an Organization)")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(t.text)
-            HStack(spacing: 8) {
-                TextField("Team Name", text: $newTeamName).textFieldStyle(.roundedBorder)
-                TextField("team-slug", text: $newTeamSlug).textFieldStyle(.roundedBorder).frame(width: 130)
-                Picker("Parent Org", selection: $newTeamOrgId) {
-                    Text("Standalone").tag("")
-                    ForEach(state.cloudOrganizations.filter { $0.role == "owner" || $0.role == "admin" }) { org in
-                        Text("Org: \(org.name)").tag(org.organization_id)
+            ForEach(state.cloudTeams) { team in
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("\(team.name) (\(team.slug))")
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(t.text)
+                        Text("Encrypted team vault")
+                            .font(.system(size: 11))
+                            .foregroundStyle(t.muted)
                     }
-                }
-                .labelsHidden()
-                .frame(width: 140)
-                Button("Create") {
-                    let n = newTeamName; let s = newTeamSlug; let oid = newTeamOrgId
-                    Task {
-                        do {
-                            try await state.createTeamAsync(name: n, slug: s, orgId: oid)
-                            newTeamName = ""; newTeamSlug = ""
-                            feedback = "Created team \"\(n)\"."
-                            isError = false
-                        } catch {
-                            feedback = error.localizedDescription; isError = true
-                        }
+                    Spacer()
+                    Button("Invite…") {
+                        inviteKind = "team"
+                        inviteTargetId = team.team_id
                     }
+                    .buttonStyle(NeutralOutlineButtonStyle(theme: t))
                 }
-                .buttonStyle(NeutralOutlineButtonStyle(theme: t))
-                .disabled(newTeamName.trimmingCharacters(in: .whitespaces).isEmpty || newTeamSlug.trimmingCharacters(in: .whitespaces).isEmpty)
+                .padding(10)
+                .background(t.canvas)
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(t.border, lineWidth: 1))
+                .clipShape(RoundedRectangle(cornerRadius: 8))
             }
+        }
 
-            if state.cloudTeams.isEmpty {
-                Text("No teams yet.")
-                    .font(.system(size: 12))
-                    .foregroundStyle(t.muted)
-                    .padding(.top, 6)
-            } else {
-                ForEach(state.cloudTeams) { team in
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("\(team.name) (\(team.slug))")
-                                .font(.system(size: 12.5, weight: .semibold))
-                                .foregroundStyle(t.text)
-                            Text("Sync Scope: \(team.syncScope)")
-                                .font(.system(size: 10.5, design: .monospaced))
-                                .foregroundStyle(t.muted)
-                        }
-                        Spacer()
-                        Button("Invite…") {
-                            inviteKind = "team"
-                            inviteTargetId = team.team_id
-                        }
-                        .buttonStyle(NeutralOutlineButtonStyle(theme: t))
-                    }
-                    .padding(8)
-                    .background(t.canvas)
-                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(t.border, lineWidth: 1))
-                    .cornerRadius(8)
-                }
-            }
-
-            if inviteKind == "team" && !inviteTargetId.isEmpty {
-                inviteBar(label: "Invite Member to Team")
-            }
+        if inviteKind == "team" && !inviteTargetId.isEmpty {
+            inviteBar(label: "Invite Member to Team")
         }
     }
 
     @ViewBuilder
     private var invitationsTab: some View {
-        if !state.cloudSignedIn {
-            Text("Sign in on the Account & Sync tab to see incoming Organization & Team invitations.")
-                .font(.system(size: 12))
-                .foregroundStyle(t.muted)
-        } else if state.cloudIncomingInvitations.isEmpty {
-            Text("No pending Organization or Team invitations for \(state.accountEmail ?? "your account").")
+        if state.cloudIncomingInvitations.isEmpty {
+            Text("No pending invitations for \(state.accountEmail ?? "your account").")
                 .font(.system(size: 12))
                 .foregroundStyle(t.muted)
         } else {
             ForEach(state.cloudIncomingInvitations) { inv in
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("[\(inv.kind.uppercased())] \(inv.target_name) (\(inv.target_slug))")
+                        Text("\(inv.target_name) (\(inv.kind.capitalized))")
                             .font(.system(size: 12.5, weight: .semibold))
                             .foregroundStyle(t.text)
                         Text("Role: \(inv.role)\(inv.invited_by_email.map { " · Invited by \($0)" } ?? "")")
-                            .font(.system(size: 11, design: .monospaced))
+                            .font(.system(size: 11))
                             .foregroundStyle(t.muted)
                     }
                     Spacer()
@@ -469,32 +729,29 @@ struct SelfHostServerSheet: View {
                             }
                         }
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(QryBasePalette.brandEmerald)
+                    .buttonStyle(QBPrimaryEmeraldButtonStyle())
                 }
-                .padding(9)
+                .padding(10)
                 .background(t.canvas)
                 .overlay(RoundedRectangle(cornerRadius: 8).stroke(QryBasePalette.brandEmerald.opacity(0.35), lineWidth: 1))
-                .cornerRadius(8)
+                .clipShape(RoundedRectangle(cornerRadius: 8))
             }
         }
     }
 
     @ViewBuilder
     private func inviteBar(label: String) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 7) {
             Text(label)
                 .font(.system(size: 11.5, weight: .semibold))
                 .foregroundStyle(QryBasePalette.brandEmerald)
             HStack(spacing: 8) {
-                TextField("teammate@company.com", text: $inviteEmail).textFieldStyle(.roundedBorder)
-                Picker("Role", selection: $inviteRole) {
-                    Text("Editor").tag("editor")
-                    Text("Admin").tag("admin")
-                    Text("Viewer").tag("viewer")
+                QBTextInputField(placeholder: "teammate@company.com", text: $inviteEmail, icon: "envelope", theme: t)
+                QBSelectMenu(title: inviteRole.capitalized, theme: t, width: 98, height: 34) {
+                    Button("Editor") { inviteRole = "editor" }
+                    Button("Admin") { inviteRole = "admin" }
+                    Button("Viewer") { inviteRole = "viewer" }
                 }
-                .labelsHidden()
-                .frame(width: 96)
                 Button("Send Invite") {
                     let k = inviteKind; let tid = inviteTargetId; let em = inviteEmail; let rl = inviteRole
                     Task {
@@ -508,15 +765,14 @@ struct SelfHostServerSheet: View {
                         }
                     }
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(QryBasePalette.brandEmerald)
+                .buttonStyle(QBPrimaryEmeraldButtonStyle())
                 .disabled(inviteEmail.trimmingCharacters(in: .whitespaces).isEmpty)
             }
         }
-        .padding(10)
+        .padding(11)
         .background(t.canvas)
-        .overlay(RoundedRectangle(cornerRadius: 8).stroke(QryBasePalette.brandEmerald.opacity(0.35), lineWidth: 1))
-        .cornerRadius(8)
+        .overlay(RoundedRectangle(cornerRadius: 9).stroke(QryBasePalette.brandEmerald.opacity(0.35), lineWidth: 1))
+        .clipShape(RoundedRectangle(cornerRadius: 9))
     }
 }
 
@@ -546,13 +802,26 @@ struct ImportConnectionsSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Import Connections")
-                    .font(.headline)
-                    .foregroundStyle(t.text)
-                Text("Import from Redpanda, Lenses.io, Kafka client.properties, TablePlus, or a database URL. Passwords are never written to plaintext JSON.")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(t.muted)
+            HStack(spacing: 12) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(QryBasePalette.brandEmerald.opacity(0.14))
+                        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(QryBasePalette.brandEmerald.opacity(0.32), lineWidth: 1))
+                        .frame(width: 36, height: 36)
+                    Image(systemName: "square.and.arrow.down")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(QryBasePalette.brandEmerald)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Import Connections")
+                        .font(.system(size: 16, weight: .bold))
+                        .foregroundStyle(t.text)
+                    Text("Import from Redpanda, Lenses.io, Kafka properties, TablePlus, or a database URL.")
+                        .font(.system(size: 12))
+                        .foregroundStyle(t.muted)
+                }
+                Spacer()
+                QBModalCloseButton(theme: t) { state.showImportModal = false }
             }
 
             HStack(spacing: 4) {
@@ -566,22 +835,24 @@ struct ImportConnectionsSheet: View {
                         Text(tab.rawValue)
                             .font(.system(size: 11.5, weight: selected ? .semibold : .medium))
                             .foregroundStyle(selected ? t.text : t.muted)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 6)
                             .background(selected ? t.canvas : Color.clear)
                             .overlay(
-                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                RoundedRectangle(cornerRadius: 7, style: .continuous)
                                     .stroke(selected ? t.border : Color.clear, lineWidth: 1)
                             )
-                            .cornerRadius(6)
+                            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                     }
                     .buttonStyle(.plain)
+                    .focusEffectDisabled()
                 }
+                Spacer()
             }
             .padding(3)
-            .background(t.rail)
-            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(t.border, lineWidth: 1))
-            .cornerRadius(8)
+            .background(t.toolbar)
+            .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).stroke(t.border, lineWidth: 1))
+            .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
 
             switch activeTab {
             case .url:
@@ -590,39 +861,37 @@ struct ImportConnectionsSheet: View {
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(t.text)
                     HStack(spacing: 8) {
-                        TextField("kafkas://user@broker:9092?sasl=SCRAM-SHA-256", text: $urlInput)
-                            .textFieldStyle(.roundedBorder)
-                        TextField("Name (optional)", text: $customName)
-                            .textFieldStyle(.roundedBorder)
-                            .frame(width: 150)
+                        QBTextInputField(placeholder: "kafkas://user@broker:9092?sasl=SCRAM-SHA-256", text: $urlInput, icon: "link", mono: true, theme: t)
+                        QBTextInputField(placeholder: "Name (optional)", text: $customName, theme: t)
+                            .frame(width: 155)
                     }
                 }
             case .tablePlus:
                 configEditorSection(
                     title: "TablePlus Connections.plist (XML)",
-                    chooseTitle: "Choose Connections.plist…",
-                    placeholderHint: "Paste TablePlus Connections.plist XML or choose the file from disk.",
+                    chooseTitle: "Choose File…",
+                    placeholderHint: "Drop or choose your TablePlus Connections.plist file, or paste its XML below.",
                     text: $plistXML
                 )
             case .redpanda:
                 configEditorSection(
-                    title: "Redpanda Console YAML or rpk Profile (single or multi-profile)",
-                    chooseTitle: "Choose YAML File…",
-                    placeholderHint: "Supports Redpanda Console console.yaml (`kafka: brokers / tls / sasl`) and `rpk.yaml` (`profiles:` / `kafka_api:`).",
+                    title: "Redpanda Console YAML or rpk Profile",
+                    chooseTitle: "Choose YAML…",
+                    placeholderHint: "Supports Redpanda Console console.yaml and rpk.yaml single or multi-profile configs.",
                     text: $redpandaConfig
                 )
             case .lenses:
                 configEditorSection(
-                    title: "Lenses.io Kafka Connection Export (JSON or YAML)",
+                    title: "Lenses.io Kafka Connection Export",
                     chooseTitle: "Choose JSON / YAML…",
-                    placeholderHint: "Supports `lenses-cli export connections` YAML and Lenses REST API JSON (`templateName: Kafka`, `kafkaBootstrapServers`, `saslJaasConfig`).",
+                    placeholderHint: "Supports lenses-cli export connections YAML and Lenses REST API JSON.",
                     text: $lensesConfig
                 )
             case .properties:
                 configEditorSection(
                     title: "Apache Kafka client.properties",
                     chooseTitle: "Choose .properties…",
-                    placeholderHint: "Supports Confluent Cloud, AWS MSK, Aiven, Strimzi, and Apache Kafka (`bootstrap.servers`, `security.protocol`, `sasl.mechanism`, `sasl.jaas.config`).",
+                    placeholderHint: "Supports Confluent Cloud, AWS MSK, Aiven, Strimzi, and Apache Kafka properties.",
                     text: $propertiesConfig
                 )
             }
@@ -634,7 +903,7 @@ struct ImportConnectionsSheet: View {
             }
 
             HStack(spacing: 8) {
-                Button("Paste Clipboard") {
+                Button {
                     if let clip = NSPasteboard.general.string(forType: .string) {
                         switch activeTab {
                         case .url: urlInput = clip.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -644,25 +913,27 @@ struct ImportConnectionsSheet: View {
                         case .properties: propertiesConfig = clip
                         }
                     }
+                } label: {
+                    Label("Paste Clipboard", systemImage: "doc.on.clipboard")
                 }
                 .buttonStyle(NeutralOutlineButtonStyle(theme: t))
 
                 Spacer()
 
-                Button("Close") { state.showImportModal = false }
+                Button("Cancel") { state.showImportModal = false }
                     .buttonStyle(NeutralOutlineButtonStyle(theme: t))
 
                 Button(primaryActionTitle) {
                     performImport()
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(QryBasePalette.brandEmerald)
+                .buttonStyle(QBPrimaryEmeraldButtonStyle())
                 .disabled(currentInputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
         .padding(20)
-        .frame(width: 600)
+        .frame(width: 620)
         .background(t.panel)
+        .tint(QryBasePalette.brandEmerald)
     }
 
     private var currentInputText: String {
@@ -816,9 +1087,7 @@ struct CommitPreviewSheet: View {
             }
 
             if requiresBiometric && !isDeviceAuthAvailable() {
-                TextField("Device authentication unavailable — type CONFIRM to authorize", text: $typedConfirm)
-                    .textFieldStyle(.roundedBorder)
-                    .font(.system(size: 12, design: .monospaced))
+                QBTextInputField(placeholder: "Device authentication unavailable — type CONFIRM to authorize", text: $typedConfirm, icon: "shield", mono: true, theme: t)
             }
 
             if !authFeedback.isEmpty {
@@ -952,9 +1221,7 @@ struct RawSQLSafeModeSheet: View {
             .cornerRadius(6)
 
             if requiresBiometric && !isDeviceAuthAvailable() {
-                TextField("Device authentication unavailable — type CONFIRM to authorize", text: $typedConfirm)
-                    .textFieldStyle(.roundedBorder)
-                    .font(.system(size: 12, design: .monospaced))
+                QBTextInputField(placeholder: "Device authentication unavailable — type CONFIRM to authorize", text: $typedConfirm, icon: "shield", mono: true, theme: t)
             }
 
             if !authFeedback.isEmpty {
@@ -1123,8 +1390,8 @@ struct InsertRowSheet: View {
                             }
                             .frame(width: 130, alignment: .leading)
 
-                            TextField(
-                                isGenerated
+                            QBTextInputField(
+                                placeholder: isGenerated
                                     ? "GENERATED (computed by database)"
                                     : (nullColumns.contains(col.name) ? "NULL" : "\(col.data_type)\(col.nullable ? " (nullable)" : " NOT NULL")"),
                                 text: Binding(
@@ -1133,11 +1400,11 @@ struct InsertRowSheet: View {
                                         fieldDrafts[col.name] = $0
                                         if !$0.isEmpty { nullColumns.remove(col.name) }
                                     }
-                                )
+                                ),
+                                mono: true,
+                                disabled: isGenerated || nullColumns.contains(col.name),
+                                theme: t
                             )
-                            .textFieldStyle(.roundedBorder)
-                            .font(.system(size: 12, design: .monospaced))
-                            .disabled(isGenerated || nullColumns.contains(col.name))
 
                             if col.nullable && !isGenerated {
                                 Toggle("NULL", isOn: Binding(
@@ -1506,15 +1773,11 @@ struct NewDatabaseSheet: View {
                         .font(.system(size: 12.5))
                         .foregroundStyle(t.text)
                         .frame(width: 72, alignment: .trailing)
-                    Picker("", selection: $encoding) {
+                    QBSelectMenu(title: encoding, theme: t, height: 30) {
                         ForEach(encodingOptions, id: \.self) { opt in
-                            Text(opt).tag(opt)
+                            Button(opt) { encoding = opt }
                         }
                     }
-                    .labelsHidden()
-                    .pickerStyle(.menu)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 28)
                 }
 
                 HStack(spacing: 10) {
@@ -1522,15 +1785,11 @@ struct NewDatabaseSheet: View {
                         .font(.system(size: 12.5))
                         .foregroundStyle(t.text)
                         .frame(width: 72, alignment: .trailing)
-                    Picker("", selection: $collation) {
+                    QBSelectMenu(title: collation, theme: t, height: 30) {
                         ForEach(collationOptions, id: \.self) { opt in
-                            Text(opt).tag(opt)
+                            Button(opt) { collation = opt }
                         }
                     }
-                    .labelsHidden()
-                    .pickerStyle(.menu)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 28)
                 }
             }
 
@@ -1791,26 +2050,29 @@ struct NewConnectionGroupSheet: View {
 
     var body: some View {
         VStack(spacing: 14) {
-            Text("New Group")
-                .font(.system(size: 13.5, weight: .semibold))
-                .foregroundStyle(t.text)
-                .frame(maxWidth: .infinity, alignment: .center)
+            HStack {
+                Text("New Connection Group")
+                    .font(.system(size: 14.5, weight: .semibold))
+                    .foregroundStyle(t.text)
+                Spacer()
+                QBModalCloseButton(theme: t) { state.showNewGroupModal = false }
+            }
 
             HStack(spacing: 10) {
-                Text("Name:")
+                Text("Name")
                     .font(.system(size: 12.5))
-                    .foregroundStyle(t.text)
+                    .foregroundStyle(t.muted)
                 TextField("e.g. Production AWS", text: $groupName)
                     .textFieldStyle(.plain)
                     .font(.system(size: 13))
                     .foregroundStyle(t.text)
                     .focused($fieldFocused)
                     .padding(.horizontal, 10)
-                    .frame(height: 28)
+                    .frame(height: 32)
                     .background(t.canvas)
                     .overlay(
                         RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .stroke(fieldFocused ? Color(hex: 0xE5484D).opacity(0.85) : t.border, lineWidth: fieldFocused ? 1.5 : 1)
+                            .stroke(fieldFocused ? QryBasePalette.brandEmerald.opacity(0.85) : t.border, lineWidth: fieldFocused ? 1.5 : 1)
                     )
                     .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                     .onSubmit { submit() }
@@ -1821,21 +2083,16 @@ struct NewConnectionGroupSheet: View {
                 Button("Cancel") { state.showNewGroupModal = false }
                     .buttonStyle(NeutralOutlineButtonStyle(theme: t))
                     .keyboardShortcut(.cancelAction)
-                Button("Create") { submit() }
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 16)
-                    .frame(height: 28)
-                    .background(Color(hex: 0xE5484D))
-                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-                    .buttonStyle(.plain)
+                Button("Create Group") { submit() }
+                    .buttonStyle(QBPrimaryEmeraldButtonStyle())
                     .disabled(groupName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     .keyboardShortcut(.defaultAction)
             }
         }
         .padding(18)
-        .frame(width: 340)
+        .frame(width: 360)
         .background(t.panel)
+        .tint(QryBasePalette.brandEmerald)
         .onAppear { fieldFocused = true }
     }
 }
@@ -1843,6 +2100,7 @@ struct NewConnectionGroupSheet: View {
 struct OpenAnythingSheet: View {
     @ObservedObject var state: QryBaseAppState
     @State private var query: String = ""
+    @FocusState private var searchFocused: Bool
 
     private var t: QryBaseTheme { state.theme }
 
@@ -1853,57 +2111,135 @@ struct OpenAnythingSheet: View {
         let views = (state.schema?.views ?? []).filter {
             query.isEmpty || $0.name.localizedCaseInsensitiveContains(query)
         }
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Open Anything (⌘P)")
-                .font(.headline)
-                .foregroundStyle(t.text)
-            TextField("Jump to table, view, or SQL editor...", text: $query)
-                .textFieldStyle(.roundedBorder)
-            List {
-                ForEach(tables) { tbl in
-                    HStack {
-                        Image(systemName: "tablecells")
-                        Text(tbl.name).font(.system(size: 12, design: .monospaced))
-                        Spacer()
-                        Text("\(tbl.columns.count) cols").font(.system(size: 11)).foregroundStyle(t.muted)
-                    }
-                    .listRowBackground(t.panel)
-                    .contentShape(Rectangle())
-                    .onTapGesture {
-                        state.showOpenAnythingModal = false
-                        Task { await state.openTableTabAsync(tbl.name, schema: tbl.schema) }
-                    }
-                }
-                ForEach(views) { v in
-                    HStack {
-                        Image(systemName: "eye")
-                        Text(v.name).font(.system(size: 12, design: .monospaced))
-                        Spacer()
-                        Text("VIEW").font(.system(size: 10)).foregroundStyle(t.muted)
-                    }
-                    .listRowBackground(t.panel)
-                    .contentShape(Rectangle())
-                    .onTapGesture {
-                        state.showOpenAnythingModal = false
-                        Task { await state.openTableTabAsync(v.name, schema: v.schema) }
-                    }
-                }
+        VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(t.muted)
+                TextField("Jump to table, view, or SQL editor…", text: $query)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 14.5))
+                    .foregroundStyle(t.text)
+                    .focused($searchFocused)
+                Text("ESC")
+                    .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(t.muted)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 3)
+                    .background(t.canvas)
+                    .overlay(RoundedRectangle(cornerRadius: 5).stroke(t.border, lineWidth: 1))
+                    .clipShape(RoundedRectangle(cornerRadius: 5))
             }
-            .scrollContentBackground(.hidden)
-            .background(t.canvas)
-            .frame(height: 220)
-            HStack {
-                Button("New SQL Tab") {
-                    state.openSqlTab()
-                    state.showOpenAnythingModal = false
+            .padding(.horizontal, 16)
+            .padding(.vertical, 13)
+            .background(t.toolbar)
+            .overlay(Rectangle().frame(height: 1).foregroundStyle(t.border), alignment: .bottom)
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 2) {
+                    Button {
+                        state.openSqlTab()
+                        state.showOpenAnythingModal = false
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: "terminal")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(QryBasePalette.brandEmerald)
+                                .frame(width: 24, height: 24)
+                                .background(QryBasePalette.brandEmerald.opacity(0.14))
+                                .clipShape(RoundedRectangle(cornerRadius: 6))
+                            Text("New SQL Query Tab")
+                                .font(.system(size: 12.5, weight: .medium))
+                                .foregroundStyle(t.text)
+                            Spacer()
+                            Text("⌘E")
+                                .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(t.muted)
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .focusEffectDisabled()
+
+                    if !tables.isEmpty {
+                        Text("TABLES")
+                            .font(.system(size: 10, weight: .semibold))
+                            .tracking(0.5)
+                            .foregroundStyle(t.muted)
+                            .padding(.horizontal, 10)
+                            .padding(.top, 8)
+                            .padding(.bottom, 2)
+                        ForEach(tables) { tbl in
+                            Button {
+                                state.showOpenAnythingModal = false
+                                Task { await state.openTableTabAsync(tbl.name, schema: tbl.schema) }
+                            } label: {
+                                HStack(spacing: 9) {
+                                    Image(systemName: "tablecells")
+                                        .font(.system(size: 11.5))
+                                        .foregroundStyle(QryBasePalette.brandEmerald)
+                                    Text(tbl.name)
+                                        .font(.system(size: 12.5, design: .monospaced))
+                                        .foregroundStyle(t.text)
+                                    Spacer()
+                                    Text("\(tbl.columns.count) cols")
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(t.muted)
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 7)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .focusEffectDisabled()
+                        }
+                    }
+
+                    if !views.isEmpty {
+                        Text("VIEWS")
+                            .font(.system(size: 10, weight: .semibold))
+                            .tracking(0.5)
+                            .foregroundStyle(t.muted)
+                            .padding(.horizontal, 10)
+                            .padding(.top, 8)
+                            .padding(.bottom, 2)
+                        ForEach(views) { v in
+                            Button {
+                                state.showOpenAnythingModal = false
+                                Task { await state.openTableTabAsync(v.name, schema: v.schema) }
+                            } label: {
+                                HStack(spacing: 9) {
+                                    Image(systemName: "eye")
+                                        .font(.system(size: 11.5))
+                                        .foregroundStyle(t.muted)
+                                    Text(v.name)
+                                        .font(.system(size: 12.5, design: .monospaced))
+                                        .foregroundStyle(t.text)
+                                    Spacer()
+                                    Text("VIEW")
+                                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                        .foregroundStyle(t.muted)
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 7)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .focusEffectDisabled()
+                        }
+                    }
                 }
-                Spacer()
-                Button("Close") { state.showOpenAnythingModal = false }
+                .padding(8)
             }
+            .frame(maxHeight: 310)
         }
-        .padding(18)
-        .frame(width: 440)
+        .frame(width: 500)
         .background(t.panel)
+        .tint(QryBasePalette.brandEmerald)
+        .onAppear { searchFocused = true }
+        .onExitCommand { state.showOpenAnythingModal = false }
     }
 }
 
@@ -3510,13 +3846,22 @@ struct PasswordPromptSheet: View {
     var body: some View {
         let conn = state.passwordPromptConnection
         VStack(alignment: .leading, spacing: 12) {
-            Text("Authenticate \(conn?.name ?? "Database")")
-                .font(.headline)
-                .foregroundStyle(t.text)
-
-            Text("Passwords stay in memory or your encrypted macOS Keychain — never stored in plaintext JSON.")
-                .font(.system(size: 11.5))
-                .foregroundStyle(t.muted)
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Authenticate \(conn?.name ?? "Database")")
+                        .font(.system(size: 15.5, weight: .bold))
+                        .foregroundStyle(t.text)
+                    Text("Passwords stay encrypted in memory or your macOS Keychain.")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(t.muted)
+                }
+                Spacer()
+                QBModalCloseButton(theme: t) {
+                    password = ""
+                    state.showPasswordPromptModal = false
+                    state.passwordPromptConnection = nil
+                }
+            }
 
             if let conn {
                 Text("\(conn.engine.displayName) · \(conn.host):\(conn.port) · \(conn.username)")
@@ -3525,16 +3870,9 @@ struct PasswordPromptSheet: View {
             }
 
             HStack(spacing: 8) {
-                Group {
-                    if showPassword {
-                        TextField("Database Password", text: $password)
-                    } else {
-                        SecureField("Database Password", text: $password)
-                    }
+                QBTextInputField(placeholder: "Database Password", text: $password, icon: "lock.fill", isSecure: !showPassword, theme: t) {
+                    submit()
                 }
-                .textFieldStyle(.roundedBorder)
-                .onSubmit { submit() }
-
                 Button {
                     showPassword.toggle()
                 } label: {
@@ -3543,6 +3881,7 @@ struct PasswordPromptSheet: View {
                         .foregroundStyle(t.muted)
                 }
                 .buttonStyle(.plain)
+                .focusEffectDisabled()
             }
 
             Toggle("Save password in macOS Keychain", isOn: $saveInKeychain)
@@ -4076,7 +4415,7 @@ struct AiSettingsSheet: View {
                 infoNoticeBanner(
                     icon: "checkmark.seal",
                     tint: t.emerald,
-                    text: "Official OpenAI OAuth 2.0 PKCE (`auth.openai.com`) lets ChatGPT Plus/Pro/Team users consume their subscription quota directly. Register a desktop OAuth Client ID (`oaiapp_…`) in OpenAI Platform."
+                    text: "Official OpenAI OAuth lets ChatGPT Plus/Pro/Team users consume their subscription quota directly. Register a desktop OAuth Client ID in OpenAI Platform."
                 )
             } else if selectedProvider == .gemini && authMode == .oauth {
                 infoNoticeBanner(
@@ -4425,12 +4764,13 @@ struct UpdateSheet: View {
                     Text("Software Updates")
                         .font(.system(size: 16, weight: .bold))
                         .foregroundStyle(t.text)
-                    Text("Installed \(currentVersionLabel) · Feed: \(state.cloudOrigin)")
+                    Text("Installed \(currentVersionLabel)")
                         .font(.system(size: 11.5))
                         .foregroundStyle(t.muted)
                         .lineLimit(1)
                 }
                 Spacer()
+                QBModalCloseButton(theme: t) { state.showUpdateModal = false }
             }
 
             statusCard
@@ -4497,7 +4837,7 @@ struct UpdateSheet: View {
             if state.isCheckingForUpdates {
                 HStack(spacing: 10) {
                     ProgressView().controlSize(.small)
-                    Text("Checking \(state.cloudOrigin)/v2/updates/latest…")
+                    Text("Checking for updates…")
                         .font(.system(size: 12.5))
                         .foregroundStyle(t.text)
                 }
@@ -4506,7 +4846,7 @@ struct UpdateSheet: View {
             case .idle, .checking:
                 HStack(spacing: 10) {
                     ProgressView().controlSize(.small)
-                    Text("Checking \(state.cloudOrigin)/v2/updates/latest…")
+                    Text("Checking for updates…")
                         .font(.system(size: 12.5))
                         .foregroundStyle(t.text)
                 }

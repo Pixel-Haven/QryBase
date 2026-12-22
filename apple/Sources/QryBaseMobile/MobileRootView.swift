@@ -11,9 +11,11 @@ public struct MobileRootView: View {
     @State private var showServerSheet: Bool = false
     @State private var customOrigin: String = ""
     @State private var originError: String = ""
+    @State private var showSelfHostDisclosure: Bool = false
     @State private var mobilePassword: String = ""
     @State private var authContext: LAContext? = nil
     @State private var authAttemptID: UUID? = nil
+    @Environment(\.openURL) private var openURL
 
     private enum MobileDetailMode: String, CaseIterable {
         case data = "Data"
@@ -311,47 +313,141 @@ public struct MobileRootView: View {
             Text("\(reason)\n\nSQL:\n\(snippet)")
         }
         .sheet(isPresented: $showServerSheet) {
-            VStack(alignment: .leading, spacing: 12) {
-                Text("QryBase Cloud / Self-Host").font(.headline).foregroundStyle(t.text)
-                TextField("https://qrybase.acme.internal", text: $customOrigin)
-                    .textFieldStyle(.roundedBorder)
-                if !originError.isEmpty {
-                    Text(originError)
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(Color(hex: 0xE5484D))
-                }
+            VStack(spacing: 18) {
                 HStack {
-                    Button("Use QryBase Cloud") {
-                        originError = ""
-                        state.cloudOrigin = "https://api.qrybase.dev"
-                        state.isSelfHosted = false
-                        showServerSheet = false
-                    }
                     Spacer()
-                    Button("Apply") {
-                        let trimmed = customOrigin.trimmingCharacters(in: .whitespacesAndNewlines)
-                        guard let normalized = QryBaseAppState.validateServerOrigin(trimmed) else {
-                            originError = "Origin must use https:// (or loopback http://) with no path."
-                            return
+                    Button { showServerSheet = false } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(t.muted)
+                            .frame(width: 28, height: 28)
+                            .background(t.toolbar)
+                            .clipShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                VStack(spacing: 8) {
+                    Image(systemName: "cylinder.split.1x2.fill")
+                        .font(.system(size: 26))
+                        .foregroundStyle(QryBasePalette.brandEmerald)
+                        .frame(width: 52, height: 52)
+                        .background(t.canvas)
+                        .overlay(RoundedRectangle(cornerRadius: 14).stroke(QryBasePalette.brandEmerald.opacity(0.4), lineWidth: 1))
+                        .clipShape(RoundedRectangle(cornerRadius: 14))
+                    Text(state.cloudSignedIn ? "QryBase Account" : "Sign in to QryBase")
+                        .font(.system(size: 20, weight: .bold))
+                        .foregroundStyle(t.text)
+                    Text(state.cloudSignedIn ? (state.accountEmail ?? "Synced") : "Sync encrypted connections, saved queries, and team vaults across your devices.")
+                        .font(.system(size: 13))
+                        .foregroundStyle(t.muted)
+                        .multilineTextAlignment(.center)
+                }
+
+                if !state.cloudSignedIn {
+                    VStack(spacing: 10) {
+                        Button {
+                            if let u = state.beginCloudOAuthSignIn(provider: "google") { openURL(u) }
+                        } label: {
+                            Text("Continue with Google")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(Color(white: 0.08))
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 44)
+                                .background(Color(white: 0.95))
+                                .clipShape(RoundedRectangle(cornerRadius: 10))
                         }
-                        originError = ""
-                        state.cloudOrigin = normalized
-                        state.isSelfHosted = (normalized != "https://api.qrybase.dev")
+                        .buttonStyle(.plain)
+
+                        Button {
+                            if let u = state.beginCloudOAuthSignIn(provider: nil) { openURL(u) }
+                        } label: {
+                            Label("Continue with Email or Passkey", systemImage: "envelope.fill")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(t.text)
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 44)
+                                .background(t.canvas)
+                                .overlay(RoundedRectangle(cornerRadius: 10).stroke(t.border, lineWidth: 1))
+                                .clipShape(RoundedRectangle(cornerRadius: 10))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                } else {
+                    Button("Sign Out", role: .destructive) {
+                        state.signOutCloud()
                         showServerSheet = false
                     }
-                    .buttonStyle(.borderedProminent)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 42)
+                    .background(t.canvas)
+                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(t.border, lineWidth: 1))
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
                 }
+
+                DisclosureGroup("Self-hosted server", isExpanded: $showSelfHostDisclosure) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 8) {
+                            TextField("https://qrybase.company.internal", text: $customOrigin)
+                                .textFieldStyle(.plain)
+                                .font(.system(size: 13, design: .monospaced))
+                                .padding(.horizontal, 10)
+                                .frame(height: 36)
+                                .background(t.canvas)
+                                .overlay(RoundedRectangle(cornerRadius: 8).stroke(t.border, lineWidth: 1))
+                                .clipShape(RoundedRectangle(cornerRadius: 8))
+                            Button("Connect") {
+                                let trimmed = customOrigin.trimmingCharacters(in: .whitespacesAndNewlines)
+                                guard let normalized = QryBaseAppState.validateServerOrigin(trimmed) else {
+                                    originError = "Server URL must use https:// with no path."
+                                    return
+                                }
+                                originError = ""
+                                state.cloudOrigin = normalized
+                                state.isSelfHosted = (normalized != "https://api.qrybase.dev")
+                            }
+                            .padding(.horizontal, 12)
+                            .frame(height: 36)
+                            .background(QryBasePalette.brandEmerald)
+                            .foregroundStyle(Color(white: 0.06))
+                            .font(.system(size: 13, weight: .semibold))
+                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                        }
+                        if !originError.isEmpty {
+                            Text(originError)
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(Color(hex: 0xE5484D))
+                        }
+                        if state.isSelfHosted {
+                            Button("Reset to QryBase Cloud") {
+                                originError = ""
+                                customOrigin = "https://api.qrybase.dev"
+                                state.cloudOrigin = "https://api.qrybase.dev"
+                                state.isSelfHosted = false
+                            }
+                            .font(.system(size: 12))
+                            .foregroundStyle(t.muted)
+                        }
+                    }
+                    .padding(.top, 8)
+                }
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(t.muted)
+
+                Spacer()
             }
             .padding(20)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .background(t.panel)
         }
         .sheet(isPresented: $state.showPasswordPromptModal) {
             let conn = state.passwordPromptConnection
-            VStack(alignment: .leading, spacing: 12) {
-                Text("Authenticate \(conn?.name ?? "Database")").font(.headline).foregroundStyle(t.text)
-                Text("Passwords stay in memory / Suite qb1 E2EE vault and are never written as plaintext.")
-                    .font(.system(size: 11.5))
+            VStack(alignment: .leading, spacing: 14) {
+                Text("Authenticate \(conn?.name ?? "Database")")
+                    .font(.system(size: 17, weight: .bold))
+                    .foregroundStyle(t.text)
+                Text("Passwords stay encrypted in memory and on your device.")
+                    .font(.system(size: 12.5))
                     .foregroundStyle(t.muted)
                 if let conn {
                     Text("\(conn.engine.displayName) · \(conn.host):\(conn.port) · \(conn.username)")
@@ -359,7 +455,12 @@ public struct MobileRootView: View {
                         .foregroundStyle(conn.environment.accent)
                 }
                 SecureField("Database Password", text: $mobilePassword)
-                    .textFieldStyle(.roundedBorder)
+                    .textFieldStyle(.plain)
+                    .padding(.horizontal, 12)
+                    .frame(height: 40)
+                    .background(t.canvas)
+                    .overlay(RoundedRectangle(cornerRadius: 9).stroke(t.border, lineWidth: 1))
+                    .clipShape(RoundedRectangle(cornerRadius: 9))
                 HStack {
                     Button("Cancel") {
                         mobilePassword = ""

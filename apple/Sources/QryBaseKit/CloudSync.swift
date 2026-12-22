@@ -1,4 +1,5 @@
 import CQryBaseFFI
+import CryptoKit
 import Foundation
 import Security
 
@@ -493,6 +494,111 @@ extension QryBaseAppState {
             return false
         }
         return !k.isEmpty
+    }
+
+    private static let pendingOAuthVerifierKey = "qrybase.pendingOAuthVerifier"
+    private static let pendingOAuthStateKey = "qrybase.pendingOAuthState"
+    private static let pendingOAuthOriginKey = "qrybase.pendingOAuthOrigin"
+    private static let oauthClientID = "qrybase-macos"
+    private static let oauthRedirectURI = "dev.qrybase:/oauth/callback"
+
+    private static func randomURLSafeBase64(byteCount: Int) -> String {
+        var bytes = [UInt8](repeating: 0, count: byteCount)
+        _ = SecRandomCopyBytes(kSecRandomDefault, byteCount, &bytes)
+        return Data(bytes)
+            .base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+    }
+
+    /// Starts a 1-click browser OAuth 2.0 PKCE S256 sign-in flow (Google or Email/Passkey) against `cloudOrigin`.
+    public func beginCloudOAuthSignIn(provider: String?) -> URL? {
+        let verifier = Self.randomURLSafeBase64(byteCount: 32)
+        let stateToken = Self.randomURLSafeBase64(byteCount: 24)
+        let challengeData = Data(SHA256.hash(data: Data(verifier.utf8)))
+        let challenge = challengeData
+            .base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+
+        let origin = cloudOrigin.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        UserDefaults.standard.set(verifier, forKey: Self.pendingOAuthVerifierKey)
+        UserDefaults.standard.set(stateToken, forKey: Self.pendingOAuthStateKey)
+        UserDefaults.standard.set(origin, forKey: Self.pendingOAuthOriginKey)
+
+        guard var comps = URLComponents(string: "\(origin)/oauth/authorize") else { return nil }
+        var items = [
+            URLQueryItem(name: "response_type", value: "code"),
+            URLQueryItem(name: "client_id", value: Self.oauthClientID),
+            URLQueryItem(name: "redirect_uri", value: Self.oauthRedirectURI),
+            URLQueryItem(name: "scope", value: "openid email offline_access app"),
+            URLQueryItem(name: "state", value: stateToken),
+            URLQueryItem(name: "code_challenge", value: challenge),
+            URLQueryItem(name: "code_challenge_method", value: "S256"),
+        ]
+        if let provider, !provider.isEmpty {
+            items.append(URLQueryItem(name: "provider", value: provider))
+        }
+        comps.queryItems = items
+        return comps.url
+    }
+
+    /// Completes the OAuth 2.0 PKCE S256 callback (`dev.qrybase:/oauth/callback?code=...&state=...`) by exchanging
+    /// the authorization code for an access token and automatically registering this device.
+    public func completeCloudOAuthCallbackAsync(code: String, stateParam: String?) async {
+        let expectedState = UserDefaults.standard.string(forKey: Self.pendingOAuthStateKey)
+        let verifier = UserDefaults.standard.string(forKey: Self.pendingOAuthVerifierKey) ?? ""
+        let savedOrigin = UserDefaults.standard.string(forKey: Self.pendingOAuthOriginKey) ?? cloudOrigin
+        UserDefaults.standard.removeObject(forKey: Self.pendingOAuthStateKey)
+        UserDefaults.standard.removeObject(forKey: Self.pendingOAuthVerifierKey)
+        UserDefaults.standard.removeObject(forKey: Self.pendingOAuthOriginKey)
+
+        if let expectedState, !expectedState.isEmpty, stateParam != expectedState {
+            setError("Sign-in state mismatch. Please try signing in again.")
+            return
+        }
+        guard !verifier.isEmpty, let tokenURL = URL(string: "\(savedOrigin)/oauth/token") else {
+            setError("Sign-in session expired. Please try again.")
+            return
+        }
+
+        isSyncingCloud = true
+        defer { isSyncingCloud = false }
+
+        do {
+            var req = URLRequest(url: tokenURL)
+            req.httpMethod = "POST"
+            req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+            var form = URLComponents()
+            form.queryItems = [
+                URLQueryItem(name: "grant_type", value: "authorization_code"),
+                URLQueryItem(name: "client_id", value: Self.oauthClientID),
+                URLQueryItem(name: "redirect_uri", value: Self.oauthRedirectURI),
+                URLQueryItem(name: "code", value: code),
+                URLQueryItem(name: "code_verifier", value: verifier),
+            ]
+            req.httpBody = form.percentEncodedQuery?.data(using: .utf8)
+
+            let (data, resp) = try await URLSession.shared.data(for: req)
+            let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            guard (200 ..< 300).contains(status),
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let accessToken = json["access_token"] as? String,
+                  !accessToken.isEmpty else {
+                let detail = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["detail"] as? String
+                setError(detail ?? "Unable to complete sign-in (HTTP \(status)).")
+                return
+            }
+            if savedOrigin != cloudOrigin {
+                cloudOrigin = savedOrigin
+                isSelfHosted = (savedOrigin != "https://api.qrybase.dev")
+            }
+            try await signInCloudWithTokenAsync(accessToken)
+        } catch {
+            setError("Sign-in failed: \(error.localizedDescription)")
+        }
     }
 
     /// Connect this native client to `cloudOrigin` with a bearer token (minted via Web Portal OAuth 2.0 PKCE),

@@ -696,17 +696,241 @@ struct NeutralOutlineButtonStyle: ButtonStyle {
     var theme: QryBaseTheme = .dark
 
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.system(size: 12, weight: .medium))
-            .foregroundStyle(theme.text)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5)
-            .background(configuration.isPressed ? theme.hover : theme.panel)
+        NeutralOutlineBody(configuration: configuration, theme: theme)
+    }
+
+    private struct NeutralOutlineBody: View {
+        let configuration: Configuration
+        let theme: QryBaseTheme
+        @State private var isHovered = false
+
+        var body: some View {
+            configuration.label
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(theme.text)
+                .padding(.horizontal, 11)
+                .padding(.vertical, 6)
+                .background(
+                    configuration.isPressed
+                        ? theme.hover
+                        : (isHovered ? theme.hover.opacity(0.85) : theme.panel)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .stroke(isHovered ? theme.muted.opacity(0.6) : theme.border, lineWidth: 1)
+                )
+                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .onHover { isHovered = $0 }
+                .focusEffectDisabled()
+        }
+    }
+}
+
+struct QBPrimaryEmeraldButtonStyle: ButtonStyle {
+    var accent: Color = QryBasePalette.brandEmerald
+    var foreground: Color = Color(red: 0x0D / 255.0, green: 0x0D / 255.0, blue: 0x0D / 255.0)
+
+    func makeBody(configuration: Configuration) -> some View {
+        QBPrimaryBody(configuration: configuration, accent: accent, foreground: foreground)
+    }
+
+    private struct QBPrimaryBody: View {
+        let configuration: Configuration
+        let accent: Color
+        let foreground: Color
+        @State private var isHovered = false
+
+        var body: some View {
+            configuration.label
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(foreground)
+                .padding(.horizontal, 13)
+                .padding(.vertical, 6)
+                .background(accent.opacity(configuration.isPressed ? 0.80 : (isHovered ? 0.92 : 1.0)))
+                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .onHover { isHovered = $0 }
+                .focusEffectDisabled()
+        }
+    }
+}
+
+struct QBModalCloseButton: View {
+    let theme: QryBaseTheme
+    let action: () -> Void
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "xmark")
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(isHovered ? theme.text : theme.muted)
+                .frame(width: 26, height: 26)
+                .background(isHovered ? theme.hover : theme.toolbar.opacity(0.85))
+                .overlay(Circle().stroke(theme.border.opacity(isHovered ? 0.95 : 0.6), lineWidth: 1))
+                .clipShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .focusEffectDisabled()
+        .keyboardShortcut(.cancelAction)
+        .onHover { isHovered = $0 }
+        .help("Close (Esc)")
+    }
+}
+
+struct QBGoogleLogoMark: View {
+    var size: CGFloat = 15
+
+    var body: some View {
+        Canvas { ctx, canvasSize in
+            let s = min(canvasSize.width, canvasSize.height) / 24.0
+            let ox = (canvasSize.width - 24 * s) / 2
+            let oy = (canvasSize.height - 24 * s) / 2
+            let cx = ox + 12 * s
+            let cy = oy + 12 * s
+            let radius = 8.4 * s
+            let strokeW = 3.7 * s
+
+            func arc(_ startDeg: Double, _ endDeg: Double, color: Color) {
+                var p = Path()
+                p.addArc(
+                    center: CGPoint(x: cx, y: cy),
+                    radius: radius,
+                    startAngle: .degrees(startDeg),
+                    endAngle: .degrees(endDeg),
+                    clockwise: false
+                )
+                ctx.stroke(p, with: .color(color), style: StrokeStyle(lineWidth: strokeW, lineCap: .butt))
+            }
+
+            arc(-42, 42, color: Color(red: 0.259, green: 0.522, blue: 0.957))
+            arc(42, 152, color: Color(red: 0.204, green: 0.659, blue: 0.325))
+            arc(152, 215, color: Color(red: 0.984, green: 0.737, blue: 0.020))
+            arc(215, 318, color: Color(red: 0.918, green: 0.263, blue: 0.208))
+
+            var bar = Path()
+            bar.addRect(CGRect(x: cx, y: cy - strokeW * 0.48, width: radius + strokeW * 0.48, height: strokeW * 0.96))
+            ctx.fill(bar, with: .color(Color(red: 0.259, green: 0.522, blue: 0.957)))
+        }
+        .frame(width: size, height: size)
+        .accessibilityHidden(true)
+    }
+}
+
+struct QryBaseAppMark: View {
+    var size: CGFloat = 46
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: size * 0.26, style: .continuous)
+                .fill(
+                    LinearGradient(
+                        colors: [Color(white: 0.16), Color(white: 0.10)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: size * 0.26, style: .continuous)
+                        .stroke(QryBasePalette.brandEmerald.opacity(0.45), lineWidth: 1.2)
+                )
+                .shadow(color: QryBasePalette.brandEmerald.opacity(0.18), radius: 10, y: 3)
+            Image(systemName: "cylinder.split.1x2.fill")
+                .font(.system(size: size * 0.42, weight: .semibold))
+                .foregroundStyle(QryBasePalette.brandEmerald)
+        }
+        .frame(width: size, height: size)
+    }
+}
+
+struct QBSelectMenu<MenuContent: View>: View {
+    let title: String
+    var icon: String? = nil
+    let theme: QryBaseTheme
+    var width: CGFloat? = nil
+    var height: CGFloat = 30
+    @ViewBuilder let menuContent: () -> MenuContent
+    @State private var isHovered = false
+
+    var body: some View {
+        Menu {
+            menuContent()
+        } label: {
+            HStack(spacing: 5) {
+                if let icon {
+                    Image(systemName: icon)
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(theme.muted)
+                }
+                Text(title)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(theme.text)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.system(size: 8.5, weight: .semibold))
+                    .foregroundStyle(theme.muted)
+            }
+            .padding(.horizontal, 9)
+            .frame(height: height)
+            .frame(maxWidth: width == nil ? .infinity : width)
+            .background(isHovered ? theme.hover : theme.canvas)
             .overlay(
-                RoundedRectangle(cornerRadius: 6)
-                    .stroke(theme.border, lineWidth: 1)
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .stroke(isHovered ? theme.muted.opacity(0.6) : theme.border, lineWidth: 1)
             )
-            .cornerRadius(6)
+            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .focusEffectDisabled()
+        .frame(width: width)
+        .onHover { isHovered = $0 }
+    }
+}
+
+struct QBTextInputField: View {
+    let placeholder: String
+    @Binding var text: String
+    var icon: String? = nil
+    var isSecure: Bool = false
+    var mono: Bool = false
+    var disabled: Bool = false
+    let theme: QryBaseTheme
+    var onSubmit: (() -> Void)? = nil
+    @FocusState private var isFocused: Bool
+
+    var body: some View {
+        HStack(spacing: 8) {
+            if let icon {
+                Image(systemName: icon)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(isFocused ? QryBasePalette.brandEmerald : theme.muted)
+            }
+            Group {
+                if isSecure {
+                    SecureField(placeholder, text: $text)
+                } else {
+                    TextField(placeholder, text: $text)
+                }
+            }
+            .textFieldStyle(.plain)
+            .font(.system(size: 12.5, design: mono ? .monospaced : .default))
+            .foregroundStyle(disabled ? theme.muted : theme.text)
+            .disabled(disabled)
+            .focused($isFocused)
+            .onSubmit { onSubmit?() }
+        }
+        .padding(.horizontal, 10)
+        .frame(height: 34)
+        .background(theme.canvas)
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .stroke(
+                    isFocused ? QryBasePalette.brandEmerald.opacity(0.85) : theme.border,
+                    lineWidth: isFocused ? 1.5 : 1
+                )
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 }
 

@@ -1505,23 +1505,66 @@ fn build_workspace_window(app: &adw::Application, open_dialogs: Rc<Cell<u32>>) {
         let saved_summary = Rc::clone(&saved_summary);
         let refresh_sidebar_account = Rc::clone(&refresh_sidebar_account);
         vaults_btn.connect_clicked(move |_| {
+            let has_session = !saved_token.borrow().is_empty();
             let dialog = adw::AlertDialog::new(
-                Some("Organizations, Teams & E2EE Sync"),
-                Some("Connect to QryBase Cloud or your self-hosted server to manage Personal, Organization (org:<id>), and Team (team:<id>) sync vaults."),
+                Some(if has_session {
+                    "QryBase Account & Vaults"
+                } else {
+                    "Sign in to QryBase"
+                }),
+                Some("Sync encrypted database connections, saved queries, and team vaults across all your devices."),
             );
             dialog.add_response("close", "Close");
             dialog.set_default_response(Some("close"));
             dialog.set_close_response("close");
 
-            let content = GtkBox::new(Orientation::Vertical, 8);
-            content.set_width_request(440);
+            let content = GtkBox::new(Orientation::Vertical, 10);
+            content.set_width_request(400);
+
+            if !has_session {
+                let google_btn = Button::with_label("Continue with Google");
+                google_btn.add_css_class("qb-btn-google");
+                {
+                    let saved_origin = Rc::clone(&saved_origin);
+                    google_btn.connect_clicked(move |_| {
+                        let origin = saved_origin.borrow().clone();
+                        let url = format!(
+                            "{origin}/oauth/authorize?response_type=code&client_id=qrybase-linux&redirect_uri=dev.qrybase%3A%2Foauth%2Fcallback&scope=openid+email+offline_access+app&provider=google"
+                        );
+                        let _ = std::process::Command::new("xdg-open").arg(&url).spawn();
+                    });
+                }
+                content.append(&google_btn);
+
+                let email_btn = Button::with_label("Continue with Email or Passkey →");
+                email_btn.add_css_class("qb-btn-neutral");
+                {
+                    let saved_origin = Rc::clone(&saved_origin);
+                    email_btn.connect_clicked(move |_| {
+                        let origin = saved_origin.borrow().clone();
+                        let portal = if origin.contains("api.qrybase.dev") {
+                            "https://account.qrybase.dev".to_owned()
+                        } else {
+                            origin
+                        };
+                        let _ = std::process::Command::new("xdg-open").arg(&portal).spawn();
+                    });
+                }
+                content.append(&email_btn);
+
+                let signup_btn = gtk4::LinkButton::with_label(
+                    "https://account.qrybase.dev/?mode=register",
+                    "New to QryBase? Create a free account",
+                );
+                content.append(&signup_btn);
+            }
 
             let origin_entry = Entry::new();
-            origin_entry.set_placeholder_text(Some("https://api.qrybase.dev"));
+            origin_entry.set_placeholder_text(Some("https://qrybase.company.internal"));
             origin_entry.set_text(&saved_origin.borrow());
 
             let token_entry = Entry::new();
-            token_entry.set_placeholder_text(Some("Portal OAuth access token (never logged)"));
+            token_entry.set_placeholder_text(Some("Access token"));
             token_entry.set_visibility(false);
             token_entry.set_text(&saved_token.borrow());
 
@@ -1535,16 +1578,19 @@ fn build_workspace_window(app: &adw::Application, open_dialogs: Rc<Cell<u32>>) {
             name_row.append(&ws_name_entry);
             name_row.append(&ws_slug_entry);
 
-            let has_session = !saved_token.borrow().is_empty();
             let btn_row = GtkBox::new(Orientation::Horizontal, 6);
             let load_btn = Button::with_label(if has_session {
-                "Refresh Vaults"
+                "Sync Vaults"
             } else {
-                "Connect & Load Vaults"
+                "Connect Token"
             });
+            load_btn.add_css_class("qb-btn-primary");
             let create_org_btn = Button::with_label("Create Org");
+            create_org_btn.add_css_class("qb-btn-neutral");
             let create_team_btn = Button::with_label("Create Team");
+            create_team_btn.add_css_class("qb-btn-neutral");
             let sign_out_btn = Button::with_label("Sign Out");
+            sign_out_btn.add_css_class("qb-btn-neutral");
             sign_out_btn.set_visible(has_session);
             btn_row.append(&load_btn);
             btn_row.append(&create_org_btn);
@@ -1554,17 +1600,32 @@ fn build_workspace_window(app: &adw::Application, open_dialogs: Rc<Cell<u32>>) {
             let initial_label_text = if !saved_summary.borrow().is_empty() {
                 saved_summary.borrow().clone()
             } else {
-                "Sign in at account.qrybase.dev (or your self-hosted portal) and paste your token to load Personal, Org, and Team vaults.".to_owned()
+                "End-to-end encrypted · Built by Pixel Haven".to_owned()
             };
             let summary_lbl = Label::new(Some(&initial_label_text));
             summary_lbl.set_wrap(true);
             summary_lbl.set_xalign(0.0);
 
-            content.append(&origin_entry);
-            content.append(&token_entry);
-            content.append(&name_row);
-            content.append(&btn_row);
-            content.append(&summary_lbl);
+            // Collapse self-hosted server & manual token controls cleanly when signed out
+            let self_host_exp = gtk4::Expander::new(Some("Self-hosted server"));
+            self_host_exp.set_child(Some(&origin_entry));
+
+            let adv_box = GtkBox::new(Orientation::Vertical, 8);
+            adv_box.append(&token_entry);
+            adv_box.append(&name_row);
+            adv_box.append(&btn_row);
+
+            if has_session {
+                content.append(&summary_lbl);
+                content.append(&adv_box);
+                content.append(&self_host_exp);
+            } else {
+                let token_exp = gtk4::Expander::new(Some("Sign in with an API token instead"));
+                token_exp.set_child(Some(&adv_box));
+                content.append(&self_host_exp);
+                content.append(&token_exp);
+                content.append(&summary_lbl);
+            }
             dialog.set_extra_child(Some(&content));
 
             {

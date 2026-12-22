@@ -534,18 +534,13 @@ struct WorkspaceView: View {
                     Text("Schema:")
                         .font(.system(size: 10.5))
                         .foregroundStyle(t.muted)
-                    Picker("Schema", selection: Binding(
-                        get: { state.activeSchema },
-                        set: { nextSchema in
-                            Task { await state.switchSchemaAsync(nextSchema) }
-                        }
-                    )) {
+                    QBSelectMenu(title: state.activeSchema, icon: "square.stack.3d.up", theme: t, height: 24) {
                         ForEach(state.schemas, id: \.self) { sc in
-                            Text(sc).tag(sc)
+                            Button(sc) {
+                                Task { await state.switchSchemaAsync(sc) }
+                            }
                         }
                     }
-                    .labelsHidden()
-                    .frame(maxWidth: .infinity)
                 }
                 .padding(.horizontal, 8)
                 .padding(.bottom, 6)
@@ -983,22 +978,28 @@ struct WorkspaceView: View {
                     ? (state.tableInfo(named: state.activeTable)?.columns.map(\.name) ?? [])
                     : state.currentColumns.map(\.name)
                 HStack(spacing: 8) {
-                    Picker("Column", selection: $state.filterColumn) {
-                        Text("Column…").tag("")
+                    QBSelectMenu(
+                        title: state.filterColumn.isEmpty ? "Column…" : state.filterColumn,
+                        theme: t,
+                        width: 136,
+                        height: 24
+                    ) {
+                        Button("Column…") { state.filterColumn = "" }
                         ForEach(Array(filterColumns.enumerated()), id: \.offset) { _, colName in
-                            Text(colName).tag(colName)
+                            Button(colName) { state.filterColumn = colName }
                         }
                     }
-                    .labelsHidden()
-                    .frame(width: 130)
 
-                    Picker("Operator", selection: $state.filterOp) {
+                    QBSelectMenu(
+                        title: state.filterOp.label,
+                        theme: t,
+                        width: 118,
+                        height: 24
+                    ) {
                         ForEach(FilterOperatorChoice.allCases, id: \.self) { op in
-                            Text(op.label).tag(op)
+                            Button(op.label) { state.filterOp = op }
                         }
                     }
-                    .labelsHidden()
-                    .frame(width: 115)
 
                     if state.filterOp.needsValue {
                         TextField("Value...", text: $state.filterValue)
@@ -1459,14 +1460,17 @@ struct WorkspaceView: View {
                     .lineLimit(1)
                 Spacer()
 
-                Picker("Limit", selection: $state.sqlRowLimit) {
-                    Text("No limit").tag(0)
-                    Text("Limit 100").tag(100)
-                    Text("Limit 500").tag(500)
-                    Text("Limit 5000").tag(5000)
+                QBSelectMenu(
+                    title: state.sqlRowLimit == 0 ? "No limit" : "Limit \(state.sqlRowLimit)",
+                    theme: t,
+                    width: 102,
+                    height: 24
+                ) {
+                    Button("No limit") { state.sqlRowLimit = 0 }
+                    Button("Limit 100") { state.sqlRowLimit = 100 }
+                    Button("Limit 500") { state.sqlRowLimit = 500 }
+                    Button("Limit 5000") { state.sqlRowLimit = 5000 }
                 }
-                .labelsHidden()
-                .frame(width: 96)
 
                 Menu("Export") {
                     Button("CSV…") { saveExport(format: "csv", ext: "csv") }
@@ -1996,19 +2000,17 @@ struct WorkspaceView: View {
             }
 
             HStack(spacing: 6) {
-                Picker("Provider", selection: $state.aiProvider) {
+                QBSelectMenu(title: state.aiProvider.shortName, icon: "sparkles", theme: t, height: 26) {
                     ForEach(AiProviderChoice.allCases, id: \.self) { p in
-                        Text(p.shortName).tag(p)
+                        Button(p.shortName) { state.aiProvider = p }
                     }
                 }
-                .labelsHidden()
 
-                Picker("Privacy", selection: $state.aiPrivacy) {
+                QBSelectMenu(title: state.aiPrivacy.rawValue, icon: "lock.shield", theme: t, height: 26) {
                     ForEach(AiPrivacyChoice.allCases, id: \.self) { p in
-                        Text(p.rawValue).tag(p)
+                        Button(p.rawValue) { state.aiPrivacy = p }
                     }
                 }
-                .labelsHidden()
             }
 
             if !configured {

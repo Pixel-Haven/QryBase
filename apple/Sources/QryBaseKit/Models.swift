@@ -4246,12 +4246,15 @@ public final class QryBaseAppState: ObservableObject {
         // Handle OAuth 2.0 PKCE callback (`dev.qrybase:/oauth/callback` or `qrybase://oauth/callback`)
         if (url.host?.lowercased() == "oauth" && url.path == "/callback") || url.path == "/oauth/callback" {
             if let errCode = comps.queryItems?.first(where: { $0.name == "error" })?.value {
-                setError("OAuth sign-in declined or failed: \(errCode)")
+                setError("Sign-in declined or failed: \(errCode)")
                 return
             }
             if let code = comps.queryItems?.first(where: { $0.name == "code" })?.value, !code.isEmpty {
-                let iss = comps.queryItems?.first(where: { $0.name == "iss" })?.value
-                setStatus("Received OAuth PKCE callback\(iss.map { " from \($0)" } ?? "").")
+                let stParam = comps.queryItems?.first(where: { $0.name == "state" })?.value
+                setStatus("Completing sign-in…")
+                Task { [weak self] in
+                    await self?.completeCloudOAuthCallbackAsync(code: code, stateParam: stParam)
+                }
             }
             return
         }

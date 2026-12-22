@@ -1451,21 +1451,20 @@ public sealed partial class MainWindow : Window
         {
             if (_closed || RootGrid.XamlRoot is null) return;
 
+            var signedIn = !string.IsNullOrWhiteSpace(_cachedAccountEmail) || !string.IsNullOrWhiteSpace(_syncBearerToken);
             var originBox = new TextBox
             {
-                Header = "Cloud or Self-Hosted Origin",
-                Text = _syncOrigin,
-                PlaceholderText = "https://api.qrybase.dev"
+                PlaceholderText = "https://qrybase.company.internal",
+                Text = _syncOrigin
             };
             var tokenBox = new PasswordBox
             {
-                Header = "Portal OAuth Access Token (in-memory / never logged)",
-                Password = _syncBearerToken,
-                PlaceholderText = "Paste bearer token from account.qrybase.dev"
+                PlaceholderText = "Paste access token",
+                Password = _syncBearerToken
             };
             var wsNameBox = new TextBox
             {
-                Header = "New Organization or Team Name",
+                Header = "Organization or Team Name",
                 PlaceholderText = "e.g. PixelHaven Engineering"
             };
             var wsSlugBox = new TextBox
@@ -1477,14 +1476,13 @@ public sealed partial class MainWindow : Window
             {
                 Text = !string.IsNullOrEmpty(_cachedVaultSummary)
                     ? _cachedVaultSummary
-                    : "Connect to inspect Personal, Organization (org:<id>), and Team (team:<id>) E2EE sync vaults.",
+                    : "End-to-end encrypted · Built by Pixel Haven",
                 TextWrapping = TextWrapping.Wrap,
-                FontFamily = new FontFamily("Cascadia Mono, Consolas"),
                 FontSize = 11.5
             };
 
             var btnRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-            var loadBtn = new Button { Content = string.IsNullOrEmpty(_cachedAccountEmail) ? "Connect & Load Vaults" : "Refresh Vaults" };
+            var loadBtn = new Button { Content = signedIn ? "Sync Vaults" : "Connect Token" };
             var orgBtn = new Button { Content = "Create Org" };
             var teamBtn = new Button { Content = "Create Team" };
             var signOutBtn = new Button { Content = "Sign Out", Visibility = string.IsNullOrEmpty(_syncBearerToken) ? Visibility.Collapsed : Visibility.Visible };
@@ -1497,9 +1495,9 @@ public sealed partial class MainWindow : Window
             {
                 ClearPersistedCloudSession();
                 tokenBox.Password = "";
-                loadBtn.Content = "Connect & Load Vaults";
+                loadBtn.Content = "Connect Token";
                 signOutBtn.Visibility = Visibility.Collapsed;
-                statusBlock.Text = "Signed out. Paste a token from account.qrybase.dev to reconnect.";
+                statusBlock.Text = "Signed out.";
                 FooterStatus.Text = "Signed out of cloud sync";
             };
 
@@ -1603,19 +1601,99 @@ public sealed partial class MainWindow : Window
                 }
             };
 
-            var stack = new StackPanel { Spacing = 10, MinWidth = 420 };
-            stack.Children.Add(originBox);
-            stack.Children.Add(tokenBox);
-            stack.Children.Add(wsNameBox);
-            stack.Children.Add(wsSlugBox);
-            stack.Children.Add(btnRow);
-            stack.Children.Add(statusBlock);
+            var stack = new StackPanel { Spacing = 10, MinWidth = 400 };
+            if (!signedIn)
+            {
+                stack.Children.Add(new TextBlock
+                {
+                    Text = "Sync encrypted database connections, saved queries, and team vaults across all your devices.",
+                    TextWrapping = TextWrapping.Wrap,
+                    FontSize = 12.5
+                });
+
+                var googleBtn = new Button
+                {
+                    Content = "Continue with Google",
+                    HorizontalAlignment = HorizontalAlignment.Stretch,
+                    Height = 38,
+                    Background = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 0xF5, 0xF5, 0xF5)),
+                    Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 0x11, 0x11, 0x11)),
+                    FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+                    CornerRadius = new CornerRadius(8)
+                };
+                googleBtn.Click += async (_, _) =>
+                {
+                    var url = $"{_syncOrigin.TrimEnd('/')}/oauth/authorize?response_type=code&client_id=qrybase-windows&redirect_uri=dev.qrybase%3A%2Foauth%2Fcallback&scope=openid+email+offline_access+app&provider=google";
+                    if (Uri.TryCreate(url, UriKind.Absolute, out var uri))
+                        await Windows.System.Launcher.LaunchUriAsync(uri);
+                };
+
+                var emailBtn = new Button
+                {
+                    Content = "Continue with Email or Passkey  →",
+                    HorizontalAlignment = HorizontalAlignment.Stretch,
+                    Height = 38,
+                    CornerRadius = new CornerRadius(8)
+                };
+                emailBtn.Click += async (_, _) =>
+                {
+                    var portal = _syncOrigin.Contains("api.qrybase.dev", StringComparison.OrdinalIgnoreCase)
+                        ? "https://account.qrybase.dev"
+                        : _syncOrigin.TrimEnd('/');
+                    if (Uri.TryCreate(portal, UriKind.Absolute, out var uri))
+                        await Windows.System.Launcher.LaunchUriAsync(uri);
+                };
+
+                var signUpLink = new HyperlinkButton
+                {
+                    Content = "New to QryBase? Create a free account",
+                    NavigateUri = new Uri("https://account.qrybase.dev/?mode=register"),
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    FontSize = 12
+                };
+
+                stack.Children.Add(googleBtn);
+                stack.Children.Add(emailBtn);
+                stack.Children.Add(signUpLink);
+            }
+
+            var selfHostExpander = new Expander
+            {
+                Header = "Self-hosted server",
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                Content = originBox
+            };
+
+            var advancedStack = new StackPanel { Spacing = 8 };
+            advancedStack.Children.Add(tokenBox);
+            advancedStack.Children.Add(wsNameBox);
+            advancedStack.Children.Add(wsSlugBox);
+            advancedStack.Children.Add(btnRow);
+
+            if (signedIn)
+            {
+                stack.Children.Add(statusBlock);
+                stack.Children.Add(advancedStack);
+                stack.Children.Add(selfHostExpander);
+            }
+            else
+            {
+                var tokenExpander = new Expander
+                {
+                    Header = "Sign in with an API token instead",
+                    HorizontalAlignment = HorizontalAlignment.Stretch,
+                    Content = advancedStack
+                };
+                stack.Children.Add(selfHostExpander);
+                stack.Children.Add(tokenExpander);
+                stack.Children.Add(statusBlock);
+            }
 
             var dialog = new ContentDialog
             {
-                Title = "Organizations, Teams & E2EE Sync",
+                Title = signedIn ? "QryBase Account & Vaults" : "Sign in to QryBase",
                 Content = stack,
-                CloseButtonText = "Close",
+                CloseButtonText = "Done",
                 XamlRoot = RootGrid.XamlRoot
             };
             await dialog.ShowAsync();
