@@ -263,6 +263,10 @@ final class QryBaseAppDelegate: NSObject, NSApplicationDelegate {
                 window.orderOut(nil)
             }
             NSApp.terminate(nil)
+            // Guarantee exit during OTA swap even if AppKit defers termination on a dismissing SwiftUI sheet.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+                Darwin.exit(0)
+            }
         }
     }
 

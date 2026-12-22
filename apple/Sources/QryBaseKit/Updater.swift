@@ -392,7 +392,13 @@ public enum QryBaseUpdater {
         let pid = ProcessInfo.processInfo.processIdentifier
         let stagingRoot = stagedAppURL.deletingLastPathComponent().deletingLastPathComponent()
         let scriptURL = stagingRoot.appendingPathComponent("apply_ota_update.sh")
-        let backupPath = target.path + ".ota-backup"
+        let targetParent = target.deletingLastPathComponent()
+        let stagedCopyPath = targetParent.appendingPathComponent(".\(target.lastPathComponent).ota-new").path
+        let backupPath = targetParent.appendingPathComponent(".\(target.lastPathComponent).ota-backup").path
+        let logsDir = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Logs/QryBase", isDirectory: true)
+        try? FileManager.default.createDirectory(at: logsDir, withIntermediateDirectories: true)
+        let logPath = logsDir.appendingPathComponent("ota-update.log").path
 
         let script = """
         #!/bin/sh
@@ -400,48 +406,119 @@ public enum QryBaseUpdater {
         OLD_PID=\(pid)
         STAGED=\(shellQuote(stagedAppURL.path))
         TARGET=\(shellQuote(target.path))
+        NEW_STAGE=\(shellQuote(stagedCopyPath))
         BACKUP=\(shellQuote(backupPath))
         STAGE_ROOT=\(shellQuote(stagingRoot.path))
+        LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+
+        log() {
+          printf '[%s] %s\\n' "$(/bin/date -u '+%Y-%m-%dT%H:%M:%SZ')" "$1"
+        }
+
+        log "Starting OTA swap: OLD_PID=$OLD_PID STAGED=$STAGED TARGET=$TARGET"
 
         i=0
         while kill -0 "$OLD_PID" 2>/dev/null; do
           i=$((i + 1))
-          if [ "$i" -ge 75 ]; then
+          if [ "$i" -eq 50 ]; then
+            COMM="$(/bin/ps -p "$OLD_PID" -o comm= 2>/dev/null || true)"
+            case "$COMM" in
+              *QryBase*)
+                log "Old PID $OLD_PID still alive after 10s; sending SIGTERM"
+                kill -TERM "$OLD_PID" 2>/dev/null || true
+                ;;
+            esac
+          elif [ "$i" -ge 75 ]; then
+            COMM="$(/bin/ps -p "$OLD_PID" -o comm= 2>/dev/null || true)"
+            case "$COMM" in
+              *QryBase*)
+                log "Old PID $OLD_PID still alive after 15s; sending SIGKILL"
+                kill -KILL "$OLD_PID" 2>/dev/null || true
+                sleep 0.5
+                ;;
+            esac
             break
           fi
           sleep 0.2
         done
 
-        rm -rf "$BACKUP"
+        if [ ! -d "$STAGED" ] || [ ! -f "$STAGED/Contents/Info.plist" ]; then
+          log "ERROR: Staged app missing or incomplete at $STAGED"
+          exit 1
+        fi
+
+        rm -rf "$NEW_STAGE" "$BACKUP"
+        log "Copying verified bundle into target volume via ditto"
+        if ! /usr/bin/ditto "$STAGED" "$NEW_STAGE"; then
+          log "ERROR: ditto failed; aborting without modifying $TARGET"
+          rm -rf "$NEW_STAGE"
+          exit 1
+        fi
+
+        if [ ! -f "$NEW_STAGE/Contents/Info.plist" ] || ! /usr/bin/codesign --verify --deep --strict "$NEW_STAGE"; then
+          log "ERROR: Post-copy bundle integrity verification failed; aborting"
+          rm -rf "$NEW_STAGE"
+          exit 1
+        fi
+
+        /usr/bin/xattr -dr com.apple.quarantine "$NEW_STAGE" 2>/dev/null || true
+
+        log "Performing same-volume atomic swap"
         if [ -e "$TARGET" ]; then
           mv "$TARGET" "$BACKUP"
         fi
-        if mv "$STAGED" "$TARGET"; then
+        if mv "$NEW_STAGE" "$TARGET"; then
           rm -rf "$BACKUP"
-          /usr/bin/xattr -dr com.apple.quarantine "$TARGET" 2>/dev/null || true
-          /usr/bin/open -n "$TARGET"
-          rm -rf "$STAGE_ROOT"
-        else
-          if [ -e "$BACKUP" ] && [ ! -e "$TARGET" ]; then
-            mv "$BACKUP" "$TARGET"
+          log "Swap succeeded; refreshing LaunchServices registration"
+          if [ -x "$LSREGISTER" ]; then
+            "$LSREGISTER" -f "$TARGET" 2>/dev/null || true
           fi
+          launched=0
+          for attempt in 1 2 3; do
+            if /usr/bin/open -n "$TARGET"; then
+              launched=1
+              log "Relaunched $TARGET on attempt $attempt"
+              break
+            fi
+            log "open -n failed on attempt $attempt; retrying"
+            sleep 0.5
+          done
+          rm -rf "$STAGE_ROOT" 2>/dev/null || true
+          if [ "$launched" -ne 1 ]; then
+            log "ERROR: Could not relaunch $TARGET after 3 attempts"
+            exit 1
+          fi
+        else
+          log "ERROR: Atomic rename into $TARGET failed; restoring backup"
+          if [ -e "$BACKUP" ] && [ ! -e "$TARGET" ]; then
+            mv "$BACKUP" "$TARGET" || true
+          fi
+          rm -rf "$NEW_STAGE"
           exit 1
         fi
         """
         try script.write(to: scriptURL, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: scriptURL.path)
 
-        let parentDir = target.deletingLastPathComponent().path
+        let parentDir = targetParent.path
         if FileManager.default.isWritableFile(atPath: parentDir) {
-            let proc = Process()
-            proc.executableURL = URL(fileURLWithPath: "/bin/sh")
-            proc.arguments = [scriptURL.path]
-            proc.standardOutput = FileHandle.nullDevice
-            proc.standardError = FileHandle.nullDevice
-            try proc.run()
+            let launcher = Process()
+            launcher.executableURL = URL(fileURLWithPath: "/bin/sh")
+            launcher.arguments = [
+                "-c",
+                "nohup /bin/sh \"$1\" </dev/null >>\"$2\" 2>&1 &",
+                "qrybase-ota-launcher",
+                scriptURL.path,
+                logPath,
+            ]
+            launcher.standardInput = FileHandle.nullDevice
+            launcher.standardOutput = FileHandle.nullDevice
+            launcher.standardError = FileHandle.nullDevice
+            try launcher.run()
+            launcher.waitUntilExit()
         } else {
             // Target directory (e.g. root-owned /Applications) requires standard macOS administrator authorization.
-            let appleScript = "do shell script \"/bin/sh \" & quoted form of \(appleScriptQuote(scriptURL.path)) & \" >/dev/null 2>&1 &\" with administrator privileges"
+            let appleScript = "do shell script \"nohup /bin/sh \" & quoted form of \(appleScriptQuote(scriptURL.path)) & \" </dev/null >>\" & quoted form of \(appleScriptQuote(logPath)) & \" 2>&1 &\" with administrator privileges"
             try runSyncProcess("/usr/bin/osascript", arguments: ["-e", appleScript])
         }
         #else
