@@ -24,15 +24,18 @@ echo "=== QryBase v${VERSION} Release Pipeline ==="
 # ------------------------------------------------------------------------------
 if [[ "$(uname -s)" == "Darwin" ]]; then
   echo "[1/5] Building macOS Apple Silicon (arm64) .dmg, .zip, and CLI..."
-  "${ROOT_DIR}/apple/Scripts/bundle-macos-app.sh"
+  "${ROOT_DIR}/apple/scripts/bundle-macos-app.sh"
   (cd "${ROOT_DIR}" && MACOSX_DEPLOYMENT_TARGET=14.0 cargo build --release -p qb-cli)
 
   DEV_ID_HASH="$(security find-identity -v -p codesigning 2>/dev/null | sed -n 's/^[[:space:]]*[0-9]*)[[:space:]]*\([0-9A-F]\{40\}\)[[:space:]]*"Developer ID Application:.*$/\1/p' | head -n 1 || true)"
   NOTARY_PROFILE="${QRYBASE_NOTARY_PROFILE:-}"
   if [[ -z "${NOTARY_PROFILE}" && -n "${DEV_ID_HASH}" ]]; then
-    if xcrun notarytool history --keychain-profile "qrybase-notary" >/dev/null 2>&1; then
-      NOTARY_PROFILE="qrybase-notary"
-    fi
+    for candidate in pixelhaven-notary qrybase-notary; do
+      if xcrun notarytool history --keychain-profile "${candidate}" >/dev/null 2>&1; then
+        NOTARY_PROFILE="${candidate}"
+        break
+      fi
+    done
   fi
 
   # .zip via ditto (preserves resource forks, symlinks, and code signature)

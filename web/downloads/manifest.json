@@ -1,9 +1,9 @@
 {
   "version": "0.2.2",
-  "build_number": 11,
-  "commit": "d6f66d5",
-  "built_at": "2026-12-21T10:09:50Z",
-  "release_notes": "QryBase v0.2.2: Organizations, nested org teams, incoming invitations, multi-scope (personal/org/team) zero-knowledge E2EE sync, and unified native workbench UI across macOS, Linux, and Windows.",
+  "build_number": 12,
+  "commit": "7961cd9",
+  "built_at": "2026-12-22T07:28:03Z",
+  "release_notes": "QryBase v0.2.2: Organizations, nested org teams, incoming invitations, multi-scope zero-knowledge E2EE sync, Apple-notarized macOS app, and unified native workbench UI.",
   "checksums_url": "downloads/SHA256SUMS.txt",
   "artifacts": [
     {
@@ -35,9 +35,9 @@
       "arch": "arm64",
       "kind": "desktop",
       "label": "macOS 14+ Apple Silicon Installer (.dmg)",
-      "size_bytes": 11704627,
+      "size_bytes": 11759438,
       "size_human": "11.2 MB",
-      "sha256": "09761858c7e4a3c6cc450dfc33789134e99156563256a0748d96345d076bc79f"
+      "sha256": "12b999a702ea79be5e18b855d65179714777f7983a8a5053ff866ed1653241f1"
     },
     {
       "filename": "QryBase-0.2.2-macos-arm64.zip",
@@ -46,9 +46,9 @@
       "arch": "arm64",
       "kind": "desktop",
       "label": "macOS 14+ Apple Silicon App Archive (.zip)",
-      "size_bytes": 10458188,
+      "size_bytes": 10491205,
       "size_human": "10.0 MB",
-      "sha256": "4c233a3cf20badbcf355136267dd4f000c823f69933e18020c5a11c64b1c6305"
+      "sha256": "dbc08f803aaa3d35e37721070c99ed2f89dae7ec34606526d39913a0485d1828"
     },
     {
       "filename": "QryBase-0.2.2-windows-x86_64.zip",
@@ -90,9 +90,9 @@
       "arch": "arm64",
       "kind": "cli",
       "label": "macOS Apple Silicon CLI & MCP Server (.tar.gz)",
-      "size_bytes": 3895248,
+      "size_bytes": 3895294,
       "size_human": "3.7 MB",
-      "sha256": "726785d014cc0c6c68f975776c5ff62c17d5139b60ec0b106e8d9338c9613149"
+      "sha256": "048ed136d74b90e66e661363b9c4dfa6d86e4c0339a9da02c041200aa8968a19"
     },
     {
       "filename": "qrybase-cli-0.2.2-windows-x86_64.zip",

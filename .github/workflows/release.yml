@@ -485,18 +485,47 @@ jobs:
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "${KC_PASS}" "${KEYCHAIN}"
           rm -f "${RUNNER_TEMP}/cert.p12"
 
-      - name: Build macOS .app, .dmg, .zip and CLI
+      - name: Build, sign, and notarize macOS .app, .dmg, .zip and CLI
         env:
           QRYBASE_VERSION: ${{ needs.prepare.outputs.version }}
           QRYBASE_BUILD_NUMBER: ${{ needs.prepare.outputs.build_number }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_ASC_KEY_P8_B64: ${{ secrets.APPLE_ASC_KEY_P8_B64 }}
+          APPLE_ASC_KEY_ID: ${{ secrets.APPLE_ASC_KEY_ID }}
+          APPLE_ASC_ISSUER_ID: ${{ secrets.APPLE_ASC_ISSUER_ID }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
         run: |
           set -euo pipefail
-          ./apple/Scripts/bundle-macos-app.sh
+          ./apple/scripts/bundle-macos-app.sh
           cargo build --release -p qb-cli
+
+          ASC_KEY_FILE=""
+          NOTARY_ARGS=()
+          if [ -n "${APPLE_ASC_KEY_P8_B64:-}" ] && [ -n "${APPLE_ASC_KEY_ID:-}" ] && [ -n "${APPLE_ASC_ISSUER_ID:-}" ]; then
+            ASC_KEY_FILE="${RUNNER_TEMP}/AuthKey_${APPLE_ASC_KEY_ID}.p8"
+            echo "${APPLE_ASC_KEY_P8_B64}" | base64 --decode > "${ASC_KEY_FILE}"
+            chmod 600 "${ASC_KEY_FILE}"
+            NOTARY_ARGS=(--key "${ASC_KEY_FILE}" --key-id "${APPLE_ASC_KEY_ID}" --issuer "${APPLE_ASC_ISSUER_ID}")
+          elif [ -n "${APPLE_ID:-}" ] && [ -n "${APPLE_APP_PASSWORD:-}" ] && [ -n "${APPLE_TEAM_ID:-}" ]; then
+            NOTARY_ARGS=(--apple-id "${APPLE_ID}" --password "${APPLE_APP_PASSWORD}" --team-id "${APPLE_TEAM_ID}")
+          fi
+          trap 'rm -f "${ASC_KEY_FILE}"' EXIT
+
+          DEV_ID_HASH="$(security find-identity -v -p codesigning 2>/dev/null | sed -n 's/^[[:space:]]*[0-9]*)[[:space:]]*\([0-9A-F]\{40\}\)[[:space:]]*"Developer ID Application:.*$/\1/p' | head -n 1 || true)"
 
           mkdir -p dist-macos
           ZIP_PATH="dist-macos/QryBase-${QRYBASE_VERSION}-macos-arm64.zip"
           ditto -c -k --sequesterRsrc --keepParent apple/dist/QryBase.app "${ZIP_PATH}"
+
+          if [ -n "${DEV_ID_HASH}" ] && [ ${#NOTARY_ARGS[@]} -gt 0 ]; then
+            xcrun notarytool submit "${ZIP_PATH}" "${NOTARY_ARGS[@]}" --wait
+            xcrun stapler staple apple/dist/QryBase.app
+            xcrun stapler validate apple/dist/QryBase.app
+            rm -f "${ZIP_PATH}"
+            ditto -c -k --sequesterRsrc --keepParent apple/dist/QryBase.app "${ZIP_PATH}"
+            spctl --assess --type execute --verbose=2 apple/dist/QryBase.app
+          fi
 
           DMG_STAGE="$(mktemp -d)"
           ditto apple/dist/QryBase.app "${DMG_STAGE}/QryBase.app"
@@ -504,9 +533,13 @@ jobs:
           DMG_PATH="dist-macos/QryBase-${QRYBASE_VERSION}-macos-arm64.dmg"
           hdiutil create -volname "QryBase ${QRYBASE_VERSION}" -srcfolder "${DMG_STAGE}" -ov -format UDZO "${DMG_PATH}" >/dev/null
 
-          DEV_ID_HASH="$(security find-identity -v -p codesigning 2>/dev/null | sed -n 's/^[[:space:]]*[0-9]*)[[:space:]]*\([0-9A-F]\{40\}\)[[:space:]]*"Developer ID Application:.*$/\1/p' | head -n 1 || true)"
           if [ -n "${DEV_ID_HASH}" ]; then
             codesign --force --timestamp --sign "${DEV_ID_HASH}" "${DMG_PATH}"
+            if [ ${#NOTARY_ARGS[@]} -gt 0 ]; then
+              xcrun notarytool submit "${DMG_PATH}" "${NOTARY_ARGS[@]}" --wait
+              xcrun stapler staple "${DMG_PATH}"
+              xcrun stapler validate "${DMG_PATH}"
+            fi
           fi
 
           CLI_STAGE="$(mktemp -d)"
@@ -515,6 +548,12 @@ jobs:
           cp target/release/qrybase "${CLI_DIR}/qrybase"
           if [ -n "${DEV_ID_HASH}" ]; then
             codesign --force --options runtime --timestamp --sign "${DEV_ID_HASH}" --identifier dev.qrybase.cli "${CLI_DIR}/qrybase"
+            if [ ${#NOTARY_ARGS[@]} -gt 0 ]; then
+              CLI_ZIP="${CLI_STAGE}/qrybase-cli.zip"
+              ditto -c -k --keepParent "${CLI_DIR}/qrybase" "${CLI_ZIP}"
+              xcrun notarytool submit "${CLI_ZIP}" "${NOTARY_ARGS[@]}" --wait
+              rm -f "${CLI_ZIP}"
+            fi
           fi
           cp LICENSE "${CLI_DIR}/LICENSE"
           tar -C "${CLI_STAGE}" -czf "dist-macos/qrybase-cli-${QRYBASE_VERSION}-macos-arm64.tar.gz" "qrybase-cli-${QRYBASE_VERSION}-macos-arm64"
