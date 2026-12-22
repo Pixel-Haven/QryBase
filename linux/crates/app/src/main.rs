@@ -2274,17 +2274,17 @@ fn load_linux_cloud_state() -> (String, String, String) {
         .unwrap_or_default();
     // One-time silent migration of legacy plaintext `cloud_session` into AES-256-GCM `secrets.qbvault`.
     let legacy_path = dir.join("cloud_session");
-    if legacy_path.exists() {
-        if let Ok(legacy) = std::fs::read_to_string(&legacy_path) {
-            let trimmed = legacy.trim();
-            if token.is_empty() && !trimmed.is_empty() {
-                if qb_storage::save_local_secret(&dir, "cloudsync", &account, trimmed).is_ok() {
-                    token = trimmed.to_owned();
-                    let _ = std::fs::remove_file(&legacy_path);
-                }
-            } else {
+    if legacy_path.exists()
+        && let Ok(legacy) = std::fs::read_to_string(&legacy_path)
+    {
+        let trimmed = legacy.trim();
+        if token.is_empty() && !trimmed.is_empty() {
+            if qb_storage::save_local_secret(&dir, "cloudsync", &account, trimmed).is_ok() {
+                token = trimmed.to_owned();
                 let _ = std::fs::remove_file(&legacy_path);
             }
+        } else {
+            let _ = std::fs::remove_file(&legacy_path);
         }
     }
     (origin, summary, token)
