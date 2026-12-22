@@ -339,6 +339,13 @@ struct WelcomeView: View {
                         }
 
                         Divider()
+                        if state.cloudSignedIn {
+                            Button {
+                                Task { await state.refreshCloudWorkspaceAsync() }
+                            } label: {
+                                Label("Refresh Orgs & Teams", systemImage: "arrow.triangle.2.circlepath")
+                            }
+                        }
                         Button {
                             state.showSelfHostModal = true
                         } label: {
@@ -1000,6 +1007,13 @@ struct QryBaseSidebarAccountFooter: View {
                     }
                 }
                 Divider()
+                if state.cloudSignedIn {
+                    Button {
+                        Task { await state.refreshCloudWorkspaceAsync() }
+                    } label: {
+                        Label("Refresh Orgs & Teams", systemImage: "arrow.triangle.2.circlepath")
+                    }
+                }
                 Button {
                     state.showSelfHostModal = true
                 } label: {

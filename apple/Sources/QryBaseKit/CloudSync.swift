@@ -155,6 +155,7 @@ public struct CloudSyncWorkspace: Codable, Sendable {
     public let teams: [CloudTeam]
     public let invitations: [CloudIncomingInvitation]
     public let sync: CloudSyncScopesPayload?
+    public let dpop_reauth_needed: Bool?
 }
 
 public struct SyncVaultOption: Identifiable, Hashable, Sendable {
@@ -601,6 +602,44 @@ extension QryBaseAppState {
         }
     }
 
+    public var hasSavedCloudBearerToken: Bool {
+        guard let tok = CloudSyncKeychain.load(account: CloudSyncKeychain.bearerAccount(origin: cloudOrigin)) else {
+            return false
+        }
+        return !tok.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private func ensureDeviceRegisteredForOrigin(_ origin: String, token: String, forceNewKeys: Bool = false) async throws -> String {
+        if !forceNewKeys,
+           let existing = CloudSyncKeychain.load(account: CloudSyncKeychain.dskAccount(origin: origin)),
+           !existing.isEmpty
+        {
+            return existing
+        }
+        let generated = try await Task.detached(priority: .userInitiated) {
+            try QryBaseCore.syncGenerateDeviceKeys()
+        }.value
+        let machineHash = "mac-\(generated.install_id)"
+        let bodyObj: [String: Any] = [
+            "machine_id_hash": machineHash,
+            "install_id": generated.install_id,
+            "platform": "macos",
+            "name": Host.current().localizedName ?? "QryBase Mac",
+            "app_version": QryBaseUpdater.currentAppVersion,
+            "os_version": ProcessInfo.processInfo.operatingSystemVersionString,
+            "key_device_id": generated.key_device_id,
+            "dsk_public_key": generated.dsk_public_b64url,
+            "dek_public_key": generated.dek_public_b64url,
+        ]
+        let bodyData = try JSONSerialization.data(withJSONObject: bodyObj)
+        let bodyJSON = String(data: bodyData, encoding: .utf8) ?? "{}"
+        try await Task.detached(priority: .userInitiated) {
+            try QryBaseCore.syncRegisterDevice(origin: origin, bearer: token, bodyJSON: bodyJSON)
+        }.value
+        CloudSyncKeychain.save(generated.dsk_pkcs8_b64, account: CloudSyncKeychain.dskAccount(origin: origin))
+        return generated.dsk_pkcs8_b64
+    }
+
     /// Connect this native client to `cloudOrigin` with a bearer token (minted via Web Portal OAuth 2.0 PKCE),
     /// register its Ed25519 DSK key-device automatically, and fetch Organizations, Teams, Invitations & Scopes.
     public func signInCloudWithTokenAsync(_ rawToken: String) async throws {
@@ -612,33 +651,7 @@ extension QryBaseAppState {
         isSyncingCloud = true
         defer { isSyncingCloud = false }
 
-        let dskB64: String
-        if let existing = CloudSyncKeychain.load(account: CloudSyncKeychain.dskAccount(origin: origin)), !existing.isEmpty {
-            dskB64 = existing
-        } else {
-            let generated = try await Task.detached(priority: .userInitiated) {
-                try QryBaseCore.syncGenerateDeviceKeys()
-            }.value
-            let machineHash = "mac-\(generated.install_id)"
-            let bodyObj: [String: Any] = [
-                "machine_id_hash": machineHash,
-                "install_id": generated.install_id,
-                "platform": "macos",
-                "name": Host.current().localizedName ?? "QryBase Mac",
-                "app_version": QryBaseUpdater.currentAppVersion,
-                "os_version": ProcessInfo.processInfo.operatingSystemVersionString,
-                "key_device_id": generated.key_device_id,
-                "dsk_public_key": generated.dsk_public_b64url,
-                "dek_public_key": generated.dek_public_b64url,
-            ]
-            let bodyData = try JSONSerialization.data(withJSONObject: bodyObj)
-            let bodyJSON = String(data: bodyData, encoding: .utf8) ?? "{}"
-            try await Task.detached(priority: .userInitiated) {
-                try QryBaseCore.syncRegisterDevice(origin: origin, bearer: token, bodyJSON: bodyJSON)
-            }.value
-            CloudSyncKeychain.save(generated.dsk_pkcs8_b64, account: CloudSyncKeychain.dskAccount(origin: origin))
-            dskB64 = generated.dsk_pkcs8_b64
-        }
+        let dskB64 = try await ensureDeviceRegisteredForOrigin(origin, token: token, forceNewKeys: true)
 
         let ws = try await Task.detached(priority: .userInitiated) {
             try QryBaseCore.syncFetchWorkspace(origin: origin, bearer: token, dskPkcs8B64: dskB64)
@@ -703,9 +716,18 @@ extension QryBaseAppState {
         isSyncingCloud = true
         defer { isSyncingCloud = false }
         do {
-            let ws = try await Task.detached(priority: .userInitiated) {
+            var ws = try await Task.detached(priority: .userInitiated) {
                 try QryBaseCore.syncFetchWorkspace(origin: origin, bearer: token, dskPkcs8B64: dsk)
             }.value
+            if ws.dpop_reauth_needed == true || dsk.isEmpty {
+                if let newDsk = try? await ensureDeviceRegisteredForOrigin(origin, token: token, forceNewKeys: true),
+                   let refreshed = try? await Task.detached(priority: .userInitiated, operation: {
+                       try QryBaseCore.syncFetchWorkspace(origin: origin, bearer: token, dskPkcs8B64: newDsk)
+                   }).value
+                {
+                    ws = refreshed
+                }
+            }
             applyCloudWorkspace(ws)
         } catch {
             let msg = error.localizedDescription.lowercased()

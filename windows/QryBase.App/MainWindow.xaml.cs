@@ -48,11 +48,17 @@ public sealed partial class MainWindow : Window
     private string _syncBearerToken = "";
     private string _cachedAccountEmail = "";
     private string _cachedVaultSummary = "";
+    private string _activeVaultScope = "all";
+    private string _activeVaultLabel = "Personal Vault";
+    private readonly List<CloudOrgEntry> _cloudOrgs = new();
+    private readonly List<CloudTeamEntry> _cloudTeams = new();
     private const string VaultResourceName = "dev.qrybase.cloudsync";
     private static readonly HttpClient UpdateHttp = new() { Timeout = TimeSpan.FromSeconds(8) };
     private const string ActiveSafeMode = "alert";
 
-    private sealed record CloudUiCache(string Origin, string Email, string Summary);
+    private sealed record CloudOrgEntry(string Id, string Name, string Role, string SyncScope);
+    private sealed record CloudTeamEntry(string Id, string Name, string SyncScope);
+    private sealed record CloudUiCache(string Origin, string Email, string Summary, List<CloudOrgEntry>? Orgs = null, List<CloudTeamEntry>? Teams = null);
 
     public MainWindow()
     {
@@ -67,6 +73,10 @@ public sealed partial class MainWindow : Window
         Closed += OnWindowClosed;
         RootGrid.Loaded += OnRootGridLoaded;
         _ = InitializeSessionAsync();
+        if (!string.IsNullOrWhiteSpace(_syncBearerToken))
+        {
+            _ = RefreshCloudWorkspaceBackgroundAsync();
+        }
         if (Environment.GetEnvironmentVariable("QRYBASE_DISABLE_UPDATE_CHECK") != "1")
         {
             _ = CheckForUpdatesAsync();
@@ -95,6 +105,16 @@ public sealed partial class MainWindow : Window
                     if (!string.IsNullOrWhiteSpace(cache.Origin)) _syncOrigin = cache.Origin.Trim();
                     _cachedAccountEmail = cache.Email ?? "";
                     _cachedVaultSummary = cache.Summary ?? "";
+                    if (cache.Orgs is not null)
+                    {
+                        _cloudOrgs.Clear();
+                        _cloudOrgs.AddRange(cache.Orgs);
+                    }
+                    if (cache.Teams is not null)
+                    {
+                        _cloudTeams.Clear();
+                        _cloudTeams.AddRange(cache.Teams);
+                    }
                 }
             }
             var vault = new PasswordVault();
@@ -117,7 +137,7 @@ public sealed partial class MainWindow : Window
         RefreshSidebarAccountFooter();
         try
         {
-            var cache = new CloudUiCache(origin, email, summary);
+            var cache = new CloudUiCache(origin, email, summary, _cloudOrgs.ToList(), _cloudTeams.ToList());
             File.WriteAllText(CloudCachePath(), JsonSerializer.Serialize(cache));
             if (!string.IsNullOrEmpty(token))
             {
@@ -146,7 +166,116 @@ public sealed partial class MainWindow : Window
         _syncBearerToken = "";
         _cachedAccountEmail = "";
         _cachedVaultSummary = "";
+        _cloudOrgs.Clear();
+        _cloudTeams.Clear();
+        _activeVaultScope = "all";
+        _activeVaultLabel = "Personal Vault";
         RefreshSidebarAccountFooter();
+    }
+
+    private void ParseAndStoreOrgsTeams(JsonElement root)
+    {
+        _cloudOrgs.Clear();
+        if (root.TryGetProperty("organizations", out var orgsEl) && orgsEl.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var o in orgsEl.EnumerateArray())
+            {
+                var oid = o.TryGetProperty("organization_id", out var idEl) ? idEl.GetString() : null;
+                var oname = o.TryGetProperty("name", out var nEl) ? nEl.GetString() : null;
+                if (string.IsNullOrWhiteSpace(oid) || string.IsNullOrWhiteSpace(oname)) continue;
+                var role = o.TryGetProperty("role", out var rEl) ? rEl.GetString() ?? "member" : "member";
+                var scope = o.TryGetProperty("sync_scope", out var sEl) ? sEl.GetString() ?? $"org:{oid}" : $"org:{oid}";
+                _cloudOrgs.Add(new CloudOrgEntry(oid, oname, role, scope));
+            }
+        }
+        _cloudTeams.Clear();
+        if (root.TryGetProperty("teams", out var teamsEl) && teamsEl.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var t in teamsEl.EnumerateArray())
+            {
+                var tid = t.TryGetProperty("team_id", out var idEl) ? idEl.GetString() : null;
+                var tname = t.TryGetProperty("name", out var nEl) ? nEl.GetString() : null;
+                if (string.IsNullOrWhiteSpace(tid) || string.IsNullOrWhiteSpace(tname)) continue;
+                _cloudTeams.Add(new CloudTeamEntry(tid, tname, $"team:{tid}"));
+            }
+        }
+    }
+
+    private async Task RefreshCloudWorkspaceBackgroundAsync()
+    {
+        if (string.IsNullOrWhiteSpace(_syncBearerToken)) return;
+        var origin = _syncOrigin;
+        var token = _syncBearerToken;
+        try
+        {
+            var raw = await Task.Run(() => QryBaseCoreInterop.SyncFetchWorkspaceJson(origin, token, ""));
+            if (!TryParseJson(raw, out var doc) || doc is null) return;
+            using (doc)
+            {
+                if (TryExtractError(doc.RootElement) is not null) return;
+                ParseAndStoreOrgsTeams(doc.RootElement);
+                var email = doc.RootElement.TryGetProperty("me", out var me) && me.TryGetProperty("email", out var em)
+                    ? (em.GetString() ?? _cachedAccountEmail)
+                    : _cachedAccountEmail;
+                var scopeCount = doc.RootElement.TryGetProperty("sync", out var syncEl)
+                    && syncEl.ValueKind == JsonValueKind.Object
+                    && syncEl.TryGetProperty("scopes", out var scEl)
+                    && scEl.ValueKind == JsonValueKind.Array
+                    ? scEl.GetArrayLength() : 0;
+                var invCount = doc.RootElement.TryGetProperty("invitations", out var invs) && invs.ValueKind == JsonValueKind.Array
+                    ? invs.GetArrayLength() : 0;
+                var summaryText = $"Signed in as {email}\nScopes: {scopeCount} (Personal + Org + Team)\nOrganizations: {_cloudOrgs.Count} · Teams: {_cloudTeams.Count} · Pending Invites: {invCount}";
+                SavePersistedCloudSession(origin, token, email, summaryText);
+                if (!_closed && FooterStatus is not null)
+                {
+                    FooterStatus.Text = $"Signed in as {email} ({_cloudOrgs.Count} org, {_cloudTeams.Count} team)";
+                }
+            }
+        }
+        catch { }
+    }
+
+    private void OnSidebarVaultClick(object sender, RoutedEventArgs e)
+    {
+        var menu = new MenuFlyout();
+        var items = new List<(string Scope, string Label)>
+        {
+            ("all", "All Vaults"),
+            ("personal", "Personal Vault")
+        };
+        foreach (var org in _cloudOrgs)
+        {
+            items.Add((org.SyncScope, $"{org.Name} ({org.Role})"));
+        }
+        foreach (var team in _cloudTeams)
+        {
+            items.Add((team.SyncScope, $"Team: {team.Name}"));
+        }
+        foreach (var (scope, label) in items)
+        {
+            var mi = new MenuFlyoutItem
+            {
+                Text = string.Equals(_activeVaultScope, scope, StringComparison.Ordinal) ? $"✓ {label}" : label
+            };
+            mi.Click += (_, _) =>
+            {
+                _activeVaultScope = scope;
+                _activeVaultLabel = label;
+                RefreshSidebarAccountFooter();
+            };
+            menu.Items.Add(mi);
+        }
+        menu.Items.Add(new MenuFlyoutSeparator());
+        if (!string.IsNullOrWhiteSpace(_syncBearerToken))
+        {
+            var refreshItem = new MenuFlyoutItem { Text = "Refresh Orgs & Teams" };
+            refreshItem.Click += async (_, _) => await RefreshCloudWorkspaceBackgroundAsync();
+            menu.Items.Add(refreshItem);
+        }
+        var manageItem = new MenuFlyoutItem { Text = string.IsNullOrWhiteSpace(_syncBearerToken) ? "Sign In for Org & Team Vaults…" : "Manage Orgs & Teams…" };
+        manageItem.Click += OnOpenVaultsClick;
+        menu.Items.Add(manageItem);
+        menu.ShowAt(SidebarVaultButton);
     }
 
     private void RefreshSidebarAccountFooter()
@@ -158,9 +287,9 @@ public sealed partial class MainWindow : Window
             var email = string.IsNullOrWhiteSpace(_cachedAccountEmail) ? "Cloud Account" : _cachedAccountEmail.Trim();
             SidebarUserTitle.Text = email;
             var host = Uri.TryCreate(_syncOrigin, UriKind.Absolute, out var uri) ? uri.Host : _syncOrigin;
-            SidebarUserSubtitle.Text = $"E2EE Sync · {host}";
+            SidebarUserSubtitle.Text = $"{_cloudOrgs.Count} org · {_cloudTeams.Count} team · {host}";
             SidebarUserAvatar.Text = email.Length >= 2 ? email[..2].ToUpperInvariant() : "QB";
-            SidebarVaultLabel.Text = string.IsNullOrWhiteSpace(_cachedVaultSummary) ? "Personal & Org Vaults" : "Personal + Org Vaults";
+            SidebarVaultLabel.Text = _activeVaultLabel;
             SidebarAuthActions.Visibility = Visibility.Collapsed;
         }
         else
@@ -1523,6 +1652,7 @@ public sealed partial class MainWindow : Window
                             statusBlock.Text = $"Sync error: {err}";
                             return;
                         }
+                        ParseAndStoreOrgsTeams(doc.RootElement);
                         var email = doc.RootElement.TryGetProperty("me", out var me) && me.TryGetProperty("email", out var em)
                             ? (em.GetString() ?? "signed-in")
                             : "signed-in";

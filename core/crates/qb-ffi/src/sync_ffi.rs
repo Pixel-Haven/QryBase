@@ -230,16 +230,28 @@ pub unsafe extern "C" fn qb_sync_fetch_workspace_json(
                 .await
                 .map(|r| r.invitations)
                 .unwrap_or_default();
+            let mut dpop_reauth_needed = false;
             let scopes = if let Some(kp) = dsk_opt {
                 let engine = SyncEngine::new(client.clone(), kp);
-                engine
-                    .list_scopes(&bearer_s, None, unix_now_secs())
-                    .await?
-                    .map(|(s, _)| s)
+                match engine.list_scopes(&bearer_s, None, unix_now_secs()).await {
+                    Ok(Some((s, _))) => Some(s),
+                    Ok(None) => None,
+                    Err(_) => {
+                        dpop_reauth_needed = true;
+                        client
+                            .list_sync_scopes(&bearer_s, None)
+                            .await
+                            .ok()
+                            .flatten()
+                            .map(|(s, _)| s)
+                    }
+                }
             } else {
                 client
                     .list_sync_scopes(&bearer_s, None)
-                    .await?
+                    .await
+                    .ok()
+                    .flatten()
                     .map(|(s, _)| s)
             };
             Ok::<Value, qb_core::QbError>(serde_json::json!({
@@ -248,6 +260,7 @@ pub unsafe extern "C" fn qb_sync_fetch_workspace_json(
                 "teams": teams,
                 "invitations": invitations,
                 "sync": scopes,
+                "dpop_reauth_needed": dpop_reauth_needed,
             }))
         });
 

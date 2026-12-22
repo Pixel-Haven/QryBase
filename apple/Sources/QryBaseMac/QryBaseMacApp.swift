@@ -552,7 +552,7 @@ private struct QryBaseWindowRoot: View {
             QryBaseAppDelegate.shared?.registerState(state)
             onFirstAppear()
             let args = CommandLine.arguments
-            if state.cloudSignedIn,
+            if (state.cloudSignedIn || state.hasSavedCloudBearerToken),
                !args.contains("--render-snapshots"),
                !args.contains("--verify-lifecycle") {
                 Task {

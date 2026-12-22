@@ -120,7 +120,7 @@
                 <Border Grid.Row="5" Background="{StaticResource QbDarkToolbarBrush}" BorderBrush="{StaticResource QbDarkBorderBrush}" BorderThickness="0,1,0,0" Padding="8">
                     <StackPanel Spacing="6">
                         <Button x:Name="SidebarVaultButton"
-                                Click="OnOpenVaultsClick"
+                                Click="OnSidebarVaultClick"
                                 HorizontalAlignment="Stretch"
                                 HorizontalContentAlignment="Stretch"
                                 Padding="8,5"

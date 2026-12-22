@@ -1414,10 +1414,18 @@ fn build_workspace_window(app: &adw::Application, open_dialogs: Rc<Cell<u32>>) {
     ));
     let saved_token: Rc<RefCell<String>> = Rc::new(RefCell::new(init_token));
     let saved_summary: Rc<RefCell<String>> = Rc::new(RefCell::new(init_summary));
+    let saved_orgs: Rc<RefCell<Vec<(String, String, String)>>> = Rc::new(RefCell::new(Vec::new()));
+    let saved_teams: Rc<RefCell<Vec<(String, String)>>> = Rc::new(RefCell::new(Vec::new()));
+    let active_vault_scope: Rc<RefCell<String>> = Rc::new(RefCell::new("all".to_owned()));
+    let active_vault_label: Rc<RefCell<String>> =
+        Rc::new(RefCell::new("Personal Vault".to_owned()));
     let refresh_sidebar_account: Rc<dyn Fn()> = {
         let saved_origin = Rc::clone(&saved_origin);
         let saved_token = Rc::clone(&saved_token);
         let saved_summary = Rc::clone(&saved_summary);
+        let saved_orgs = Rc::clone(&saved_orgs);
+        let saved_teams = Rc::clone(&saved_teams);
+        let active_vault_label = Rc::clone(&active_vault_label);
         let sidebar_vault_btn = sidebar_vault_btn.clone();
         let sidebar_user_avatar = sidebar_user_avatar.clone();
         let sidebar_user_title = sidebar_user_title.clone();
@@ -1427,6 +1435,8 @@ fn build_workspace_window(app: &adw::Application, open_dialogs: Rc<Cell<u32>>) {
             let tok = saved_token.borrow();
             let sum = saved_summary.borrow();
             let orig = saved_origin.borrow();
+            let orgs_ref = saved_orgs.borrow();
+            let teams_ref = saved_teams.borrow();
             let signed_in = !tok.trim().is_empty() || sum.starts_with("Signed in as ");
             if signed_in {
                 let email = sum
@@ -1447,8 +1457,13 @@ fn build_workspace_window(app: &adw::Application, open_dialogs: Rc<Cell<u32>>) {
                 let host = orig
                     .trim_start_matches("https://")
                     .trim_start_matches("http://");
-                sidebar_user_sub.set_text(&format!("E2EE Sync · {host}"));
-                sidebar_vault_btn.set_label("● Personal + Org Vaults  ▾");
+                sidebar_user_sub.set_text(&format!(
+                    "{} org · {} team · {host}",
+                    orgs_ref.len(),
+                    teams_ref.len()
+                ));
+                let active_lbl = active_vault_label.borrow();
+                sidebar_vault_btn.set_label(&format!("● {}  ▾", active_lbl.as_str()));
                 sidebar_auth_row.set_visible(false);
             } else {
                 sidebar_user_avatar.set_text("QB");
@@ -1460,9 +1475,214 @@ fn build_workspace_window(app: &adw::Application, open_dialogs: Rc<Cell<u32>>) {
         })
     };
     refresh_sidebar_account();
+
+    // Background auto-refresh of organizations, teams, and sync scopes whenever a saved token exists
+    let trigger_bg_org_refresh: Rc<dyn Fn()> = {
+        let saved_origin = Rc::clone(&saved_origin);
+        let saved_token = Rc::clone(&saved_token);
+        let saved_summary = Rc::clone(&saved_summary);
+        let saved_orgs = Rc::clone(&saved_orgs);
+        let saved_teams = Rc::clone(&saved_teams);
+        let refresh_sidebar_account = Rc::clone(&refresh_sidebar_account);
+        let footer_status_bg = footer_status.clone();
+        Rc::new(move || {
+            let origin_str = saved_origin.borrow().trim().to_owned();
+            let token_str = saved_token.borrow().trim().to_owned();
+            if token_str.is_empty() {
+                return;
+            }
+            let (tx, rx) = std::sync::mpsc::channel::<
+                Result<(String, Vec<(String, String, String)>, Vec<(String, String)>), String>,
+            >();
+            std::thread::spawn(move || {
+                let res = (|| -> Result<_, String> {
+                    let parsed = ServerOrigin::parse(&origin_str).map_err(|e| e.to_string())?;
+                    let client = CloudClient::new(parsed).map_err(|e| e.to_string())?;
+                    let rt = tokio::runtime::Runtime::new()
+                        .map_err(|e| format!("async runtime error: {e}"))?;
+                    rt.block_on(async {
+                        let me = client
+                            .get_me(&token_str)
+                            .await
+                            .map_err(|e| e.to_string())?;
+                        let orgs = client
+                            .list_organizations(&token_str)
+                            .await
+                            .map(|r| r.organizations)
+                            .unwrap_or_default();
+                        let teams = client
+                            .list_teams(&token_str)
+                            .await
+                            .map(|r| r.teams)
+                            .unwrap_or_default();
+                        let invites = client
+                            .list_incoming_invitations(&token_str)
+                            .await
+                            .map(|r| r.invitations)
+                            .unwrap_or_default();
+                        let scopes = client
+                            .list_sync_scopes(&token_str, None)
+                            .await
+                            .ok()
+                            .flatten()
+                            .map(|(s, _)| s.scopes)
+                            .unwrap_or_default();
+                        let org_rows: Vec<(String, String, String)> = orgs
+                            .iter()
+                            .map(|o| (o.organization_id.clone(), o.name.clone(), o.role.clone()))
+                            .collect();
+                        let team_rows: Vec<(String, String)> = teams
+                            .iter()
+                            .map(|t| (t.team_id.clone(), t.name.clone()))
+                            .collect();
+                        let org_names: Vec<String> = orgs
+                            .iter()
+                            .map(|o| format!("{} [{}]", o.name, o.role))
+                            .collect();
+                        let team_names: Vec<String> =
+                            teams.iter().map(|t| t.name.clone()).collect();
+                        let summary = format!(
+                            "Signed in as {}\nScopes: {} active (Personal + Org + Team)\nOrganizations ({}): {}\nTeams ({}): {}\nPending Invitations: {}",
+                            me.email,
+                            scopes.len(),
+                            orgs.len(),
+                            if org_names.is_empty() {
+                                "none".to_owned()
+                            } else {
+                                org_names.join(", ")
+                            },
+                            teams.len(),
+                            if team_names.is_empty() {
+                                "none".to_owned()
+                            } else {
+                                team_names.join(", ")
+                            },
+                            invites.len(),
+                        );
+                        Ok((summary, org_rows, team_rows))
+                    })
+                })();
+                let _ = tx.send(res);
+            });
+            let saved_origin_c = Rc::clone(&saved_origin);
+            let saved_token_c = Rc::clone(&saved_token);
+            let saved_summary_c = Rc::clone(&saved_summary);
+            let saved_orgs_c = Rc::clone(&saved_orgs);
+            let saved_teams_c = Rc::clone(&saved_teams);
+            let refresh_sb = Rc::clone(&refresh_sidebar_account);
+            let footer_c = footer_status_bg.clone();
+            gtk4::glib::timeout_add_local(std::time::Duration::from_millis(100), move || match rx
+                .try_recv()
+            {
+                Ok(Ok((summary, org_rows, team_rows))) => {
+                    *saved_summary_c.borrow_mut() = summary.clone();
+                    *saved_orgs_c.borrow_mut() = org_rows;
+                    *saved_teams_c.borrow_mut() = team_rows;
+                    save_linux_cloud_state(
+                        &saved_origin_c.borrow(),
+                        &summary,
+                        &saved_token_c.borrow(),
+                    );
+                    refresh_sb();
+                    footer_c.set_text(&format!(
+                        "Synced {} org(s), {} team(s)",
+                        saved_orgs_c.borrow().len(),
+                        saved_teams_c.borrow().len()
+                    ));
+                    gtk4::glib::ControlFlow::Break
+                }
+                Ok(Err(_)) | Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    gtk4::glib::ControlFlow::Break
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => gtk4::glib::ControlFlow::Continue,
+            });
+        })
+    };
+    {
+        let bg_ref = Rc::clone(&trigger_bg_org_refresh);
+        gtk4::glib::timeout_add_local_once(std::time::Duration::from_millis(500), move || {
+            bg_ref();
+        });
+    }
+
     {
         let vaults_btn = vaults_btn.clone();
-        sidebar_vault_btn.connect_clicked(move |_| vaults_btn.emit_clicked());
+        let saved_orgs_p = Rc::clone(&saved_orgs);
+        let saved_teams_p = Rc::clone(&saved_teams);
+        let active_scope_p = Rc::clone(&active_vault_scope);
+        let active_label_p = Rc::clone(&active_vault_label);
+        let refresh_sb_p = Rc::clone(&refresh_sidebar_account);
+        let bg_refresh_p = Rc::clone(&trigger_bg_org_refresh);
+        sidebar_vault_btn.connect_clicked(move |anchor_btn| {
+            let pop = gtk4::Popover::new();
+            pop.set_parent(anchor_btn);
+            pop.set_position(gtk4::PositionType::Top);
+            let menu = GtkBox::new(Orientation::Vertical, 2);
+            menu.set_margin_top(6);
+            menu.set_margin_bottom(6);
+            menu.set_margin_start(6);
+            menu.set_margin_end(6);
+
+            let mut entries: Vec<(String, String)> = vec![
+                ("all".to_owned(), "All Vaults".to_owned()),
+                ("personal".to_owned(), "Personal Vault".to_owned()),
+            ];
+            for (oid, oname, orole) in saved_orgs_p.borrow().iter() {
+                entries.push((format!("org:{oid}"), format!("{oname} ({orole})")));
+            }
+            for (tid, tname) in saved_teams_p.borrow().iter() {
+                entries.push((format!("team:{tid}"), format!("Team: {tname}")));
+            }
+            let current_scope = active_scope_p.borrow().clone();
+            for (scope_key, display_title) in entries {
+                let caption = if current_scope == scope_key {
+                    format!("✓ {display_title}")
+                } else {
+                    display_title.clone()
+                };
+                let item_btn = Button::with_label(&caption);
+                item_btn.add_css_class("flat");
+                let pop_c = pop.clone();
+                let sc_ref = Rc::clone(&active_scope_p);
+                let lb_ref = Rc::clone(&active_label_p);
+                let rs_ref = Rc::clone(&refresh_sb_p);
+                item_btn.connect_clicked(move |_| {
+                    *sc_ref.borrow_mut() = scope_key.clone();
+                    *lb_ref.borrow_mut() = display_title.clone();
+                    rs_ref();
+                    pop_c.popdown();
+                });
+                menu.append(&item_btn);
+            }
+
+            let refresh_btn = Button::with_label("Refresh Orgs & Teams");
+            refresh_btn.add_css_class("flat");
+            {
+                let pop_c = pop.clone();
+                let bg_c = Rc::clone(&bg_refresh_p);
+                refresh_btn.connect_clicked(move |_| {
+                    pop_c.popdown();
+                    bg_c();
+                });
+            }
+            menu.append(&refresh_btn);
+
+            let manage_btn = Button::with_label("Manage Orgs & Teams…");
+            manage_btn.add_css_class("flat");
+            {
+                let pop_c = pop.clone();
+                let vb = vaults_btn.clone();
+                manage_btn.connect_clicked(move |_| {
+                    pop_c.popdown();
+                    vb.emit_clicked();
+                });
+            }
+            menu.append(&manage_btn);
+
+            pop.set_child(Some(&menu));
+            pop.connect_closed(WidgetExt::unparent);
+            pop.popup();
+        });
     }
     {
         let vaults_btn = vaults_btn.clone();
@@ -1504,6 +1724,7 @@ fn build_workspace_window(app: &adw::Application, open_dialogs: Rc<Cell<u32>>) {
         let saved_token = Rc::clone(&saved_token);
         let saved_summary = Rc::clone(&saved_summary);
         let refresh_sidebar_account = Rc::clone(&refresh_sidebar_account);
+        let trigger_bg_org_refresh = Rc::clone(&trigger_bg_org_refresh);
         vaults_btn.connect_clicked(move |_| {
             let has_session = !saved_token.borrow().is_empty();
             let dialog = adw::AlertDialog::new(
@@ -1662,6 +1883,7 @@ fn build_workspace_window(app: &adw::Application, open_dialogs: Rc<Cell<u32>>) {
                 let saved_token = Rc::clone(&saved_token);
                 let saved_summary = Rc::clone(&saved_summary);
                 let refresh_sidebar_account = Rc::clone(&refresh_sidebar_account);
+                let trigger_bg_org_refresh = Rc::clone(&trigger_bg_org_refresh);
                 move |action: String, name: String, slug: String| {
                     let origin_str = origin_entry.text().to_string();
                     let token_str = token_entry.text().to_string();
@@ -1762,6 +1984,7 @@ fn build_workspace_window(app: &adw::Application, open_dialogs: Rc<Cell<u32>>) {
                     let sign_out_btn = sign_out_btn.clone();
                     let saved_summary = Rc::clone(&saved_summary);
                     let refresh_sidebar_account = Rc::clone(&refresh_sidebar_account);
+                    let trigger_bg_org_refresh_modal = Rc::clone(&trigger_bg_org_refresh);
                     gtk4::glib::timeout_add_local(
                         std::time::Duration::from_millis(100),
                         move || match rx.try_recv() {
@@ -1773,6 +1996,7 @@ fn build_workspace_window(app: &adw::Application, open_dialogs: Rc<Cell<u32>>) {
                                     load_btn.set_label("Refresh Vaults");
                                     sign_out_btn.set_visible(true);
                                     refresh_sidebar_account();
+                                    trigger_bg_org_refresh_modal();
                                     if let Some(first) = msg.lines().next() {
                                         footer_status_c.set_text(first);
                                     }
