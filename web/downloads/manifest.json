@@ -1,9 +1,9 @@
 {
   "version": "0.2.2",
-  "build_number": 16,
-  "commit": "e7253f7",
-  "built_at": "2026-12-22T17:53:53Z",
-  "release_notes": "QryBase v0.2.2 (build 16): fixed stale-DSK DPoP failure blocking organization & team workspace sync in qb-ffi (automatic bearer fallback + transparent device re-registration), added startup org/team auto-refresh and interactive Org/Team vault switchers on macOS, Linux (GTK 4), and Windows (WinUI 3).",
+  "build_number": 17,
+  "commit": "019caf1",
+  "built_at": "2026-12-22T18:56:41Z",
+  "release_notes": "QryBase v0.2.2 (build 17): migrated credentials off Apple Keychain & Windows Credential Manager into QryBase's self-contained AES-256-GCM secrets.qbvault with eager verified migration & cleanup, removed accidental double-click auto-connect, added explicit View Details / Edit / Duplicate / Delete / Connect actions, custom connection group drag-and-drop (Control-drag to duplicate), and fixed sidebar '+' actions across macOS, Linux (GTK 4), and Windows (WinUI 3).",
   "checksums_url": "downloads/SHA256SUMS.txt",
   "artifacts": [
     {
@@ -13,9 +13,9 @@
       "arch": "amd64",
       "kind": "desktop",
       "label": "Linux x86_64 GTK 4 Workbench + CLI (.tar.gz)",
-      "size_bytes": 8888122,
+      "size_bytes": 8932201,
       "size_human": "8.5 MB",
-      "sha256": "9312cbf2af82146480d94766f686a82852eb305a2d9baaf96c49cfd78d439ce9"
+      "sha256": "e9ae312842d0ca471d85704252db063b160d6e3ccf1753b4747b24c0ec58ff77"
     },
     {
       "filename": "QryBase-0.2.2-linux-arm64.tar.gz",
@@ -35,9 +35,9 @@
       "arch": "arm64",
       "kind": "desktop",
       "label": "macOS 14+ Apple Silicon Installer (.dmg)",
-      "size_bytes": 11960022,
-      "size_human": "11.4 MB",
-      "sha256": "0c028d564eb562abff56fd9d330057b574fc43376c20d8ea9b6ed19115cb61fa"
+      "size_bytes": 12113792,
+      "size_human": "11.6 MB",
+      "sha256": "ff921878a5499f83c7c659840f6a4b5062c5d7db5396a4fae7960c440d371399"
     },
     {
       "filename": "QryBase-0.2.2-macos-arm64.zip",
@@ -46,9 +46,9 @@
       "arch": "arm64",
       "kind": "desktop",
       "label": "macOS 14+ Apple Silicon App Archive (.zip)",
-      "size_bytes": 10665592,
-      "size_human": "10.2 MB",
-      "sha256": "941670b09e81283ac01fa256056a788b8b05b57717970c9406af75201a7850f7"
+      "size_bytes": 10785998,
+      "size_human": "10.3 MB",
+      "sha256": "f99672e57697c80e212bc887c2831f575044889596e1420ce7cfd538f006bc65"
     },
     {
       "filename": "QryBase-0.2.2-windows-x86_64.zip",
@@ -57,9 +57,9 @@
       "arch": "amd64",
       "kind": "desktop",
       "label": "Windows x64 Native WinUI 3 Workbench + CLI (.zip)",
-      "size_bytes": 78588122,
-      "size_human": "74.9 MB",
-      "sha256": "f50b1b54289d708d49a11fe5fe2e5d3b72a04c1160e0946e0d6dbd468ab23bc3"
+      "size_bytes": 78622744,
+      "size_human": "75.0 MB",
+      "sha256": "fabaac80df8275352460442bb937ee286189a53bb9b54d8ea3c97f1c888b3154"
     },
     {
       "filename": "qrybase-cli-0.2.2-linux-amd64.tar.gz",
@@ -68,9 +68,9 @@
       "arch": "amd64",
       "kind": "cli",
       "label": "Linux x86_64 CLI & MCP Server (.tar.gz)",
-      "size_bytes": 4358097,
+      "size_bytes": 4358108,
       "size_human": "4.2 MB",
-      "sha256": "6bb37856affab6a978bd1beb3d90affcbc16606189b30634bf0cab083d61ec3d"
+      "sha256": "d923688cd2a5bc13a73912e4e49cd40215cc7080b503d3c11fcc904be515ce72"
     },
     {
       "filename": "qrybase-cli-0.2.2-linux-arm64.tar.gz",
@@ -90,9 +90,9 @@
       "arch": "arm64",
       "kind": "cli",
       "label": "macOS Apple Silicon CLI & MCP Server (.tar.gz)",
-      "size_bytes": 3895279,
+      "size_bytes": 3895271,
       "size_human": "3.7 MB",
-      "sha256": "9d31210982f3e75c083f768ec8a6615e41aaba44e9a0786dadbe689c347c1971"
+      "sha256": "e769b8c726918950a0487b1449394a6ddf5fcc4561710f80505251c9a4ba32f5"
     },
     {
       "filename": "qrybase-cli-0.2.2-windows-x86_64.zip",
@@ -101,9 +101,9 @@
       "arch": "x86_64",
       "kind": "cli",
       "label": "Windows x64 CLI, MCP Server & qb_ffi.dll (.zip)",
-      "size_bytes": 10934825,
-      "size_human": "10.4 MB",
-      "sha256": "63cfa8b5bc2afeafc75c3271c0a30170cb90e7ee75896403d6ce2f25b166aa29"
+      "size_bytes": 10967463,
+      "size_human": "10.5 MB",
+      "sha256": "4d48dcbb9773155c3337d059ee8ca1d762df1afbe708b455a855f2c1ba859b51"
     },
     {
       "filename": "qrybase-cloud-0.2.2-linux-amd64.tar.gz",
