@@ -27,23 +27,19 @@ private final class LockedStringCache: @unchecked Sendable {
 }
 
 public enum ConnectionKeychain {
-    private static let service = "dev.qrybase.connections"
-    // In-memory-only process cache so Keychain is not queried repeatedly during the same session.
+    private static let legacyService = "dev.qrybase.connections"
+    private static let namespace = "connections"
+    // In-memory-only process cache so encrypted vault is not decrypted repeatedly during the same session.
     private static let sessionCache = LockedStringCache()
 
     public static func save(password: String, connectionID: String) {
-        let account = connectionID
-        delete(connectionID: connectionID)
-        guard !password.isEmpty, let data = password.data(using: .utf8) else { return }
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
-            kSecValueData as String: data,
-        ]
-        if SecItemAdd(query as CFDictionary, nil) == errSecSuccess {
+        guard !password.isEmpty else {
+            delete(connectionID: connectionID)
+            return
+        }
+        if QryBaseSecretVault.save(password, namespace: namespace, account: connectionID) {
             sessionCache.set(password, forKey: connectionID)
+            QryBaseSecretVault.deleteLegacyAppleKeychainItem(service: legacyService, account: connectionID)
         }
     }
 
@@ -51,52 +47,43 @@ public enum ConnectionKeychain {
         if let cached = sessionCache.get(connectionID) {
             return cached
         }
-
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: connectionID,
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne,
-        ]
-        var result: AnyObject?
-        let status = SecItemCopyMatching(query as CFDictionary, &result)
-        guard status == errSecSuccess, let data = result as? Data,
-              let pw = String(data: data, encoding: .utf8) else { return nil }
-        sessionCache.set(pw, forKey: connectionID)
-        return pw
+        if let stored = QryBaseSecretVault.load(namespace: namespace, account: connectionID) {
+            sessionCache.set(stored, forKey: connectionID)
+            return stored
+        }
+        if let migrated = QryBaseSecretVault.loadAndMigrateLegacyAppleKeychainItem(
+            service: legacyService,
+            namespace: namespace,
+            account: connectionID
+        ) {
+            sessionCache.set(migrated, forKey: connectionID)
+            return migrated
+        }
+        return nil
     }
 
     public static func delete(connectionID: String) {
         sessionCache.remove(connectionID)
-
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: connectionID,
-        ]
-        _ = SecItemDelete(query as CFDictionary)
+        QryBaseSecretVault.delete(namespace: namespace, account: connectionID)
+        QryBaseSecretVault.deleteLegacyAppleKeychainItem(service: legacyService, account: connectionID)
     }
 }
 
-/// Keychain storage for AI provider API keys and OAuth tokens (`dev.qrybase.ai`).
-/// Never writes secrets to JSON, UserDefaults, or logs.
+/// Self-contained AES-256-GCM vault storage for AI provider API keys and OAuth tokens (`secrets.qbvault`).
+/// Zero Apple Keychain dependency; never writes secrets to JSON, UserDefaults, or logs.
 public enum AiKeychain {
-    private static let service = "dev.qrybase.ai"
+    private static let legacyService = "dev.qrybase.ai"
+    private static let namespace = "ai"
     private static let sessionCache = LockedStringCache()
 
     public static func save(secret: String, account: String) {
-        delete(account: account)
-        guard !secret.isEmpty, let data = secret.data(using: .utf8) else { return }
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
-            kSecValueData as String: data,
-        ]
-        if SecItemAdd(query as CFDictionary, nil) == errSecSuccess {
+        guard !secret.isEmpty else {
+            delete(account: account)
+            return
+        }
+        if QryBaseSecretVault.save(secret, namespace: namespace, account: account) {
             sessionCache.set(secret, forKey: account)
+            QryBaseSecretVault.deleteLegacyAppleKeychainItem(service: legacyService, account: account)
         }
     }
 
@@ -104,31 +91,25 @@ public enum AiKeychain {
         if let cached = sessionCache.get(account) {
             return cached
         }
-
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne,
-        ]
-        var result: AnyObject?
-        let status = SecItemCopyMatching(query as CFDictionary, &result)
-        guard status == errSecSuccess, let data = result as? Data,
-              let secret = String(data: data, encoding: .utf8) else { return nil }
-        sessionCache.set(secret, forKey: account)
-        return secret
+        if let stored = QryBaseSecretVault.load(namespace: namespace, account: account) {
+            sessionCache.set(stored, forKey: account)
+            return stored
+        }
+        if let migrated = QryBaseSecretVault.loadAndMigrateLegacyAppleKeychainItem(
+            service: legacyService,
+            namespace: namespace,
+            account: account
+        ) {
+            sessionCache.set(migrated, forKey: account)
+            return migrated
+        }
+        return nil
     }
 
     public static func delete(account: String) {
         sessionCache.remove(account)
-
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-        ]
-        _ = SecItemDelete(query as CFDictionary)
+        QryBaseSecretVault.delete(namespace: namespace, account: account)
+        QryBaseSecretVault.deleteLegacyAppleKeychainItem(service: legacyService, account: account)
     }
 }
 
@@ -1123,6 +1104,8 @@ public final class QryBaseAppState: ObservableObject {
     @Published public var pendingNewConnectionEngine: ConnectionEngine = .postgres
     @Published public var showCreateConnectionModal: Bool = false
     @Published public var editingConnection: SavedConnectionItem? = nil
+    @Published public var showConnectionDetailsModal: Bool = false
+    @Published public var inspectingConnection: SavedConnectionItem? = nil
     @Published public var showImportModal: Bool = false
     @Published public var showInsertRowModal: Bool = false
     @Published public var showRawSQLSafeModeModal: Bool = false
@@ -1209,6 +1192,14 @@ public final class QryBaseAppState: ObservableObject {
         }
         self.aiSettingsByProvider = defaults
         if persistToDisk {
+            // Eagerly migrate any legacy Apple Keychain (`dev.qrybase.*`) entries into QryBase's
+            // self-contained AES-256-GCM `secrets.qbvault` and purge Apple Keychain copies once verified.
+            _ = QryBaseSecretVault.migrateAllLegacyAppleKeychainItems()
+            var groups = UserDefaults.standard.stringArray(forKey: "qrybase.connectionGroups") ?? []
+            for c in self.connections where !c.groupName.isEmpty && !groups.contains(c.groupName) {
+                groups.append(c.groupName)
+            }
+            self.connectionGroups = groups
             if UserDefaults.standard.object(forKey: "qrybase.isDarkMode") != nil {
                 self.isDarkMode = UserDefaults.standard.bool(forKey: "qrybase.isDarkMode")
             }
@@ -1395,7 +1386,53 @@ public final class QryBaseAppState: ObservableObject {
         if !connectionGroups.contains(where: { $0.caseInsensitiveCompare(trimmed) == .orderedSame }) {
             connectionGroups.append(trimmed)
         }
+        if persistenceEnabled {
+            UserDefaults.standard.set(connectionGroups, forKey: "qrybase.connectionGroups")
+        }
         setStatus("Created group \"\(trimmed)\"")
+    }
+
+    public func removeConnectionGroup(_ name: String) {
+        connectionGroups.removeAll { $0 == name }
+        for idx in connections.indices where connections[idx].groupName == name {
+            connections[idx].groupName = ""
+        }
+        if persistenceEnabled {
+            UserDefaults.standard.set(connectionGroups, forKey: "qrybase.connectionGroups")
+        }
+        persistConnections()
+        setStatus("Removed group \"\(name)\"")
+    }
+
+    public func moveOrDuplicateConnection(id: String, toGroup groupName: String, duplicate: Bool) {
+        guard let idx = connections.firstIndex(where: { $0.id == id }) else { return }
+        let trimmedGroup = groupName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedGroup.isEmpty && !connectionGroups.contains(trimmedGroup) {
+            connectionGroups.append(trimmedGroup)
+            if persistenceEnabled {
+                UserDefaults.standard.set(connectionGroups, forKey: "qrybase.connectionGroups")
+            }
+        }
+        if duplicate {
+            var copy = duplicateConnection(connections[idx])
+            if let copyIdx = connections.firstIndex(where: { $0.id == copy.id }) {
+                copy.groupName = trimmedGroup
+                connections[copyIdx] = copy
+                persistConnections()
+            }
+            setStatus(trimmedGroup.isEmpty
+                ? "Duplicated \(connections[idx].name)"
+                : "Duplicated \(connections[idx].name) into \"\(trimmedGroup)\"")
+        } else {
+            connections[idx].groupName = trimmedGroup
+            if activeConnection?.id == id {
+                activeConnection = connections[idx]
+            }
+            persistConnections()
+            setStatus(trimmedGroup.isEmpty
+                ? "Moved \(connections[idx].name) out of group"
+                : "Moved \(connections[idx].name) into \"\(trimmedGroup)\"")
+        }
     }
 
     public func addConnection(_ conn: SavedConnectionItem, password: String? = nil) {
@@ -1432,6 +1469,56 @@ public final class QryBaseAppState: ObservableObject {
             ConnectionKeychain.delete(connectionID: id)
         }
         persistConnections()
+    }
+
+    @discardableResult
+    public func duplicateConnection(_ source: SavedConnectionItem) -> SavedConnectionItem {
+        let baseName = source.name.hasSuffix(" (Copy)") ? source.name : "\(source.name) (Copy)"
+        let copy = SavedConnectionItem(
+            id: UUID().uuidString,
+            name: baseName,
+            engine: source.engine,
+            engineBadge: source.engineBadge,
+            engineColorHex: source.engineColorHex,
+            dialect: source.dialect,
+            environment: source.environment,
+            subtitle: source.subtitle,
+            host: source.host,
+            port: source.port,
+            username: source.username,
+            database: source.database,
+            sqlitePath: source.sqlitePath,
+            safeMode: source.safeMode,
+            tlsMode: source.tlsMode,
+            tlsCaPath: source.tlsCaPath,
+            saslMechanism: source.saslMechanism,
+            savePasswordInKeychain: source.savePasswordInKeychain,
+            promptPasswordOnConnect: source.promptPasswordOnConnect,
+            readOnly: source.readOnly,
+            startupSql: source.startupSql,
+            preConnectScript: source.preConnectScript,
+            postDisconnectScript: source.postDisconnectScript,
+            preConnectTimeoutSeconds: source.preConnectTimeoutSeconds,
+            allowAiSchema: source.allowAiSchema,
+            allowMcpReadOnly: source.allowMcpReadOnly,
+            connectTimeoutSeconds: source.connectTimeoutSeconds,
+            sshEnabled: source.sshEnabled,
+            sshHost: source.sshHost,
+            sshPort: source.sshPort,
+            sshUser: source.sshUser,
+            sshKeyPath: source.sshKeyPath,
+            groupName: source.groupName,
+            syncScope: source.syncScope,
+            syncScopeLabel: source.syncScopeLabel,
+            syncVersion: 0,
+            syncSecretVersion: 0
+        )
+        let savedPw = persistenceEnabled && source.savePasswordInKeychain && !source.promptPasswordOnConnect
+            ? loadKeychainPassword(for: source.id)
+            : ""
+        addConnection(copy, password: savedPw.isEmpty ? nil : savedPw)
+        setStatus("Duplicated \(source.name) → \(copy.name)")
+        return copy
     }
 
     public func setStatus(_ msg: String) {
@@ -2154,6 +2241,8 @@ public final class QryBaseAppState: ObservableObject {
         showNewGroupModal = false
         showCreateConnectionModal = false
         editingConnection = nil
+        showConnectionDetailsModal = false
+        inspectingConnection = nil
         showSelfHostModal = false
         showAiSettingsModal = false
         showUpdateModal = false

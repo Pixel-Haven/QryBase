@@ -111,8 +111,8 @@
 
                 <ListView x:Name="TablesList" Grid.Row="3" SelectionChanged="OnTableSelectionChanged" Padding="4,0" />
 
-                <Grid Grid.Row="4" BorderBrush="{StaticResource QbDarkBorderBrush}" BorderThickness="0,1,0,0" Padding="10,0">
-                    <TextBlock Text="+" FontSize="12" Foreground="{StaticResource QbDarkMutedBrush}" VerticalAlignment="Center" />
+                <Grid Grid.Row="4" BorderBrush="{StaticResource QbDarkBorderBrush}" BorderThickness="0,1,0,0" Padding="6,0,10,0">
+                    <Button Content="+" Click="OnNewSqlClick" Padding="6,0" MinWidth="24" Height="22" FontSize="12.5" FontWeight="SemiBold" Foreground="{StaticResource QbDarkMutedBrush}" Background="{StaticResource QbTransparentBrush}" BorderThickness="0" HorizontalAlignment="Left" VerticalAlignment="Center" ToolTipService.ToolTip="New SQL Query Tab (Ctrl+E)" />
                     <TextBlock x:Name="SidebarTableCount" Text="2 tables" FontFamily="Cascadia Mono, Consolas" FontSize="10.5" Foreground="{StaticResource QbDarkMutedBrush}" HorizontalAlignment="Right" VerticalAlignment="Center" />
                 </Grid>
 

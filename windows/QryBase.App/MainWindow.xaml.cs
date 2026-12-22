@@ -92,8 +92,109 @@ public sealed partial class MainWindow : Window
         return Path.Combine(dir, "cloud_ui_cache.json");
     }
 
+    private static string? LoadSecretVault(string ns, string account)
+    {
+        try
+        {
+            var raw = QryBaseCoreInterop.SecretGetJson("", ns, account);
+            if (!TryParseJson(raw, out var doc) || doc is null) return null;
+            using (doc)
+            {
+                if (doc.RootElement.TryGetProperty("found", out var f) && f.ValueKind == JsonValueKind.True
+                    && doc.RootElement.TryGetProperty("value", out var v) && v.ValueKind == JsonValueKind.String)
+                {
+                    return v.GetString();
+                }
+            }
+        }
+        catch { }
+        return null;
+    }
+
+    private static bool SaveSecretVault(string ns, string account, string value)
+    {
+        try
+        {
+            var raw = QryBaseCoreInterop.SecretSetJson("", ns, account, value);
+            if (!TryParseJson(raw, out var doc) || doc is null) return false;
+            using (doc)
+            {
+                return doc.RootElement.TryGetProperty("ok", out var ok) && ok.ValueKind == JsonValueKind.True;
+            }
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static void DeleteSecretVault(string ns, string account)
+    {
+        try
+        {
+            _ = QryBaseCoreInterop.SecretDeleteJson("", ns, account);
+        }
+        catch { }
+    }
+
+    /// <summary>
+    /// Eagerly migrates any legacy Windows Credential Manager (`PasswordVault`) entries for QryBase
+    /// into QryBase's self-contained AES-256-GCM `secrets.qbvault` and purges them from `PasswordVault`.
+    /// </summary>
+    private static void MigrateAllLegacyWindowsVaultSecrets()
+    {
+        try
+        {
+            var legacyResources = new (string Resource, string Namespace, Func<string, string> MapAccount)[]
+            {
+                ("dev.qrybase.cloudsync", "cloudsync", acct => acct.Contains(':') ? acct : $"bearer:{acct}"),
+                ("dev.qrybase.connections", "connections", acct => acct),
+                ("dev.qrybase.ai", "ai", acct => acct),
+            };
+            var vault = new PasswordVault();
+            foreach (var (resource, ns, mapAccount) in legacyResources)
+            {
+                IReadOnlyList<PasswordCredential> creds;
+                try
+                {
+                    creds = vault.FindAllByResource(resource);
+                }
+                catch
+                {
+                    continue;
+                }
+                foreach (var cred in creds)
+                {
+                    try
+                    {
+                        cred.RetrievePassword();
+                        var secret = cred.Password ?? "";
+                        var mappedAcct = mapAccount(cred.UserName ?? "");
+                        if (string.IsNullOrWhiteSpace(mappedAcct)) continue;
+                        if (string.IsNullOrEmpty(secret))
+                        {
+                            try { vault.Remove(cred); } catch { }
+                            continue;
+                        }
+                        if (SaveSecretVault(ns, mappedAcct, secret)
+                            && string.Equals(LoadSecretVault(ns, mappedAcct), secret, StringComparison.Ordinal))
+                        {
+                            try { vault.Remove(cred); } catch { }
+                        }
+                    }
+                    catch { }
+                }
+            }
+        }
+        catch
+        {
+            // PasswordVault unavailable (e.g. headless CI) — self-contained secrets.qbvault needs no OS store.
+        }
+    }
+
     private void LoadPersistedCloudSession()
     {
+        MigrateAllLegacyWindowsVaultSecrets();
         try
         {
             var path = CloudCachePath();
@@ -117,14 +218,11 @@ public sealed partial class MainWindow : Window
                     }
                 }
             }
-            var vault = new PasswordVault();
-            var cred = vault.Retrieve(VaultResourceName, _syncOrigin);
-            cred.RetrievePassword();
-            _syncBearerToken = cred.Password ?? "";
+            _syncBearerToken = LoadSecretVault("cloudsync", $"bearer:{_syncOrigin}") ?? "";
         }
         catch
         {
-            // No persisted credential yet or unavailable outside desktop session
+            // No persisted credential yet
         }
     }
 
@@ -141,9 +239,7 @@ public sealed partial class MainWindow : Window
             File.WriteAllText(CloudCachePath(), JsonSerializer.Serialize(cache));
             if (!string.IsNullOrEmpty(token))
             {
-                var vault = new PasswordVault();
-                try { vault.Remove(vault.Retrieve(VaultResourceName, origin)); } catch { }
-                vault.Add(new PasswordCredential(VaultResourceName, origin, token));
+                _ = SaveSecretVault("cloudsync", $"bearer:{origin}", token);
             }
         }
         catch { }
@@ -151,6 +247,7 @@ public sealed partial class MainWindow : Window
 
     private void ClearPersistedCloudSession()
     {
+        DeleteSecretVault("cloudsync", $"bearer:{_syncOrigin}");
         try
         {
             var vault = new PasswordVault();
@@ -1855,7 +1952,7 @@ public sealed partial class MainWindow : Window
             var asmVer = typeof(MainWindow).Assembly.GetName().Version;
             var appVersion = asmVer is not null ? $"{asmVer.Major}.{asmVer.Minor}.{Math.Max(0, asmVer.Build)}" : "0.1.0";
             var arch = RuntimeInformation.ProcessArchitecture == Architecture.Arm64 ? "arm64" : "x86_64";
-            var url = $"{origin}/v2/updates/latest?platform=windows&arch={arch}&current_version={appVersion}&current_build=11";
+            var url = $"{origin}/v2/updates/latest?platform=windows&arch={arch}&current_version={appVersion}&current_build=17";
             var json = await UpdateHttp.GetStringAsync(url);
             if (_closed) return;
             using var doc = JsonDocument.Parse(json);

@@ -9,6 +9,7 @@ private enum MacSheetRoute: String, Identifiable {
     case enginePicker
     case newGroup
     case createConnection
+    case connectionDetails
     case importConnections
     case commitPreview
     case rawSQLSafeMode
@@ -517,6 +518,7 @@ private struct QryBaseWindowRoot: View {
                 if state.showImportModal { return .importConnections }
                 if state.showNewGroupModal { return .newGroup }
                 if state.showEnginePickerModal { return .enginePicker }
+                if state.showConnectionDetailsModal { return .connectionDetails }
                 if state.showCreateConnectionModal { return .createConnection }
                 if state.showAiSettingsModal { return .aiSettings }
                 if state.showUpdateModal { return .updates }
@@ -587,6 +589,8 @@ private struct QryBaseWindowRoot: View {
                 NewConnectionGroupSheet(state: state)
             case .createConnection:
                 CreateConnectionSheet(state: state)
+            case .connectionDetails:
+                ConnectionDetailsSheet(state: state)
             case .importConnections:
                 ImportConnectionsSheet(state: state)
             case .commitPreview:

@@ -236,6 +236,18 @@ public static partial class QryBaseCoreInterop
     private static partial nint qb_sync_pull_scope_json(
         string origin, string bearer, string dskPkcs8B64, string scope, string cursor, string scopeKeyB64);
 
+    [LibraryImport(LibName, StringMarshalling = StringMarshalling.Utf8)]
+    private static partial nint qb_secret_set_json(string vaultDir, string ns, string account, string value);
+
+    [LibraryImport(LibName, StringMarshalling = StringMarshalling.Utf8)]
+    private static partial nint qb_secret_get_json(string vaultDir, string ns, string account);
+
+    [LibraryImport(LibName, StringMarshalling = StringMarshalling.Utf8)]
+    private static partial nint qb_secret_delete_json(string vaultDir, string ns, string account);
+
+    [LibraryImport(LibName, StringMarshalling = StringMarshalling.Utf8)]
+    private static partial nint qb_secret_list_accounts_json(string vaultDir, string ns);
+
     private static string TakeUtf8(nint ptr)
     {
         if (ptr == 0) return string.Empty;
@@ -343,4 +355,13 @@ public static partial class QryBaseCoreInterop
         TakeUtf8(qb_sync_push_connection_json(origin, bearer, dskPkcs8B64, reqJson));
     public static string SyncPullScopeJson(string origin, string bearer, string dskPkcs8B64, string scope, string cursor = "", string scopeKeyB64 = "") =>
         TakeUtf8(qb_sync_pull_scope_json(origin, bearer, dskPkcs8B64, scope, cursor, scopeKeyB64));
+
+    public static string SecretSetJson(string vaultDir, string ns, string account, string value) =>
+        TakeUtf8(qb_secret_set_json(vaultDir, ns, account, value));
+    public static string SecretGetJson(string vaultDir, string ns, string account) =>
+        TakeUtf8(qb_secret_get_json(vaultDir, ns, account));
+    public static string SecretDeleteJson(string vaultDir, string ns, string account) =>
+        TakeUtf8(qb_secret_delete_json(vaultDir, ns, account));
+    public static string SecretListAccountsJson(string vaultDir, string ns) =>
+        TakeUtf8(qb_secret_list_accounts_json(vaultDir, ns));
 }

@@ -2705,6 +2705,119 @@ pub unsafe extern "C" fn qb_ai_oauth_refresh_json(
     })
 }
 
+fn resolve_secret_vault_dir(
+    vault_dir: *const c_char,
+) -> Result<std::path::PathBuf, qb_core::QbError> {
+    let raw = c_str_to_rust(vault_dir);
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        qb_storage::default_secret_vault_dir()
+    } else {
+        Ok(std::path::PathBuf::from(trimmed))
+    }
+}
+
+/// Encrypt and persist a secret in QryBase's self-contained AES-256-GCM `secrets.qbvault`.
+/// Passing an empty `vault_dir` uses QryBase's default local config directory.
+///
+/// # Safety
+/// Pointer arguments must be valid NUL-terminated UTF-8 C strings (or NULL for `vault_dir`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn qb_secret_set_json(
+    vault_dir: *const c_char,
+    namespace: *const c_char,
+    account: *const c_char,
+    value: *const c_char,
+) -> *mut c_char {
+    ffi_guard_ptr(|| {
+        let dir = match resolve_secret_vault_dir(vault_dir) {
+            Ok(d) => d,
+            Err(e) => return json_err(qb_error_code_str(e.code()), e.message()),
+        };
+        let ns = c_str_to_rust(namespace);
+        let acct = c_str_to_rust(account);
+        let val = Zeroizing::new(c_str_to_rust(value));
+        match qb_storage::save_local_secret(&dir, &ns, &acct, &val) {
+            Ok(()) => json_ok(&serde_json::json!({ "ok": true })),
+            Err(e) => json_err(qb_error_code_str(e.code()), e.message()),
+        }
+    })
+}
+
+/// Decrypt and retrieve a secret from QryBase's self-contained AES-256-GCM `secrets.qbvault`.
+/// Returns `{"found":true,"value":"..."}` or `{"found":false,"value":null}`.
+///
+/// # Safety
+/// Pointer arguments must be valid NUL-terminated UTF-8 C strings (or NULL for `vault_dir`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn qb_secret_get_json(
+    vault_dir: *const c_char,
+    namespace: *const c_char,
+    account: *const c_char,
+) -> *mut c_char {
+    ffi_guard_ptr(|| {
+        let dir = match resolve_secret_vault_dir(vault_dir) {
+            Ok(d) => d,
+            Err(e) => return json_err(qb_error_code_str(e.code()), e.message()),
+        };
+        let ns = c_str_to_rust(namespace);
+        let acct = c_str_to_rust(account);
+        match qb_storage::load_local_secret(&dir, &ns, &acct) {
+            Ok(Some(val)) => json_ok(&serde_json::json!({ "found": true, "value": val.as_str() })),
+            Ok(None) => {
+                json_ok(&serde_json::json!({ "found": false, "value": serde_json::Value::Null }))
+            }
+            Err(e) => json_err(qb_error_code_str(e.code()), e.message()),
+        }
+    })
+}
+
+/// Delete a secret entry from QryBase's self-contained AES-256-GCM `secrets.qbvault`.
+///
+/// # Safety
+/// Pointer arguments must be valid NUL-terminated UTF-8 C strings (or NULL for `vault_dir`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn qb_secret_delete_json(
+    vault_dir: *const c_char,
+    namespace: *const c_char,
+    account: *const c_char,
+) -> *mut c_char {
+    ffi_guard_ptr(|| {
+        let dir = match resolve_secret_vault_dir(vault_dir) {
+            Ok(d) => d,
+            Err(e) => return json_err(qb_error_code_str(e.code()), e.message()),
+        };
+        let ns = c_str_to_rust(namespace);
+        let acct = c_str_to_rust(account);
+        match qb_storage::delete_local_secret(&dir, &ns, &acct) {
+            Ok(()) => json_ok(&serde_json::json!({ "ok": true })),
+            Err(e) => json_err(qb_error_code_str(e.code()), e.message()),
+        }
+    })
+}
+
+/// List stored account keys under `namespace` in `secrets.qbvault` (returns account names only, never secret values).
+///
+/// # Safety
+/// Pointer arguments must be valid NUL-terminated UTF-8 C strings (or NULL for `vault_dir`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn qb_secret_list_accounts_json(
+    vault_dir: *const c_char,
+    namespace: *const c_char,
+) -> *mut c_char {
+    ffi_guard_ptr(|| {
+        let dir = match resolve_secret_vault_dir(vault_dir) {
+            Ok(d) => d,
+            Err(e) => return json_err(qb_error_code_str(e.code()), e.message()),
+        };
+        let ns = c_str_to_rust(namespace);
+        match qb_storage::list_local_secret_accounts(&dir, &ns) {
+            Ok(accounts) => json_ok(&serde_json::json!({ "accounts": accounts })),
+            Err(e) => json_err(qb_error_code_str(e.code()), e.message()),
+        }
+    })
+}
+
 fn is_array_sql_type(ty: &str) -> bool {
     let trimmed = ty.trim();
     trimmed.ends_with("[]") || trimmed.starts_with('_') || trimmed.contains("ARRAY")
@@ -3160,6 +3273,48 @@ mod tests {
                 .starts_with("https://auth.openai.com/api/accounts/authorize?")
         );
         qb_ai_oauth_cancel(flow_id);
+        Ok(())
+    }
+
+    #[test]
+    fn ffi_secret_vault_roundtrips_lists_and_deletes() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = std::env::temp_dir().join(format!(
+            "qrybase-ffi-secret-vault-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let dir_c = CString::new(dir.to_string_lossy().as_ref())?;
+        let ns = CString::new("connections")?;
+        let acct = CString::new("conn-42")?;
+        let secret = CString::new("top-secret-pw")?;
+
+        let set_p = unsafe {
+            qb_secret_set_json(dir_c.as_ptr(), ns.as_ptr(), acct.as_ptr(), secret.as_ptr())
+        };
+        assert!(c_str_to_rust(set_p).contains("\"ok\":true"));
+        unsafe { qb_string_free(set_p) };
+
+        let get_p = unsafe { qb_secret_get_json(dir_c.as_ptr(), ns.as_ptr(), acct.as_ptr()) };
+        let got: serde_json::Value = serde_json::from_str(&c_str_to_rust(get_p))?;
+        unsafe { qb_string_free(get_p) };
+        assert_eq!(got["found"].as_bool(), Some(true));
+        assert_eq!(got["value"].as_str(), Some("top-secret-pw"));
+
+        let list_p = unsafe { qb_secret_list_accounts_json(dir_c.as_ptr(), ns.as_ptr()) };
+        let listed: serde_json::Value = serde_json::from_str(&c_str_to_rust(list_p))?;
+        unsafe { qb_string_free(list_p) };
+        assert_eq!(listed["accounts"], serde_json::json!(["conn-42"]));
+
+        let del_p = unsafe { qb_secret_delete_json(dir_c.as_ptr(), ns.as_ptr(), acct.as_ptr()) };
+        assert!(c_str_to_rust(del_p).contains("\"ok\":true"));
+        unsafe { qb_string_free(del_p) };
+
+        let get_after = unsafe { qb_secret_get_json(dir_c.as_ptr(), ns.as_ptr(), acct.as_ptr()) };
+        let after_val: serde_json::Value = serde_json::from_str(&c_str_to_rust(get_after))?;
+        unsafe { qb_string_free(get_after) };
+        assert_eq!(after_val["found"].as_bool(), Some(false));
+
+        let _ = std::fs::remove_dir_all(&dir);
         Ok(())
     }
 }

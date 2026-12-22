@@ -30,6 +30,7 @@ qb-foreign-import.workspace = true
 qb-keys.workspace = true
 qb-session.workspace = true
 qb-sql.workspace = true
+qb-storage.workspace = true
 qb-sync.workspace = true
 serde.workspace = true
 serde_json.workspace = true

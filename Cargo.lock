@@ -1364,6 +1364,7 @@ dependencies = [
  "qb-keys",
  "qb-session",
  "qb-sql",
+ "qb-storage",
  "qb-sync",
  "serde",
  "serde_json",
@@ -1450,12 +1451,15 @@ dependencies = [
 name = "qb-storage"
 version = "0.2.2"
 dependencies = [
+ "aws-lc-rs",
+ "base64 0.22.1",
  "qb-core",
  "rusqlite",
  "serde",
  "serde_json",
  "tempfile",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]

@@ -8,7 +8,7 @@ export PATH="$HOME/.cargo/bin:$HOME/.local/go/bin:$HOME/go/bin:$PATH"
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 VERSION="${QRYBASE_VERSION:-0.2.2}"
-BUILD_NUMBER="${QRYBASE_BUILD_NUMBER:-11}"
+BUILD_NUMBER="${QRYBASE_BUILD_NUMBER:-17}"
 RELEASE_NOTES="${QRYBASE_RELEASE_NOTES:-Multi-provider AI Assistant (OpenAI API/ChatGPT OAuth, Google Gemini, Claude API key, Ollama) and signed OTA updates dispatched from QryBase Cloud.}"
 OUT_DIR="${ROOT_DIR}/web/downloads"
 STAGE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/qrybase-release-XXXXXX")"

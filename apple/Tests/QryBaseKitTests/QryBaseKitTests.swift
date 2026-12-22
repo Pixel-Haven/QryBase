@@ -1201,4 +1201,48 @@ final class QryBaseKitTests: XCTestCase {
         XCTAssertEqual(decoded.syncVersion, 3)
         XCTAssertEqual(decoded.syncSecretVersion, 2)
     }
+
+    @MainActor
+    func testSelfContainedSecretVaultRoundTripAndDuplicateConnection() throws {
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("qrybase-swift-vault-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        XCTAssertNil(QryBaseSecretVault.load(namespace: "connections", account: "c1", vaultDir: tmpDir.path))
+        XCTAssertTrue(QryBaseSecretVault.save("pg-secret-99!", namespace: "connections", account: "c1", vaultDir: tmpDir.path))
+        XCTAssertEqual(
+            QryBaseSecretVault.load(namespace: "connections", account: "c1", vaultDir: tmpDir.path),
+            "pg-secret-99!"
+        )
+        XCTAssertEqual(
+            QryBaseSecretVault.listAccounts(namespace: "connections", vaultDir: tmpDir.path),
+            ["c1"]
+        )
+        // Verify zero plaintext leakage on disk
+        let vaultFile = tmpDir.appendingPathComponent("secrets.qbvault")
+        let raw = try String(contentsOf: vaultFile, encoding: .utf8)
+        XCTAssertFalse(raw.contains("pg-secret-99!"))
+
+        QryBaseSecretVault.delete(namespace: "connections", account: "c1", vaultDir: tmpDir.path)
+        XCTAssertNil(QryBaseSecretVault.load(namespace: "connections", account: "c1", vaultDir: tmpDir.path))
+
+        let state = QryBaseAppState(persistToDisk: false)
+        let original = SavedConnectionItem(
+            name: "Analytics Primary",
+            engine: .postgres,
+            environment: .staging,
+            subtitle: "pg.internal:5432 : analytics",
+            host: "pg.internal",
+            port: 5432,
+            username: "analyst",
+            database: "analytics"
+        )
+        state.addConnection(original)
+        let copy = state.duplicateConnection(original)
+        XCTAssertNotEqual(copy.id, original.id)
+        XCTAssertEqual(copy.name, "Analytics Primary (Copy)")
+        XCTAssertEqual(copy.host, "pg.internal")
+        XCTAssertEqual(copy.database, "analytics")
+        XCTAssertTrue(state.connections.contains(where: { $0.id == copy.id }))
+    }
 }

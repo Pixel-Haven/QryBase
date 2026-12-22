@@ -26,24 +26,21 @@ private final class LockedCloudCache: @unchecked Sendable {
     }
 }
 
-/// Private OS Keychain store for Cloud Sync access tokens, Ed25519 DSK, and per-scope Suite `qb1` vault keys.
-/// Never writes tokens, keys, or passphrases to JSON, UserDefaults, or logs.
+/// Self-contained AES-256-GCM local vault store (`secrets.qbvault`) for Cloud Sync access tokens,
+/// Ed25519 DSK, and per-scope Suite `qb1` vault keys. Zero Apple Keychain dependency.
 public enum CloudSyncKeychain {
-    private static let service = "dev.qrybase.cloudsync"
+    private static let legacyService = "dev.qrybase.cloudsync"
+    private static let namespace = "cloudsync"
     private static let cache = LockedCloudCache()
 
     public static func save(_ value: String, account: String) {
-        delete(account: account)
-        guard !value.isEmpty, let data = value.data(using: .utf8) else { return }
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
-            kSecValueData as String: data,
-        ]
-        if SecItemAdd(query as CFDictionary, nil) == errSecSuccess {
+        guard !value.isEmpty else {
+            delete(account: account)
+            return
+        }
+        if QryBaseSecretVault.save(value, namespace: namespace, account: account) {
             cache.set(value, forKey: account)
+            QryBaseSecretVault.deleteLegacyAppleKeychainItem(service: legacyService, account: account)
         }
     }
 
@@ -51,33 +48,25 @@ public enum CloudSyncKeychain {
         if let hit = cache.get(account) {
             return hit
         }
-
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne,
-        ]
-        var result: AnyObject?
-        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
-              let data = result as? Data,
-              let text = String(data: data, encoding: .utf8) else {
-            return nil
+        if let stored = QryBaseSecretVault.load(namespace: namespace, account: account) {
+            cache.set(stored, forKey: account)
+            return stored
         }
-        cache.set(text, forKey: account)
-        return text
+        if let migrated = QryBaseSecretVault.loadAndMigrateLegacyAppleKeychainItem(
+            service: legacyService,
+            namespace: namespace,
+            account: account
+        ) {
+            cache.set(migrated, forKey: account)
+            return migrated
+        }
+        return nil
     }
 
     public static func delete(account: String) {
         cache.remove(account)
-
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-        ]
-        _ = SecItemDelete(query as CFDictionary)
+        QryBaseSecretVault.delete(namespace: namespace, account: account)
+        QryBaseSecretVault.deleteLegacyAppleKeychainItem(service: legacyService, account: account)
     }
 
     public static func bearerAccount(origin: String) -> String { "bearer:\(origin)" }

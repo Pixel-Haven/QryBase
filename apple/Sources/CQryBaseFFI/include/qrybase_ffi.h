@@ -201,6 +201,11 @@ char *qb_sync_pull_scope_json(
     const char *scope_key_b64
 );
 
+char *qb_secret_set_json(const char *vault_dir, const char *namespace_name, const char *account, const char *value);
+char *qb_secret_get_json(const char *vault_dir, const char *namespace_name, const char *account);
+char *qb_secret_delete_json(const char *vault_dir, const char *namespace_name, const char *account);
+char *qb_secret_list_accounts_json(const char *vault_dir, const char *namespace_name);
+
 #ifdef __cplusplus
 }
 #endif

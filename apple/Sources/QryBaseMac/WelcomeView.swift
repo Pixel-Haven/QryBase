@@ -8,6 +8,7 @@ struct WelcomeView: View {
     @ObservedObject var state: QryBaseAppState
     @State private var searchText: String = ""
     @State private var selectedConnID: String? = nil
+    @State private var dropHoverGroup: String? = nil
 
     private var t: QryBaseTheme { state.theme }
 
@@ -409,8 +410,76 @@ struct WelcomeView: View {
 
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 14) {
+                        // Custom User Connection Groups (drag & drop target; hold ⌃ Control to duplicate into group)
+                        ForEach(state.connectionGroups, id: \.self) { groupTitle in
+                            let groupItems = filtered.filter { $0.groupName == groupTitle }
+                            let isDropTarget = dropHoverGroup == groupTitle
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "folder.fill")
+                                        .font(.system(size: 10.5))
+                                        .foregroundStyle(QryBasePalette.brandEmerald)
+                                    Text(groupTitle.uppercased())
+                                        .font(.system(size: 10.5, weight: .semibold))
+                                        .foregroundStyle(t.text)
+                                    Text("\(groupItems.count)")
+                                        .font(.system(size: 10, design: .monospaced))
+                                        .foregroundStyle(t.muted)
+                                    Spacer()
+                                    Button {
+                                        state.removeConnectionGroup(groupTitle)
+                                    } label: {
+                                        Image(systemName: "xmark")
+                                            .font(.system(size: 9))
+                                            .foregroundStyle(t.muted)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .help("Remove Group (keeps connections)")
+                                }
+                                .padding(.horizontal, 12)
+
+                                if groupItems.isEmpty {
+                                    Text("Drop a connection here (hold ⌃ Control while dropping to duplicate)")
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(t.muted)
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 8)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                } else {
+                                    ForEach(groupItems) { conn in
+                                        connectionRow(for: conn)
+                                    }
+                                }
+                            }
+                            .padding(.vertical, 4)
+                            .background(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .fill(isDropTarget ? QryBasePalette.brandEmerald.opacity(0.10) : Color.clear)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .stroke(isDropTarget ? QryBasePalette.brandEmerald : Color.clear, lineWidth: 1.5)
+                            )
+                            .padding(.horizontal, 4)
+                            .dropDestination(for: String.self) { items, _ in
+                                let dup = NSEvent.modifierFlags.contains(.control) || NSEvent.modifierFlags.contains(.option)
+                                for connId in items {
+                                    state.moveOrDuplicateConnection(id: connId, toGroup: groupTitle, duplicate: dup)
+                                }
+                                return !items.isEmpty
+                            } isTargeted: { targeted in
+                                dropHoverGroup = targeted ? groupTitle : (dropHoverGroup == groupTitle ? nil : dropHoverGroup)
+                            }
+                            .contextMenu {
+                                Button("Remove Group") {
+                                    state.removeConnectionGroup(groupTitle)
+                                }
+                            }
+                        }
+
+                        // Ungrouped Connections grouped by Environment (drop here to ungroup)
                         ForEach(ConnectionEnvironment.allCases, id: \.self) { env in
-                            let group = filtered.filter { $0.environment == env }
+                            let group = filtered.filter { $0.groupName.isEmpty && $0.environment == env }
                             if !group.isEmpty {
                                 VStack(alignment: .leading, spacing: 4) {
                                     HStack(spacing: 6) {
@@ -427,30 +496,47 @@ struct WelcomeView: View {
                                     .padding(.horizontal, 12)
 
                                     ForEach(group) { conn in
-                                        ConnectionRowView(
-                                            conn: conn,
-                                            theme: t,
-                                            isSelected: selectedConnID == conn.id,
-                                            onSelect: { selectedConnID = conn.id },
-                                            onOpen: {
-                                                Task { await state.openConnectionAsync(conn) }
-                                            },
-                                            onOpenWithPassword: {
-                                                state.passwordPromptConnection = conn
-                                                state.showPasswordPromptModal = true
-                                            },
-                                            onEdit: {
-                                                state.editingConnection = conn
-                                                state.showCreateConnectionModal = true
-                                            },
-                                            onDelete: { state.deleteConnection(id: conn.id) }
-                                        )
+                                        connectionRow(for: conn)
                                     }
+                                }
+                                .dropDestination(for: String.self) { items, _ in
+                                    let dup = NSEvent.modifierFlags.contains(.control) || NSEvent.modifierFlags.contains(.option)
+                                    for connId in items {
+                                        state.moveOrDuplicateConnection(id: connId, toGroup: "", duplicate: dup)
+                                    }
+                                    return !items.isEmpty
                                 }
                             }
                         }
                     }
                     .padding(.vertical, 10)
+                    .frame(maxWidth: .infinity, minHeight: 360, alignment: .topLeading)
+                }
+                .contextMenu {
+                    Button {
+                        state.editingConnection = nil
+                        state.showEnginePickerModal = true
+                    } label: {
+                        Label("New Connection…", systemImage: "plus")
+                    }
+                    Button {
+                        state.showNewGroupModal = true
+                    } label: {
+                        Label("New Connection Group…", systemImage: "folder.badge.plus")
+                    }
+                    Button {
+                        state.showImportModal = true
+                    } label: {
+                        Label("Import Connections…", systemImage: "square.and.arrow.down")
+                    }
+                    if state.cloudSignedIn {
+                        Divider()
+                        Button {
+                            Task { await state.syncAllVaultsAsync() }
+                        } label: {
+                            Label("Sync All Vaults", systemImage: "arrow.triangle.2.circlepath")
+                        }
+                    }
                 }
 
                 if state.isBusy || !state.statusMessage.isEmpty {
@@ -494,6 +580,37 @@ struct WelcomeView: View {
         }
         .ignoresSafeArea(.all, edges: .top)
         .frame(minWidth: 720, minHeight: 500)
+    }
+
+    @ViewBuilder
+    private func connectionRow(for conn: SavedConnectionItem) -> some View {
+        ConnectionRowView(
+            conn: conn,
+            theme: t,
+            isSelected: selectedConnID == conn.id,
+            onSelect: { selectedConnID = conn.id },
+            onInspect: {
+                state.inspectingConnection = conn
+                state.showConnectionDetailsModal = true
+            },
+            onOpen: {
+                Task { await state.openConnectionAsync(conn) }
+            },
+            onOpenWithPassword: {
+                state.passwordPromptConnection = conn
+                state.showPasswordPromptModal = true
+            },
+            onEdit: {
+                state.editingConnection = conn
+                state.showCreateConnectionModal = true
+            },
+            onDuplicate: {
+                let copy = state.duplicateConnection(conn)
+                selectedConnID = copy.id
+            },
+            onDelete: { state.deleteConnection(id: conn.id) }
+        )
+        .draggable(conn.id)
     }
 
     private var activeWorkspaceLabel: String {
@@ -624,11 +741,36 @@ private struct ConnectionRowView: View {
     let theme: QryBaseTheme
     let isSelected: Bool
     let onSelect: () -> Void
+    let onInspect: () -> Void
     let onOpen: () -> Void
     let onOpenWithPassword: () -> Void
     let onEdit: () -> Void
+    let onDuplicate: () -> Void
     let onDelete: () -> Void
     @State private var isHovered = false
+
+    private func iconAction(
+        _ systemName: String,
+        help: String,
+        tint: Color? = nil,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: systemName)
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(tint ?? theme.muted)
+                .frame(width: 26, height: 26)
+                .background(theme.panel)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .stroke(theme.border, lineWidth: 1)
+                )
+                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .focusEffectDisabled()
+        .help(help)
+    }
 
     var body: some View {
         HStack(spacing: 12) {
@@ -645,6 +787,7 @@ private struct ConnectionRowView: View {
                     Text(conn.name)
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(theme.text)
+                        .lineLimit(1)
                     Text("(\(conn.environment.rawValue))")
                         .font(.system(size: 11.5))
                         .foregroundStyle(conn.environment.accent)
@@ -664,38 +807,236 @@ private struct ConnectionRowView: View {
                     .foregroundStyle(theme.muted)
                     .lineLimit(1)
             }
-            Spacer()
-            HStack(spacing: 6) {
-                Button {
-                    onEdit()
-                } label: {
-                    Image(systemName: "slider.horizontal.3")
-                        .font(.system(size: 11.5))
+            Spacer(minLength: 8)
+            HStack(spacing: 5) {
+                iconAction("info.circle", help: "View Connection Details", action: onInspect)
+                iconAction("slider.horizontal.3", help: "Edit Connection Settings", action: onEdit)
+                iconAction("plus.square.on.square", help: "Duplicate Connection", action: onDuplicate)
+                iconAction("trash", help: "Delete Connection", tint: Color(hex: 0xE5484D), action: onDelete)
+                Button(action: onOpen) {
+                    Image(systemName: "play.fill")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(Color(hex: 0x0D0D0D))
+                        .frame(width: 28, height: 26)
+                        .background(QryBasePalette.brandEmerald)
+                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                 }
-                .buttonStyle(NeutralOutlineButtonStyle(theme: theme))
-                .help("Edit Connection Settings")
-                Button("Connect") { onOpen() }
-                    .buttonStyle(NeutralOutlineButtonStyle(theme: theme))
+                .buttonStyle(.plain)
+                .focusEffectDisabled()
+                .help("Connect to \(conn.name)")
             }
-            .opacity(isHovered || isSelected ? 1 : 0)
-            .allowsHitTesting(isHovered || isSelected)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 7)
         .background((isHovered || isSelected) ? theme.hover : Color.clear)
         .contentShape(Rectangle())
-        .onTapGesture(count: 2) { onOpen() }
-        .onTapGesture(count: 1) { onSelect() }
+        .onTapGesture { onSelect() }
         .contextMenu {
             Button("Connect") { onOpen() }
             if conn.engine.driverFamily == .postgres || conn.engine.driverFamily == .mysql || conn.engine.driverFamily == .redis || conn.engine.driverFamily == .kafka {
                 Button("Connect with Password…") { onOpenWithPassword() }
             }
+            Divider()
+            Button("View Details…") { onInspect() }
             Button("Edit Connection…") { onEdit() }
+            Button("Duplicate Connection") { onDuplicate() }
             Divider()
             Button("Delete Connection", role: .destructive) { onDelete() }
         }
         .onHover { isHovered = $0 }
+    }
+}
+
+struct ConnectionDetailsSheet: View {
+    @ObservedObject var state: QryBaseAppState
+    @State private var revealPassword = false
+
+    private var t: QryBaseTheme { state.theme }
+
+    private var conn: SavedConnectionItem? {
+        guard let target = state.inspectingConnection else { return nil }
+        return state.connections.first(where: { $0.id == target.id }) ?? target
+    }
+
+    private func detailRow(_ label: String, _ value: String, mono: Bool = true) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            Text(label)
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(t.muted)
+                .frame(width: 118, alignment: .leading)
+            Text(value)
+                .font(.system(size: 12, design: mono ? .monospaced : .default))
+                .foregroundStyle(t.text)
+                .textSelection(.enabled)
+                .lineLimit(2)
+            Spacer()
+        }
+        .padding(.vertical, 5)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            if let conn {
+                let savedPw = conn.savePasswordInKeychain && !conn.promptPasswordOnConnect
+                    ? state.loadKeychainPassword(for: conn.id)
+                    : ""
+
+                HStack(spacing: 12) {
+                    ZStack {
+                        Circle()
+                            .fill(conn.engineColor)
+                            .frame(width: 38, height: 38)
+                        Text(conn.engineBadge)
+                            .font(.system(size: 14, weight: .bold))
+                            .foregroundStyle(.white)
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 8) {
+                            Text(conn.name)
+                                .font(.system(size: 16, weight: .bold))
+                                .foregroundStyle(t.text)
+                            Text(conn.environment.rawValue.uppercased())
+                                .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                                .foregroundStyle(conn.environment.accent)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(conn.environment.accent.opacity(0.14))
+                                .overlay(Capsule().stroke(conn.environment.accent.opacity(0.4), lineWidth: 1))
+                                .clipShape(Capsule())
+                        }
+                        Text("\(conn.engine.displayName) · \(conn.syncScopeLabel)")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(t.muted)
+                    }
+                    Spacer()
+                    QBModalCloseButton(theme: t) {
+                        state.showConnectionDetailsModal = false
+                        state.inspectingConnection = nil
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 0) {
+                    if conn.engine.isFileBased {
+                        detailRow("File Path", conn.sqlitePath ?? ":memory:")
+                    } else {
+                        detailRow("Host & Port", "\(conn.host):\(conn.port)")
+                        detailRow("Database", conn.database.isEmpty ? "—" : conn.database)
+                        detailRow("Username", conn.username.isEmpty ? "—" : conn.username)
+                    }
+                    Divider().overlay(t.border)
+                    detailRow("SSL / TLS Mode", conn.tlsMode.uppercased())
+                    if conn.engine == .kafka {
+                        detailRow("SASL Mechanism", conn.saslMechanism.uppercased())
+                    }
+                    if conn.sshEnabled {
+                        detailRow("SSH Tunnel", "\(conn.sshUser)@\(conn.sshHost):\(conn.sshPort)")
+                    }
+                    Divider().overlay(t.border)
+                    detailRow("Safe Mode", conn.safeMode.uppercased())
+                    detailRow("Access Mode", conn.readOnly ? "Read-Only" : "Read / Write")
+                    detailRow("Vault Scope", conn.syncScopeLabel, mono: false)
+                    if !conn.groupName.isEmpty {
+                        detailRow("Group", conn.groupName, mono: false)
+                    }
+                    Divider().overlay(t.border)
+                    HStack(alignment: .center, spacing: 12) {
+                        Text("Stored Secret")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(t.muted)
+                            .frame(width: 118, alignment: .leading)
+                        if savedPw.isEmpty {
+                            Text(conn.promptPasswordOnConnect ? "Prompt on connect" : "None stored")
+                                .font(.system(size: 12, design: .monospaced))
+                                .foregroundStyle(t.muted)
+                        } else {
+                            Text(revealPassword ? savedPw : "••••••••••••  (AES-256-GCM secrets.qbvault)")
+                                .font(.system(size: 12, design: .monospaced))
+                                .foregroundStyle(QryBasePalette.brandEmerald)
+                                .textSelection(.enabled)
+                                .lineLimit(1)
+                            Spacer()
+                            Button {
+                                revealPassword.toggle()
+                            } label: {
+                                Image(systemName: revealPassword ? "eye.slash" : "eye")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(t.muted)
+                            }
+                            .buttonStyle(.plain)
+                            .help(revealPassword ? "Hide Secret" : "Reveal Secret")
+                            Button {
+                                NSPasteboard.general.clearContents()
+                                NSPasteboard.general.setString(savedPw, forType: .string)
+                                state.setStatus("Copied secret for \(conn.name) to clipboard")
+                            } label: {
+                                Image(systemName: "doc.on.doc")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(t.muted)
+                            }
+                            .buttonStyle(.plain)
+                            .help("Copy Secret")
+                        }
+                        if savedPw.isEmpty { Spacer() }
+                    }
+                    .padding(.vertical, 5)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(t.canvas)
+                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(t.border, lineWidth: 1))
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+                HStack(spacing: 8) {
+                    Button {
+                        let id = conn.id
+                        state.showConnectionDetailsModal = false
+                        state.inspectingConnection = nil
+                        state.deleteConnection(id: id)
+                    } label: {
+                        Label("Delete", systemImage: "trash")
+                            .foregroundStyle(Color(hex: 0xE5484D))
+                    }
+                    .buttonStyle(NeutralOutlineButtonStyle(theme: t))
+                    .help("Delete Connection")
+
+                    Button {
+                        _ = state.duplicateConnection(conn)
+                        state.showConnectionDetailsModal = false
+                        state.inspectingConnection = nil
+                    } label: {
+                        Label("Duplicate", systemImage: "plus.square.on.square")
+                    }
+                    .buttonStyle(NeutralOutlineButtonStyle(theme: t))
+
+                    Spacer()
+
+                    Button {
+                        state.showConnectionDetailsModal = false
+                        state.inspectingConnection = nil
+                        state.editingConnection = conn
+                        state.showCreateConnectionModal = true
+                    } label: {
+                        Label("Edit", systemImage: "slider.horizontal.3")
+                    }
+                    .buttonStyle(NeutralOutlineButtonStyle(theme: t))
+
+                    Button {
+                        state.showConnectionDetailsModal = false
+                        state.inspectingConnection = nil
+                        Task { await state.openConnectionAsync(conn) }
+                    } label: {
+                        Label("Connect", systemImage: "play.fill")
+                    }
+                    .buttonStyle(QBPrimaryEmeraldButtonStyle())
+                }
+            } else {
+                Text("Connection not found.")
+                    .foregroundStyle(t.muted)
+            }
+        }
+        .padding(18)
+        .frame(width: 500)
+        .background(t.panel)
     }
 }
 

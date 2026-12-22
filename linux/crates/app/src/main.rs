@@ -285,7 +285,9 @@ fn build_workspace_window(app: &adw::Application, open_dialogs: Rc<Cell<u32>>) {
 
     let sidebar_footer = GtkBox::new(Orientation::Horizontal, 6);
     sidebar_footer.add_css_class("qb-sidebar-footer");
-    let sidebar_plus = Label::new(Some("+"));
+    let sidebar_plus = Button::with_label("+");
+    sidebar_plus.add_css_class("qb-btn-neutral");
+    sidebar_plus.set_tooltip_text(Some("Focus SQL Query Tab (Ctrl+E)"));
     let sidebar_count_lbl = Label::new(Some("2 tables"));
     sidebar_count_lbl.set_hexpand(true);
     sidebar_count_lbl.set_xalign(1.0);
@@ -1192,6 +1194,15 @@ fn build_workspace_window(app: &adw::Application, open_dialogs: Rc<Cell<u32>>) {
                     res_buf.set_text(&lines.join("\n"));
                 }
             }
+        });
+    }
+
+    {
+        let sql_view = sql_view.clone();
+        let sql_tab_btn = sql_tab_btn.clone();
+        sidebar_plus.connect_clicked(move |_| {
+            sql_tab_btn.emit_clicked();
+            sql_view.grab_focus();
         });
     }
 
@@ -2132,7 +2143,7 @@ fn build_workspace_window(app: &adw::Application, open_dialogs: Rc<Cell<u32>>) {
             };
             let version = env!("CARGO_PKG_VERSION");
             let url = format!(
-                "{origin}/v2/updates/latest?platform=linux&arch={arch}&current_version={version}&current_build=11"
+                "{origin}/v2/updates/latest?platform=linux&arch={arch}&current_version={version}&current_build=17"
             );
 
             let (tx, rx) = std::sync::mpsc::channel::<Result<String, String>>();
@@ -2255,10 +2266,27 @@ fn load_linux_cloud_state() -> (String, String, String) {
         .ok()
         .map(|s| s.trim().to_owned())
         .unwrap_or_default();
-    let token = std::fs::read_to_string(dir.join("cloud_session"))
+    let account = format!("bearer:{origin}");
+    let mut token = qb_storage::load_local_secret(&dir, "cloudsync", &account)
         .ok()
-        .map(|s| s.trim().to_owned())
+        .flatten()
+        .map(|z| z.as_str().trim().to_owned())
         .unwrap_or_default();
+    // One-time silent migration of legacy plaintext `cloud_session` into AES-256-GCM `secrets.qbvault`.
+    let legacy_path = dir.join("cloud_session");
+    if legacy_path.exists() {
+        if let Ok(legacy) = std::fs::read_to_string(&legacy_path) {
+            let trimmed = legacy.trim();
+            if token.is_empty() && !trimmed.is_empty() {
+                if qb_storage::save_local_secret(&dir, "cloudsync", &account, trimmed).is_ok() {
+                    token = trimmed.to_owned();
+                    let _ = std::fs::remove_file(&legacy_path);
+                }
+            } else {
+                let _ = std::fs::remove_file(&legacy_path);
+            }
+        }
+    }
     (origin, summary, token)
 }
 
@@ -2266,10 +2294,14 @@ fn save_linux_cloud_state(origin: &str, summary: &str, token: &str) {
     let Some(dir) = linux_cloud_dir() else {
         return;
     };
-    write_mode_0600(&dir.join("cloud_origin"), origin.trim());
+    let clean_origin = origin.trim().trim_end_matches('/');
+    write_mode_0600(&dir.join("cloud_origin"), clean_origin);
     write_mode_0600(&dir.join("cloud_summary"), summary.trim());
-    if !token.trim().is_empty() {
-        write_mode_0600(&dir.join("cloud_session"), token.trim());
+    let clean_token = token.trim();
+    if !clean_token.is_empty() {
+        let account = format!("bearer:{clean_origin}");
+        let _ = qb_storage::save_local_secret(&dir, "cloudsync", &account, clean_token);
+        let _ = std::fs::remove_file(dir.join("cloud_session"));
     }
 }
 
@@ -2277,6 +2309,12 @@ fn clear_linux_cloud_state() {
     let Some(dir) = linux_cloud_dir() else {
         return;
     };
+    let origin = std::fs::read_to_string(dir.join("cloud_origin"))
+        .ok()
+        .map(|s| s.trim().trim_end_matches('/').to_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "https://api.qrybase.dev".to_owned());
+    let _ = qb_storage::delete_local_secret(&dir, "cloudsync", &format!("bearer:{origin}"));
     let _ = std::fs::remove_file(dir.join("cloud_summary"));
     let _ = std::fs::remove_file(dir.join("cloud_session"));
 }

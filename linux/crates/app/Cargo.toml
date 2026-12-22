@@ -15,6 +15,7 @@ qb-driver-sqlite = { path = "../../../core/crates/drivers/sqlite" }
 qb-export = { path = "../../../core/crates/qb-export" }
 qb-session = { path = "../../../core/crates/qb-session" }
 qb-sql = { path = "../../../core/crates/qb-sql" }
+qb-storage = { path = "../../../core/crates/qb-storage" }
 tokio = { version = "1.45", features = ["rt", "rt-multi-thread"] }
 
 [lints.clippy]

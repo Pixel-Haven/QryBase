@@ -14,6 +14,12 @@ use std::io::Write;
 use std::path::Path;
 use uuid::Uuid;
 
+pub mod secrets;
+pub use secrets::{
+    default_secret_vault_dir, delete_local_secret, list_local_secret_accounts, load_local_secret,
+    save_local_secret, secret_master_key_path, secret_vault_path,
+};
+
 fn create_private_dir_all(dir: &Path) -> QbResult<()> {
     let mut builder = fs::DirBuilder::new();
     builder.recursive(true);
