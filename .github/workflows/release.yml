@@ -497,7 +497,7 @@ jobs:
           APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
         run: |
           set -euo pipefail
-          ./apple/scripts/bundle-macos-app.sh
+          ./apple/Scripts/bundle-macos-app.sh
           cargo build --release -p qb-cli
 
           ASC_KEY_FILE=""
