@@ -34,6 +34,11 @@ Read the relevant specification documents in `docs/` before creating or modifyin
    - Database passwords, SSH keys, and query history leave a device ONLY inside Suite `qb1` E2EE envelopes (`AES-256-GCM` + HPKE `X25519` + Ed25519 signatures).
    - Never log credentials, tokens, recovery keys, or private key material. Use `secrecy`/`zeroize` in Rust and zeroized buffers in Go.
    - Edits in the data grid and structure designer NEVER auto-commit; every mutation stages locally until explicit commit (`⌘S` / `Ctrl+S`) and Safe Mode evaluation.
+7. **Strict Cross-Platform 1:1 UI/UX & Feature Parity (ZERO Half-Assing):**
+   - **EVERY platform — macOS, Windows, Linux, and all future platforms including mobile (iOS, iPadOS, Android) — MUST achieve full 1:1 parity in both UI/UX and functionality.**
+   - **NEVER** half-ass, stub, placeholder, defer, or ship a stripped-down version of any feature on Windows, Linux, or mobile while implementing the full version only on macOS (or vice versa).
+   - Every new screen, modal, database driver view, query tab, data grid action, structure editor, Safe Mode guard, AI assistant, Command Palette, Org/Team Sync workflow, Settings panel, theme mode, keyboard shortcut, and native installer MUST be implemented to the same complete standard across ALL platforms in the same effort—never as a static text placeholder or "coming soon" stub.
+   - Every desktop platform MUST ship real native installers (macOS `.dmg` + `.zip`, Windows setup `.exe` + portable `.zip`, Linux `.deb`, `.rpm`, `.AppImage`, and `.tar.gz`), with the primary GUI binary cleanly named and smoke-tested in CI so it always launches its full native UI (never confused with the headless CLI binary).
 
 ---
 
