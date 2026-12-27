@@ -1,0 +1,3 @@
+# Flathub Verified Publisher Token Placeholder for dev.qrybase.QryBase
+# Replace this line with the UUID token issued by https://flathub.org/apps/manage/dev.qrybase.QryBase
+# after submitting linux/packaging/dev.qrybase.QryBase.yml to https://github.com/flathub/flathub.

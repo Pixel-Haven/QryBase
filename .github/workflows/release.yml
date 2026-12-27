@@ -298,6 +298,87 @@ jobs:
           Copy-Item "core/crates/qb-ffi/include/qrybase_ffi.h" (Join-Path $cliDir "qrybase_ffi.h") -Force
           Copy-Item "LICENSE" (Join-Path $cliDir "LICENSE") -Force
 
+          # Stage unsigned PE binaries for optional SignPath Foundation OSS EV signing
+          $spIn = Join-Path $stageRoot "signpath-in-binaries"
+          New-Item -ItemType Directory -Force -Path $spIn | Out-Null
+          Copy-Item (Join-Path $appDir "QryBase.App.exe") (Join-Path $spIn "QryBase.App.exe") -Force
+          Copy-Item (Join-Path $appDir "qb_ffi.dll") (Join-Path $spIn "qb_ffi.dll") -Force
+          Copy-Item (Join-Path $appDir "qrybase.exe") (Join-Path $spIn "qrybase.exe") -Force
+
+      - name: Upload unsigned Windows binaries for SignPath
+        id: upload-unsigned-binaries
+        if: vars.SIGNPATH_ORGANIZATION_ID != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: qrybase-win-binaries-unsigned-${{ needs.prepare.outputs.version }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/qrybase-win-stage/signpath-in-binaries
+          retention-days: 1
+
+      - name: Sign Windows binaries with SignPath Foundation (Free OSS EV)
+        if: vars.SIGNPATH_ORGANIZATION_ID != ''
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'qrybase' }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG || 'release-signing' }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_ARTIFACT_CONFIG_SLUG || '' }}
+          github-artifact-id: ${{ steps.upload-unsigned-binaries.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 1800
+          output-artifact-directory: ${{ runner.temp }}/qrybase-win-stage/signpath-out-binaries
+
+      - name: Apply SignPath-signed Windows binaries
+        if: vars.SIGNPATH_ORGANIZATION_ID != ''
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $stageRoot = Join-Path $env:RUNNER_TEMP "qrybase-win-stage"
+          $appDir = Join-Path $stageRoot "QryBase-$env:VERSION-windows-x86_64"
+          $cliDir = Join-Path $stageRoot "qrybase-cli-$env:VERSION-windows-x86_64"
+          $spOut = Join-Path $stageRoot "signpath-out-binaries"
+
+          Get-ChildItem -Path $spOut -Filter "*.zip" -Recurse | ForEach-Object {
+            Expand-Archive -Path $_.FullName -DestinationPath (Join-Path $spOut "extracted") -Force
+          }
+
+          $signedGui = Get-ChildItem -Path $spOut -Recurse -File | Where-Object { $_.Name -ieq "QryBase.App.exe" } | Select-Object -First 1
+          $signedFfi = Get-ChildItem -Path $spOut -Recurse -File | Where-Object { $_.Name -ieq "qb_ffi.dll" } | Select-Object -First 1
+          $signedCli = Get-ChildItem -Path $spOut -Recurse -File | Where-Object { $_.Name -ieq "qrybase.exe" } | Select-Object -First 1
+
+          if (-not $signedGui -or -not $signedFfi -or -not $signedCli) {
+            Get-ChildItem -Path $spOut -Recurse | Format-Table FullName, Length
+            Write-Error "SignPath output did not contain expected QryBase.App.exe, qb_ffi.dll, and qrybase.exe"
+            exit 1
+          }
+
+          Copy-Item $signedGui.FullName (Join-Path $appDir "QryBase.App.exe") -Force
+          Copy-Item $signedFfi.FullName (Join-Path $appDir "qb_ffi.dll") -Force
+          Copy-Item $signedFfi.FullName (Join-Path $cliDir "qb_ffi.dll") -Force
+          Copy-Item $signedCli.FullName (Join-Path $appDir "qrybase.exe") -Force
+          Copy-Item $signedCli.FullName (Join-Path $cliDir "qrybase.exe") -Force
+
+          foreach ($bin in @((Join-Path $appDir "QryBase.App.exe"), (Join-Path $appDir "qb_ffi.dll"), (Join-Path $appDir "qrybase.exe"))) {
+            $sig = Get-AuthenticodeSignature -FilePath $bin
+            Write-Host "Authenticode [$bin]: Status=$($sig.Status) Signer=$($sig.SignerCertificate.Subject)"
+            if ($sig.Status -ne "Valid") {
+              Write-Error "Invalid Authenticode signature on $bin (Status=$($sig.Status))"
+              exit 1
+            }
+          }
+
+      - name: Package Windows desktop & CLI archives (.zip)
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $stageRoot = Join-Path $env:RUNNER_TEMP "qrybase-win-stage"
+          $appDir = Join-Path $stageRoot "QryBase-$env:VERSION-windows-x86_64"
+          $cliDir = Join-Path $stageRoot "qrybase-cli-$env:VERSION-windows-x86_64"
+
           Add-Type -AssemblyName System.IO.Compression.FileSystem
           $distDir = Join-Path $PWD "dist-windows"
           New-Item -ItemType Directory -Force -Path $distDir | Out-Null
@@ -336,7 +417,7 @@ jobs:
       - name: Install GTK 4 & libadwaita development libraries
         run: |
           sudo apt-get update
-          sudo apt-get install -y libgtk-4-dev libadwaita-1-dev pkg-config
+          sudo apt-get install -y libgtk-4-dev libadwaita-1-dev pkg-config gnupg
 
       - name: Install pinned Rust toolchain
         uses: dtolnay/rust-toolchain@master
@@ -386,16 +467,57 @@ jobs:
           cp LICENSE "${CLIPKG}/LICENSE"
           tar -C "${STAGE}" -czf "dist-linux/qrybase-cli-${VERSION}-linux-amd64.tar.gz" "qrybase-cli-${VERSION}-linux-amd64"
 
+      - name: Sign Linux archives with Pixel Haven OpenPGP key
+        env:
+          LINUX_GPG_PRIVATE_KEY_B64: ${{ secrets.LINUX_GPG_PRIVATE_KEY_B64 }}
+          LINUX_GPG_PASSPHRASE: ${{ secrets.LINUX_GPG_PASSPHRASE }}
+          LINUX_GPG_KEY_ID: ${{ secrets.LINUX_GPG_KEY_ID }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          if [ -z "${LINUX_GPG_PRIVATE_KEY_B64:-}" ]; then
+            echo "LINUX_GPG_PRIVATE_KEY_B64 not set; skipping OpenPGP signing."
+            exit 0
+          fi
+
+          export GNUPGHOME="$(mktemp -d)"
+          chmod 700 "${GNUPGHOME}"
+          PASS_FILE="$(mktemp)"
+          chmod 600 "${PASS_FILE}"
+          trap 'rm -rf "${GNUPGHOME}" "${PASS_FILE}"' EXIT
+
+          printf '%s' "${LINUX_GPG_PASSPHRASE}" > "${PASS_FILE}"
+          printf '%s' "${LINUX_GPG_PRIVATE_KEY_B64}" | base64 --decode | gpg --batch --import
+          KEY_ID="${LINUX_GPG_KEY_ID:-}"
+          if [ -z "${KEY_ID}" ]; then
+            KEY_ID="$(gpg --list-secret-keys --with-colons | awk -F: '$1=="fpr"{print $10; exit}')"
+          fi
+
+          for f in \
+            "dist-linux/QryBase-${VERSION}-linux-amd64.tar.gz" \
+            "dist-linux/qrybase-cli-${VERSION}-linux-amd64.tar.gz"; do
+            gpg --batch --yes --pinentry-mode loopback --passphrase-file "${PASS_FILE}" \
+              --local-user "${KEY_ID}" --digest-algo SHA256 \
+              --armor --detach-sign --output "${f}.asc" "${f}"
+            gpg --batch --verify "${f}.asc" "${f}"
+          done
+
       - name: Upload Linux archives to GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.prepare.outputs.tag }}
           VERSION: ${{ needs.prepare.outputs.version }}
         run: |
-          gh release upload "${TAG}" \
-            "dist-linux/QryBase-${VERSION}-linux-amd64.tar.gz" \
-            "dist-linux/qrybase-cli-${VERSION}-linux-amd64.tar.gz" \
-            --clobber
+          FILES=(
+            "dist-linux/QryBase-${VERSION}-linux-amd64.tar.gz"
+            "dist-linux/qrybase-cli-${VERSION}-linux-amd64.tar.gz"
+          )
+          for f in "${FILES[@]}"; do
+            if [ -f "${f}.asc" ]; then
+              FILES+=("${f}.asc")
+            fi
+          done
+          gh release upload "${TAG}" "${FILES[@]}" --clobber
 
   build-cloud:
     name: Build Self-Hosted qrybase-cloud (linux/amd64 & arm64)
@@ -590,7 +712,7 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Download all release assets and regenerate checksums & manifest.json
+      - name: Download all release assets and regenerate checksums & manifest.json (GPG-signed)
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.prepare.outputs.tag }}
@@ -598,11 +720,15 @@ jobs:
           BUILD_NUMBER: ${{ needs.prepare.outputs.build_number }}
           COMMIT_SHORT: ${{ needs.prepare.outputs.commit_short }}
           SUMMARY_LINE: ${{ needs.prepare.outputs.summary_line }}
+          LINUX_GPG_PRIVATE_KEY_B64: ${{ secrets.LINUX_GPG_PRIVATE_KEY_B64 }}
+          LINUX_GPG_PASSPHRASE: ${{ secrets.LINUX_GPG_PASSPHRASE }}
+          LINUX_GPG_KEY_ID: ${{ secrets.LINUX_GPG_KEY_ID }}
         run: |
           set -euo pipefail
           mkdir -p release-assets
           gh release download "${TAG}" --dir release-assets
-          rm -f release-assets/SHA256SUMS.txt release-assets/manifest.json
+          rm -f release-assets/SHA256SUMS.txt release-assets/SHA256SUMS.txt.asc \
+                release-assets/manifest.json release-assets/manifest.json.asc
 
           python3 scripts/generate-manifest.py release-assets \
             --version "${VERSION}" \
@@ -610,7 +736,30 @@ jobs:
             --commit "${COMMIT_SHORT}" \
             --release-notes "${SUMMARY_LINE}"
 
-          gh release upload "${TAG}" \
-            release-assets/SHA256SUMS.txt \
-            release-assets/manifest.json \
-            --clobber
+          UPLOAD_FILES=(
+            release-assets/SHA256SUMS.txt
+            release-assets/manifest.json
+          )
+
+          if [ -n "${LINUX_GPG_PRIVATE_KEY_B64:-}" ]; then
+            export GNUPGHOME="$(mktemp -d)"
+            chmod 700 "${GNUPGHOME}"
+            PASS_FILE="$(mktemp)"
+            chmod 600 "${PASS_FILE}"
+            trap 'rm -rf "${GNUPGHOME}" "${PASS_FILE}"' EXIT
+            printf '%s' "${LINUX_GPG_PASSPHRASE}" > "${PASS_FILE}"
+            printf '%s' "${LINUX_GPG_PRIVATE_KEY_B64}" | base64 --decode | gpg --batch --import
+            KEY_ID="${LINUX_GPG_KEY_ID:-}"
+            if [ -z "${KEY_ID}" ]; then
+              KEY_ID="$(gpg --list-secret-keys --with-colons | awk -F: '$1=="fpr"{print $10; exit}')"
+            fi
+            for f in release-assets/SHA256SUMS.txt release-assets/manifest.json; do
+              gpg --batch --yes --pinentry-mode loopback --passphrase-file "${PASS_FILE}" \
+                --local-user "${KEY_ID}" --digest-algo SHA256 \
+                --armor --detach-sign --output "${f}.asc" "${f}"
+              gpg --batch --verify "${f}.asc" "${f}"
+              UPLOAD_FILES+=("${f}.asc")
+            done
+          fi
+
+          gh release upload "${TAG}" "${UPLOAD_FILES[@]}" --clobber

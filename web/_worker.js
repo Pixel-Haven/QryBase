@@ -11,7 +11,7 @@ export default {
     // (must run before env.ASSETS.fetch so Cloudflare Pages SPA index.html fallback cannot intercept missing binaries).
     if (path.startsWith("/downloads/")) {
       const filename = path.slice("/downloads/".length);
-      const match = filename.match(/^[A-Za-z0-9._-]+-(\d+\.\d+\.\d+)-[A-Za-z0-9._-]+\.(dmg|zip|tar\.gz|msix|deb|AppImage)$/);
+      const match = filename.match(/^[A-Za-z0-9._-]+-(\d+\.\d+\.\d+)-[A-Za-z0-9._-]+\.(dmg|zip|tar\.gz|msix|exe|deb|rpm|AppImage)(\.asc)?$/);
       if (match) {
         const tag = `v${match[1]}`;
         return Response.redirect(
@@ -22,7 +22,7 @@ export default {
       return env.ASSETS.fetch(request);
     }
 
-    // Never rewrite static assets or machine-readable agent docs.
+    // Never rewrite static assets, OpenPGP keys, well-known verification files, or machine-readable agent docs.
     if (
       path === "/styles.css" ||
       path === "/portal.css" ||
@@ -33,6 +33,9 @@ export default {
       path === "/llms.txt" ||
       path === "/llms-full.txt" ||
       path === "/robots.txt" ||
+      path === "/gpg.asc" ||
+      path.startsWith("/.well-known/") ||
+      path.endsWith(".asc") ||
       path.endsWith(".svg") ||
       path.endsWith(".png") ||
       path.endsWith(".ico") ||

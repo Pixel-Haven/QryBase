@@ -75,6 +75,20 @@ docker compose exec qrybase-cloud /qrybase-cloud bootstrap
 
 ---
 
+## Code Signing & Release Verification
+
+Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
+
+- **Code Signing Policy:** See [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md) for signed artifact scope, team roles (MFA-enforced), build provenance, and privacy guarantees.
+- **Linux OpenPGP Key:** `Pixel Haven Pvt Ltd (Release Signing Key) <releases@pixelhaven.mv>` — fingerprint `1EC1 B293 C9F2 216F 8F2B A7B9 C750 5A6C 1D3F 7ED1` (`https://qrybase.dev/gpg.asc`).
+
+```bash
+curl -fsSL https://qrybase.dev/gpg.asc | gpg --import
+gpg --verify SHA256SUMS.txt.asc SHA256SUMS.txt
+```
+
+---
+
 ## License
 
 Apache License 2.0 — see [LICENSE](LICENSE) and [NOTICE](NOTICE).
